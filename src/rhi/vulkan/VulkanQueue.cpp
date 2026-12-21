@@ -32,9 +32,9 @@ namespace origo::rhi::vulkan
         return DescribeTimelineWaitTimeout(context);
     }
 
-    std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-    GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
-                          const detail::SubmissionSync* sync, const char* context)
+    void GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
+                               const detail::SubmissionSync* sync, const char* context,
+                               detail::NativeSubmission& submission)
     {
         VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         command.commandBuffer = static_cast<GraphicsCommands&>(storage).commands;
@@ -59,6 +59,6 @@ namespace origo::rhi::vulkan
             signals[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             submit.signalSemaphoreInfoCount = 2;
         }
-        return ClassifySubmit(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), context);
+        ClassifySubmit(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), context, submission);
     }
 }

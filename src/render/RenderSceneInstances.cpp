@@ -8,6 +8,66 @@
 
 namespace origo::render
 {
+#if !defined(ORIGO_DISABLE_PROFILING)
+    namespace
+    {
+        void RecordEdit(SceneWorkCounts& counts, const SceneError* error) noexcept
+        {
+            ++counts.editAttempts;
+            if (error)
+            {
+                ++counts.failedEdits;
+                counts.lastFailure = error->kind;
+                counts.failedSection = error->sectionIndex;
+                if (!error->materialMap)
+                {
+                    counts.freeEntries.reset();
+                    counts.largestFreeRange.reset();
+                    counts.requestedEntries.reset();
+                }
+            }
+        }
+    }
+#endif
+
+    std::variant<InstanceId, SceneError> RenderScene::CreateInstance(const InstanceDesc& desc)
+    {
+        auto result = InsertInstance(desc);
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
+        {
+            RecordEdit(*m_Impl->workCounts, std::get_if<SceneError>(&result));
+        }
+#endif
+        return result;
+    }
+
+    std::optional<SceneError> RenderScene::DestroyInstance(InstanceId id)
+    {
+        auto error = RemoveInstance(id);
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
+        {
+            RecordEdit(*m_Impl->workCounts, error ? &*error : nullptr);
+        }
+#endif
+        return error;
+    }
+
+    std::optional<SceneError>
+    RenderScene::SetInstanceGeometry(InstanceId id, GeometryId geometry,
+                                     std::span<const MaterialOverride> overrides)
+    {
+        auto error = ReplaceGeometry(id, geometry, overrides);
+#if !defined(ORIGO_DISABLE_PROFILING)
+        if (m_Impl && m_Impl->workCounts)
+        {
+            RecordEdit(*m_Impl->workCounts, error ? &*error : nullptr);
+        }
+#endif
+        return error;
+    }
+
     std::optional<SceneError> RenderScene::Impl::BuildSections(
         const Geometry& geometry, std::span<const MaterialOverride> overrides,
         std::string_view operation, decltype(SceneError::object) object,
@@ -23,8 +83,16 @@ namespace origo::render
         {
             result.push_back({section.defaultMaterial});
         }
+        if (workCounts)
+        {
+            workCounts->sectionVisits += geometry.sections.size();
+        }
         for (const auto& override : overrides)
         {
+            if (workCounts)
+            {
+                ++workCounts->overrideChecks;
+            }
             const auto index = override.sectionIndex;
             if (index >= result.size())
             {
@@ -49,7 +117,7 @@ namespace origo::render
         return std::nullopt;
     }
 
-    std::variant<InstanceId, SceneError> RenderScene::CreateInstance(const InstanceDesc& desc)
+    std::variant<InstanceId, SceneError> RenderScene::InsertInstance(const InstanceDesc& desc)
     {
         constexpr std::string_view operation = "CreateInstance";
         if (auto error = Impl::ValidateId(m_Impl.get(), desc.geometry, &Impl::geometries, operation,
@@ -113,7 +181,7 @@ namespace origo::render
         return InstanceId(m_Impl->id, slot, entry.generation);
     }
 
-    std::optional<SceneError> RenderScene::DestroyInstance(InstanceId id)
+    std::optional<SceneError> RenderScene::RemoveInstance(InstanceId id)
     {
         constexpr std::string_view operation = "DestroyInstance";
         if (auto error = Impl::ValidateId(m_Impl.get(), id, &Impl::instances, operation))
@@ -231,8 +299,8 @@ namespace origo::render
     }
 
     std::optional<SceneError>
-    RenderScene::SetInstanceGeometry(InstanceId id, GeometryId geometry,
-                                     std::span<const MaterialOverride> overrides)
+    RenderScene::ReplaceGeometry(InstanceId id, GeometryId geometry,
+                                 std::span<const MaterialOverride> overrides)
     {
         constexpr std::string_view operation = "SetInstanceGeometry";
         if (auto error = Impl::ValidateId(m_Impl.get(), id, &Impl::instances, operation))

@@ -8,9 +8,10 @@
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/devtools/GraphInspector.h>
-#include <origo/devtools/ImGuiInput.h>
+#include <origo/app/ImGuiInput.h>
 #include <origo/rhi/RhiError.h>
 
+#include <algorithm>
 #include <iostream>
 #include <utility>
 
@@ -112,8 +113,16 @@ namespace origo::sandbox
         ImGui::NewFrame();
         ImGui::SetNextWindowPos({static_cast<float>(kMenu.x), static_cast<float>(kMenu.y)},
                                 ImGuiCond_Always);
-        ImGui::SetNextWindowSize(
-            {static_cast<float>(kMenu.width), static_cast<float>(kMenu.height)}, ImGuiCond_Always);
+        ImVec2 size{static_cast<float>(kMenu.width), static_cast<float>(kMenu.height)};
+#if ORIGO_SANDBOX_PROFILING
+        if (profile && profile->Visible())
+        {
+            size.x =
+                std::clamp(io.DisplaySize.x - profile->CompactWidth() - 2 * kMenu.x, 1.0f, size.x);
+            size.y = std::clamp(io.DisplaySize.y - profile->BottomHeight() - kMenu.y, 1.0f, size.y);
+        }
+#endif
+        ImGui::SetNextWindowSize(size, ImGuiCond_Always);
         if (ImGui::Begin("Sandbox", nullptr,
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoCollapse))
@@ -126,7 +135,7 @@ namespace origo::sandbox
                 {
                     const auto& record = *lastSubmission;
                     const std::array labels{
-                        devtools::GraphSubmissionLabel{"Scene Submission",
+                        devtools::GraphSubmissionLabel{"Independent submission",
                                                        record.scenePoint.GetValue()},
                         devtools::GraphSubmissionLabel{"Output Submission",
                                                        record.outputPoint.GetValue()}};
@@ -140,6 +149,12 @@ namespace origo::sandbox
             }
         }
         ImGui::End();
+#if ORIGO_SANDBOX_PROFILING
+        if (profile)
+        {
+            profile->Draw();
+        }
+#endif
         ImGui::Render();
         return *ImGui::GetDrawData();
     }
@@ -192,6 +207,12 @@ namespace origo::sandbox
         {
             return SettleWindow(swapchain);
         }
+#if ORIGO_SANDBOX_PROFILING
+        if (profile && profile->NeedsStartTime())
+        {
+            startNs = SandboxProfile::NowNs();
+        }
+#endif
         if (lastWindowUse)
         {
             Wait(device, *lastWindowUse);
@@ -211,7 +232,7 @@ namespace origo::sandbox
         frame.graph.Export(output.color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(frame.graph.Compile(kAttachments));
         auto pending =
-            std::make_unique<SubmittedOutput>(SubmittedOutput{CaseName(CaseOf(menu.active.value())),
+            std::make_shared<SubmittedOutput>(SubmittedOutput{CaseName(CaseOf(menu.active.value())),
                                                               sceneSubmission,
                                                               sceneSubmission,
                                                               rg::SnapshotGraph(plan, {}),
@@ -224,14 +245,27 @@ namespace origo::sandbox
         auto acquired = swapchain.Acquire(kAcquireNs);
         if (const auto* status = std::get_if<rhi::AcquireStatus>(&acquired))
         {
+#if ORIGO_SANDBOX_PROFILING
+            if (profile)
+            {
+                profile->Finish({}, *status);
+            }
+#endif
             return *status == rhi::AcquireStatus::OutOfDate
                        ? std::optional{rhi::PresentStatus::OutOfDate}
                        : std::nullopt;
         }
         auto image = Take(std::move(acquired));
         const bool suboptimal = image.IsSuboptimal();
+        rg::RecordingOptions options;
+#if ORIGO_SANDBOX_PROFILING
+        if (profile)
+        {
+            options = profile->Options(true);
+        }
+#endif
         auto recorded = rg::RecordWindowed(plan, device, swapchain, std::move(image), frame.imports,
-                                           frame.callbacks);
+                                           frame.callbacks, options);
         if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
         {
             windowImage.SetAcquiredForReturn(std::move(image));
@@ -243,7 +277,7 @@ namespace origo::sandbox
             windowVertices.emplace(std::move(*output.vertices));
         }
         Check(windowBatch->GetRecordingError());
-        auto submission = windowBatch->SubmitWindow(readbacks, captures);
+        auto submission = windowBatch->SubmitWindow(readbacks, captures, options.observation);
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
             Check(rejected->error);
@@ -267,6 +301,12 @@ namespace origo::sandbox
         lastSubmission = std::move(pending);
         presenting = presentation;
         presenting->suboptimal = suboptimal;
+#if ORIGO_SANDBOX_PROFILING
+        if (profile)
+        {
+            profile->EndCpu();
+        }
+#endif
         return SettleWindow(swapchain);
     }
 
@@ -298,11 +338,28 @@ namespace origo::sandbox
         }
 
         auto result = windowImage.Settle(swapchain);
+#if ORIGO_SANDBOX_PROFILING
+        if (profile && presenting)
+        {
+            // Finish consumes the open operation once, including on a Present retry.
+            profile->Finish({{lastSubmission, &lastSubmission->graph},
+                             {lastSubmission, &lastSubmission->run},
+                             sizeof(SubmittedOutput)});
+        }
+#endif
         if (windowImage.HasPending())
         {
             return Take(std::move(result));
         }
         const auto frame = std::exchange(presenting, std::nullopt);
+#if ORIGO_SANDBOX_PROFILING
+        if (profile && frame)
+        {
+            const auto* status = std::get_if<std::optional<rhi::PresentStatus>>(&result);
+            profile->SettlePresentation(lastSubmission->outputPoint,
+                                        status ? *status : std::nullopt);
+        }
+#endif
         auto status = Take(std::move(result));
         if (!frame || !status || *status == rhi::PresentStatus::OutOfDate)
         {
@@ -335,38 +392,92 @@ namespace origo::sandbox
         return frame->suboptimal ? rhi::PresentStatus::Suboptimal : *status;
     }
 
-    GraphOverlay::GraphOverlay(rhi::Device& device) : m_Impl(std::make_unique<Impl>(device))
+    GraphOverlay::GraphOverlay(rhi::Device& device, [[maybe_unused]] bool profileDiagnostics)
+        : m_Impl(std::make_unique<Impl>(device))
     {
+#if ORIGO_SANDBOX_PROFILING
+        m_Impl->diagnostics = profileDiagnostics;
+#endif
     }
     GraphOverlay::~GraphOverlay() = default;
 
-    void GraphOverlay::MousePosition(float x, float y)
+    bool GraphOverlay::ConsumesEscape() const
     {
         ImGui::SetCurrentContext(m_Impl->context.get());
-        ImGui::GetIO().AddMousePosEvent(x, y);
+        return ImGui::GetIO().WantTextInput ||
+               ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     }
 
-    void GraphOverlay::MouseWheel(float deltaX, float deltaY)
+    void GraphOverlay::Input(const platform::WindowEvent& event)
     {
         ImGui::SetCurrentContext(m_Impl->context.get());
-        devtools::AddImGuiMouseWheelEvent(ImGui::GetIO(), deltaX, deltaY);
+        auto& io = ImGui::GetIO();
+#if ORIGO_SANDBOX_PROFILING
+        if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event))
+        {
+            const auto mask = 1u << static_cast<unsigned>(button->button);
+            m_Impl->uiButtons =
+                button->pressed ? m_Impl->uiButtons | mask : m_Impl->uiButtons & ~mask;
+        }
+        // Win32 also releases capture after a normal button-up. Preserve its pending click.
+        const auto* focus = std::get_if<platform::FocusChanged>(&event);
+        if ((focus && !focus->focused) ||
+            std::holds_alternative<platform::WindowMinimized>(event) ||
+            (m_Impl->uiButtons && std::holds_alternative<platform::PointerCaptureLost>(event)))
+        {
+            m_Impl->uiButtons = 0;
+            if (m_Impl->profile)
+            {
+                m_Impl->profile->CancelInput();
+            }
+            io.ClearEventsQueue();
+            io.ClearInputKeys();
+            io.ClearInputMouse();
+        }
+#endif
+        app::FeedImGuiInput(io, event);
     }
 
-    void GraphOverlay::MouseButton(bool down)
+    bool GraphOverlay::SuspendProfile()
     {
-        ImGui::SetCurrentContext(m_Impl->context.get());
-        ImGui::GetIO().AddMouseButtonEvent(0, down);
+#if ORIGO_SANDBOX_PROFILING
+        if (m_Impl->profile)
+        {
+            m_Impl->profile->Boundary();
+            return m_Impl->profile->Pending();
+        }
+#endif
+        return false;
     }
 
-    void GraphOverlay::Focus(bool focused)
+    void GraphOverlay::CloseProfile()
     {
-        ImGui::SetCurrentContext(m_Impl->context.get());
-        ImGui::GetIO().AddFocusEvent(focused);
+#if ORIGO_SANDBOX_PROFILING
+        if (m_Impl->profile)
+        {
+            m_Impl->profile->Close();
+        }
+#endif
     }
 
     std::optional<rhi::PresentStatus> GraphOverlay::RenderWindow(rhi::Swapchain& swapchain)
     {
+#if ORIGO_SANDBOX_PROFILING
+        try
+        {
+            return m_Impl->RenderWindow(swapchain);
+        }
+        catch (...)
+        {
+            if (m_Impl->profile)
+            {
+                m_Impl->profile->FailAttempt();
+            }
+            throw;
+        }
+#else
         return m_Impl->RenderWindow(swapchain);
+#endif
     }
 
     bool GraphOverlay::HasPendingWindowWork() const

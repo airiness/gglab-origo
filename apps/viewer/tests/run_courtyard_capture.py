@@ -266,7 +266,8 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
 
     logpath = out / "window.log"
     with logpath.open("wb") as log, logpath.open("rb") as reader:
-        process = subprocess.Popen([*cmd, "--window-diagnostics"], cwd=cwd, env=env,
+        recording = ["--profile-window", "all"] if args.profile_window else []
+        process = subprocess.Popen([*cmd, "--window-diagnostics", *recording], cwd=cwd, env=env,
                                    stdout=log, stderr=subprocess.STDOUT)
         driver = Driver(process, reader, True)
         try:
@@ -321,6 +322,15 @@ def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):
                 verify_geometry(frame, False)
                 frames.append({"scene": frame, "output": output})
             driver.finish()
+            if args.profile_window:
+                settlement = driver.event("profile-settlement")
+                rows = [r for r in driver.records if r["event"] == "window-profile"]
+                require(settlement and not settlement["pending"] and not settlement["rejected"]
+                        and len(rows) == settlement["retained"] and any(
+                            r["sceneTimed"] and r["outputTimed"] and r["scenePassCount"]
+                            and r["outputPassCount"] and r["scenePoint"] == r["producerPoint"]
+                            and r["scenePoint"] < r["outputPoint"] for r in rows),
+                        "window recording missing, incomplete or unrelated to the producer")
             work = verify_courtyard_work(driver.records, args, shot)
             require(not expect_budget_full(args) or any(
                     pair["scene"]["geometryWorkStatus"] == "BudgetFull" for pair in frames),
@@ -422,6 +432,7 @@ def run(args, cwd, out):
     require(area // 1000 < edit_diff["pixelsOverTwo"] < area // 20,
             f"the translation must change a localized part of the image: {edit_diff}")
     manifest = {"schemaVersion": 1, "backend": args.backend, "encoding": "sRGB RGB8",
+                "windowRecording": "all" if args.profile_window else "off",
                 "artifacts": artifact_hashes(viewer, overlay=False,
                                              detailed=(args.geometry_work or "").startswith("detailed:")),
                 "workOptions": work_options(args), "shots": cases,
@@ -442,6 +453,7 @@ def main():
     parser.add_argument("--strict-validation", action="store_true")
     add_work_options(parser, fixed_shots=True)
     parser.add_argument("--offscreen-only", action="store_true", help="do not require a Win32 desktop")
+    parser.add_argument("--profile-window", action="store_true", help="record all passes in the fixed window")
     parser.add_argument("--check-shot", choices=SHOTS,
                         help="check one offscreen shot and its repeat without creating a baseline")
     parser.add_argument("--output", type=Path, help="new evidence directory")
@@ -449,6 +461,8 @@ def main():
     args = parser.parse_args()
     if args.check_shot and (not args.offscreen_only or args.output or args.reference):
         parser.error("--check-shot requires --offscreen-only without --output or --reference")
+    if args.profile_window and args.offscreen_only:
+        parser.error("--profile-window requires a window")
     if not args.offscreen_only and args.output is None:
         parser.error("window capture requires --output")
     try:

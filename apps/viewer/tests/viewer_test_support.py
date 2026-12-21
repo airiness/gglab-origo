@@ -207,6 +207,17 @@ def artifact_hashes(viewer, overlay, detailed=False):
             for path in artifacts}
 
 
+def measurement_environment():
+    """Disable implicit layers for runs used as timing evidence."""
+    env = os.environ.copy()
+    for key in ("VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE", "VK_LOADER_LAYERS_ALLOW",
+                "VK_LOADER_DEBUG"):
+        env.pop(key, None)
+    env.update(VK_LOADER_LAYERS_DISABLE="~all~", ORIGO_D3D12_DEBUG_LAYER="0")
+    return env
+
+
+
 def validation_environment(backend, strict):
     if strict and backend == "vulkan":
         return layer_environment(layer_settings("sync"))

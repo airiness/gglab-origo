@@ -6,6 +6,7 @@
 #include "CompilerLibraries.h"
 #include "Manifest.h"
 #include "PathEncoding.h"
+#include "SpirvDebugInfo.h"
 
 #include <origo/core/Require.h>
 #include <origo/platform/ExecutableDirectory.h>
@@ -535,6 +536,17 @@ namespace origo::shaderc
         if (options.spirv)
         {
             compiled.compilerOptionFields.push_back("direct-spirv-preserve-entry-name");
+        }
+        if (options.spirv && symbols)
+        {
+            compiled.compilerOptionFields.push_back("spirv-omit-debug-local-opnames");
+            for (auto& entry : compiled.entries)
+            {
+                if (entry.key.profile == shader::TargetProfile::VulkanSpirv16)
+                {
+                    RemoveSpirvDebugLocalNames(entry.code);
+                }
+            }
         }
         for (const auto& target : targets)
         {

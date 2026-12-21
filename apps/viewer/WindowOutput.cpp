@@ -1,4 +1,7 @@
 #include "WindowOutput.h"
+#if ORIGO_VIEWER_PROFILING
+#include "ViewerProfile.h"
+#endif
 
 #include "ViewerError.h"
 #include "ViewerWork.h"
@@ -17,7 +20,8 @@ namespace origo::viewer
 
     void WindowOutput::Render(render::SceneSession& session, render::SceneViewReceipt view,
                               bool inspect, devtools::ImGuiRenderer* renderer,
-                              const ImDrawData* draws, WorkOutput* work)
+                              const ImDrawData* draws, WorkOutput* work,
+                              rg::ExecutionObservation* execution, rg::TimingRequest* timing)
     {
         core::Require(!IsPending(), "Output submission still holds a swapchain image");
         const auto& publication = view.publication;
@@ -60,7 +64,9 @@ namespace origo::viewer
                            work->sequence == publication.sequence &&
                            work->colorRevision == view.color.GetContentRevision() && !work->point),
                       "Work observation names a different Scene Color");
-        auto pending = std::make_unique<OutputSubmission>(
+        // Prepare shared ownership before enqueue. Readers alias only the immutable graph
+        // and run, even if presentation is retried or the next output replaces m_Last.
+        auto pending = std::make_shared<OutputSubmission>(
             OutputSubmission{publication.sceneId,
                              publication.revision,
                              publication.sequence,
@@ -80,9 +86,9 @@ namespace origo::viewer
         }
         try
         {
-            pending->point =
-                m_Submission.Submit(plan, imports, callbacks, std::move(overlay), &pending->run,
-                                    pending->graph ? &pending->graph->synchronization : nullptr);
+            pending->point = m_Submission.Submit(
+                plan, imports, callbacks, std::move(overlay), &pending->run,
+                pending->graph ? &pending->graph->synchronization : nullptr, execution, timing);
         }
         catch (...)
         {
@@ -102,31 +108,109 @@ namespace origo::viewer
         Settle();
     }
 
+#if ORIGO_VIEWER_PROFILING
+    void OutputSubmission::ReportPresentation(ViewerProfile& profile) const
+    {
+        // A first-call failure bypasses FinishOutput. On a retry the attempt is
+        // already closed, so Imported is inert and only the pending row is settled.
+        if (presentationFailed)
+        {
+            profile.Imported(scenePoint, colorRevision);
+        }
+        profile.SettlePresentation(scene, sceneSequence, point, presentation);
+    }
+
+    void WindowOutput::PublishGraphs(devtools::ProfileInspection& inspection,
+                                     profiling::Handle handle,
+                                     const render::ScenePublishReceipt& scene,
+                                     const rhi::Queue& queue) const noexcept
+    {
+        const auto view = inspection.Preview(handle);
+        if (!view.sample || view.sample->scene != scene.sceneId ||
+            view.sample->sequence != scene.sequence || !queue.Owns(scene.point) ||
+            view.scene.key.submission.point != scene.point.GetValue())
+        {
+            return;
+        }
+        const auto publish = [&](devtools::ProfileGraphKey key, devtools::GraphSource source)
+        {
+            if (source.recorded &&
+                (!source.recorded->point || !queue.Owns(*source.recorded->point) ||
+                 source.recorded->point->GetValue() != key.submission.point))
+            {
+                source = {};
+            }
+            static_cast<void>(inspection.Publish(handle, key, std::move(source)));
+        };
+        if (!std::holds_alternative<std::monostate>(scene.graphDiagnostics))
+        {
+            const auto* graph = std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                &scene.graphDiagnostics);
+            if (graph && *graph)
+            {
+                const auto& base = (*graph)->baseBarriers;
+                publish(view.scene.key, {{*graph, &(*graph)->graph},
+                                         {*graph, &(*graph)->run},
+                                         sizeof(render::SceneGraphDiagnostics),
+                                         {*graph, base ? &*base : nullptr}});
+            }
+            else
+            {
+                publish(view.scene.key, {});
+            }
+        }
+        if (view.output.key.submission.point && m_Last && m_Last->graph &&
+            m_Last->scene == scene.sceneId && m_Last->sceneSequence == scene.sequence &&
+            queue.Owns(m_Last->point) && queue.Owns(m_Last->scenePoint) &&
+            m_Last->point.GetValue() == view.output.key.submission.point &&
+            m_Last->scenePoint.GetValue() == view.sample->producerPoint &&
+            m_Last->colorRevision == view.sample->producerColor)
+        {
+            // WindowSubmission uses only imports, with no transient pool or captures.
+            publish(view.output.key, {{m_Last, &*m_Last->graph},
+                                      {m_Last, &m_Last->run},
+                                      sizeof(OutputSubmission),
+                                      {m_Last, &m_Last->graph->synchronization.barriers}});
+        }
+    }
+#endif
+
     void WindowOutput::Settle()
     {
+        std::optional<rhi::PresentStatus> status;
         try
         {
-            if (const auto status = m_Submission.Settle())
-            {
-                m_Last->presentation = status;
-                // A retry may succeed during shutdown, after the final window tick.
-                if (m_Report)
-                {
-                    m_Report(*m_Last);
-                }
-            }
+            status = m_Submission.Settle();
         }
         catch (...)
         {
             if (!IsPending())
             {
                 m_Color.reset();
+                // Failure while returning a cancelled image does not belong to m_Last.
+                if (m_Last && !m_SceneSequenceWithoutOutput)
+                {
+                    m_Last->presentationFailed = true;
+                    if (m_Report)
+                    {
+                        m_Report(*m_Last);
+                    }
+                }
             }
             throw;
         }
         if (!IsPending())
         {
             m_Color.reset();
+        }
+        if (status)
+        {
+            m_Last->presentation = status;
+            // A retry may succeed during shutdown, after the final window tick.
+            if (m_Report)
+            {
+                m_Report(*m_Last);
+            }
         }
     }
 }

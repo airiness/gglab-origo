@@ -66,8 +66,11 @@ target's public `FILE_SET HEADERS`. Use the exported include directory when a ta
 needs definitions from a header. Keep module-private include directories local to their
 own module.
 
-Run `python tools/check_module_boundaries.py` from the repository root. CI uses the same
-check for literal includes between RHI, shader and shaderc, including tests in those modules.
+Run `python tools/check_module_boundaries.py` from the repository root. CI checks literal
+includes for private and test-only headers and for dependency direction, including modules
+omitted by the local build. Top-level CMake configuration checks direct and interface links
+in `cmake/ModuleBoundaries.cmake`. With testing enabled, build `all_verify_interface_header_sets`
+to compile the profiling and inspection headers with their consumers' dependencies.
 
 ## Platform code
 

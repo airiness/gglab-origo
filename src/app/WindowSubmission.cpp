@@ -47,18 +47,18 @@ namespace origo::app
         return {};
     }
 
-    rhi::SyncPoint WindowSubmission::Submit(const rg::ExecutionPlan& plan,
-                                            std::span<const rg::ImportBinding> imports,
-                                            std::span<const rg::PassCallback> callbacks,
-                                            std::optional<devtools::ImGuiDrawPass> overlay,
-                                            rg::GraphRunRecord* run,
-                                            rg::SynchronizationPlan* synchronization)
+    rhi::SyncPoint WindowSubmission::Submit(
+        const rg::ExecutionPlan& plan, std::span<const rg::ImportBinding> imports,
+        std::span<const rg::PassCallback> callbacks, std::optional<devtools::ImGuiDrawPass> overlay,
+        rg::GraphRunRecord* run, rg::SynchronizationPlan* synchronization,
+        rg::ExecutionObservation* execution, rg::TimingRequest* timing)
     {
         core::Require(m_CancelImage && !m_CancelList, "No available image for output submission");
         std::vector<rg::RecordedReadback> readbacks;
         std::vector<rg::CaptureReadback> captures;
-        auto recorded = rg::RecordWindowed(plan, m_Device, m_Swapchain, std::move(*m_CancelImage),
-                                           imports, callbacks);
+        auto recorded = rg::RecordWindowed(
+            plan, m_Device, m_Swapchain, std::move(*m_CancelImage), imports, callbacks,
+            rg::RecordingOptions{.timing = timing, .observation = execution});
         if (const auto* error = std::get_if<rhi::RhiError>(&recorded))
         {
             // The acquisition remains ours on preflight failure.
@@ -75,7 +75,7 @@ namespace origo::app
         {
             throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
         }
-        auto submission = m_CancelBatch->SubmitWindow(readbacks, captures);
+        auto submission = m_CancelBatch->SubmitWindow(readbacks, captures, execution);
         if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&submission))
         {
             // Return the image through the original batch before recording another frame.

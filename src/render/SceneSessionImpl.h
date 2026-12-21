@@ -40,9 +40,11 @@ namespace origo::render
         PlanView(RequestedView input) const;
         [[nodiscard]] Publication Publish(std::span<const SceneProbeRequest> probes,
                                           bool includeGraphDiagnostics,
-                                          std::optional<RequestedView> requested = {});
+                                          std::optional<RequestedView> requested = {},
+                                          SceneExecution* execution = nullptr);
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewRequest& request, detail::GeometryWorkPrograms programs = {});
+        SubmitView(const SceneViewRequest& request, detail::GeometryWorkPrograms programs = {},
+                   SceneExecution* execution = nullptr);
         [[nodiscard]] SceneSettlement Advance();
         [[nodiscard]] SceneSettlement
         Report(std::optional<SceneSessionError> diagnostic = {}) const;

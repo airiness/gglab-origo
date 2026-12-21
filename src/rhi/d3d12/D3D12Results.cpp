@@ -13,6 +13,12 @@ namespace origo::rhi::d3d12
         return {"HRESULT", value, std::format("HRESULT 0x{:08X}", static_cast<uint32_t>(value))};
     }
 
+    bool IsDeviceLost(HRESULT result, HRESULT removalReason) noexcept
+    {
+        return FAILED(removalReason) || result == DXGI_ERROR_DEVICE_REMOVED ||
+               result == DXGI_ERROR_DEVICE_RESET;
+    }
+
     RhiError ClassifyFailure(const char* operation, std::string context, HRESULT result,
                              HRESULT removalReason, bool executionMayHaveStarted)
     {
@@ -20,8 +26,7 @@ namespace origo::rhi::d3d12
         {
             context += "; device removal reason: " + Code(removalReason).text;
         }
-        if (FAILED(removalReason) || result == DXGI_ERROR_DEVICE_REMOVED ||
-            result == DXGI_ERROR_DEVICE_RESET)
+        if (IsDeviceLost(result, removalReason))
         {
             return {operation, std::move(context), Code(result), RhiErrorKind::DeviceLost};
         }

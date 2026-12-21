@@ -131,9 +131,9 @@ namespace origo::render
         // submission. Failure to capture diagnostics leaves the publication in place.
         [[nodiscard]] std::variant<ScenePublishReceipt, SceneSessionError>
         Publish(std::span<const SceneProbeRequest> probes = {},
-                bool includeGraphDiagnostics = false);
+                bool includeGraphDiagnostics = false, SceneExecution* execution = nullptr);
         [[nodiscard]] std::variant<SceneViewReceipt, SceneSessionError>
-        SubmitView(const SceneViewRequest& request);
+        SubmitView(const SceneViewRequest& request, SceneExecution* execution = nullptr);
         [[nodiscard]] std::variant<SceneCompositeResult, SceneSessionError>
         AddCompositePass(rendergraph::Graph& graph,
                          std::vector<rendergraph::ImportBinding>& imports,
@@ -142,12 +142,17 @@ namespace origo::render
         // Poll delivers completed observations once. If preparing the result storage fails,
         // Retry leaves both types of observation pending for a subsequent call.
         [[nodiscard]] ScenePollResult Poll();
+        // Reserve both delivery queues before accepting reliable observations. Reuse the
+        // buffer without moving its vectors. Nested arrays retry once, then fail per item.
+        [[nodiscard]] ScenePollResult CreatePollBuffer() const;
+        void PollInto(ScenePollResult& buffer);
         // Stops publication on the first call. Retry after polling and any host-side wait.
         // An expired host wait leaves ownership in place until canDestroy is returned.
         [[nodiscard]] SceneCloseResult Close();
 
     private:
         friend struct detail::SceneSessionTestAccess;
+        void Collect(ScenePollResult& result, bool reliable);
         struct Impl;
         explicit SceneSession(std::unique_ptr<Impl> impl);
 

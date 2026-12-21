@@ -4,6 +4,11 @@ if(WIN32)
 endif()
 target_link_libraries(origo-hub-launch PUBLIC origo::app_entry origo::rhi
     PRIVATE origo::platform origo::viewer origo::sandbox nlohmann_json::nlohmann_json)
+if(ORIGO_BUILD_SANDBOX_OVERLAY AND TARGET origo_profiler_panel)
+    target_compile_definitions(origo-hub-launch PRIVATE ORIGO_HUB_MENU_PROFILING=1)
+else()
+    target_compile_definitions(origo-hub-launch PRIVATE ORIGO_HUB_MENU_PROFILING=0)
+endif()
 origo_set_msvc_options(origo-hub-launch)
 set_property(TARGET origo-hub-launch PROPERTY FOLDER "Apps/Hub")
 origo_source_tree(origo-hub-launch .)
@@ -41,7 +46,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME origo-hub-console COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_console.py" "$<TARGET_FILE:origo-hub>")
     set_tests_properties(origo-hub-console PROPERTIES LABELS "extended;hub" TIMEOUT 40)
-    add_executable(origo-hub-dispatch-tests tests/DispatchTests.cpp Dispatch.cpp Dispatch.h)
+    add_executable(origo-hub-dispatch-tests tests/DispatchTests.cpp Dispatch.cpp Dispatch.h
+        tests/run_profile_handoff.py)
     target_link_libraries(origo-hub-dispatch-tests PRIVATE origo-hub-launch)
     target_compile_definitions(origo-hub-dispatch-tests PRIVATE
         ORIGO_HUB_TEST_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)

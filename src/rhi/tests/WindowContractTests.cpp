@@ -222,6 +222,11 @@ namespace origo::rhi::tests
                 {
                     auto frame = RecordFrame(window, kCyan);
                     identity = Identify(frame.image);
+                    auto page = Take(window.device.CreateTimestampPage(window.queue, 2));
+                    const auto id = Take(frame.list.BeginTimestamps(page, 2));
+                    Check(frame.list.WriteTimestamp(id, 0));
+                    Check(frame.list.WriteTimestamp(id, 1));
+                    Check(frame.list.EndTimestamps(id));
                     auto rejected = Take<rhi::CancelNotEnqueued>(window.swapchain.CancelAcquired(
                         std::move(frame.image), std::move(frame.list)));
                     RequireError(rejected.error, kRejectedSubmit);
@@ -248,6 +253,13 @@ namespace origo::rhi::tests
                                       "return settled a different acquisition");
                         Present(window, std::move(returned.image));
                         Confirm(window.queue, returned.point);
+                        std::array<uint64_t, 2> ticks{};
+                        auto read = window.queue.TryReadTimestamps(page, id, returned.point, ticks);
+                        core::Require(Take<rhi::RhiError>(std::move(read)).kind ==
+                                              RhiErrorKind::InvalidUsage &&
+                                          !gpu.CountCalls(Operation::ResolveTimestamps) &&
+                                          !gpu.CountCalls(Operation::ReadTimestamps),
+                                      "image return published the discarded recording");
                     }
                 }
 

@@ -80,7 +80,8 @@ namespace origo::rhi::d3d12
         return {};
     }
 
-    std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size)
+    std::variant<std::span<const std::byte>, RhiError> Buffer::Map(uint64_t offset, size_t size,
+                                                                   RhiErrorKind& failureKind)
     {
         const auto begin = static_cast<size_t>(offset);
         const D3D12_RANGE read{begin, begin + size};
@@ -88,7 +89,7 @@ namespace origo::rhi::d3d12
         const auto result = resource->Map(0, &read, &data);
         if (FAILED(result))
         {
-            return owner.Error("ID3D12Resource::Map", "readback buffer", result);
+            return owner.ReadError("ID3D12Resource::Map", "readback buffer", result, failureKind);
         }
         return std::span(static_cast<const std::byte*>(data) + begin, size);
     }

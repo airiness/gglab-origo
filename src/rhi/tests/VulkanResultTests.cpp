@@ -34,22 +34,25 @@ namespace
         constexpr const char* frame = "swapchain frame";
         constexpr const char* cleanup = "swapchain image return";
 
-        origo::core::Require(
-            std::holds_alternative<std::monostate>(vulkan::ClassifySubmit(VK_SUCCESS, frame)),
-            "successful submit did not report success");
+        const auto classify = [](VkResult result, const char* context, detail::SubmitState expected)
+        {
+            detail::NativeSubmission submission;
+            vulkan::ClassifySubmit(result, context, submission);
+            origo::core::Require(submission.state == expected, "incorrect queue disposition");
+            return submission.error;
+        };
+        classify(VK_SUCCESS, frame, detail::SubmitState::Enqueued);
         for (const auto result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY})
         {
-            const auto rejected =
-                Take<detail::NativeNotEnqueued>(vulkan::ClassifySubmit(result, frame));
-            CheckDiagnostic(rejected.error, operation, frame, result, RhiErrorKind::Backend);
-            const auto rejectedCleanup =
-                Take<detail::NativeNotEnqueued>(vulkan::ClassifySubmit(result, cleanup));
-            CheckDiagnostic(rejectedCleanup.error, operation, cleanup, result,
-                            RhiErrorKind::Backend);
+            for (const auto* context : {frame, cleanup})
+            {
+                CheckDiagnostic(classify(result, context, detail::SubmitState::NotEnqueued),
+                                operation, context, result, RhiErrorKind::Backend);
+            }
         }
-        CheckDiagnostic(Take<rhi::RhiError>(vulkan::ClassifySubmit(VK_ERROR_DEVICE_LOST, frame)),
+        CheckDiagnostic(classify(VK_ERROR_DEVICE_LOST, frame, detail::SubmitState::DeviceLost),
                         operation, frame, VK_ERROR_DEVICE_LOST, RhiErrorKind::DeviceLost);
-        CheckDiagnostic(Take<rhi::RhiError>(vulkan::ClassifySubmit(VK_ERROR_UNKNOWN, frame)),
+        CheckDiagnostic(classify(VK_ERROR_UNKNOWN, frame, detail::SubmitState::ExecutionUnknown),
                         operation, frame, VK_ERROR_UNKNOWN, RhiErrorKind::ExecutionUnknown);
     }
 

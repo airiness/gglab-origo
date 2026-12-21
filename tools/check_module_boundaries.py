@@ -1,4 +1,4 @@
-"""Check private headers and test-only headers across Origo modules and apps."""
+"""Check literal includes for visibility and production dependency direction."""
 
 import os
 import posixpath
@@ -11,7 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = tuple(Path(path) for path in (
-    "src/app", "src/devtools", "src/platform", "src/render", "src/rendergraph", "src/rhi", "src/shader",
+    "src/app", "src/core", "src/devtools", "src/math", "src/platform", "src/profiling",
+    "src/render", "src/rendergraph", "src/rhi", "src/shader",
     "tools/shaderc",
     "apps/hub", "apps/sandbox", "apps/shader-sample", "apps/viewer",
 ))
@@ -23,6 +24,40 @@ SHARED_TEST_ROOTS = (
 SOURCE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl",
                      ".slang", ".slangh"}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include(?:[ \t]|\\\n)*["<]([^">\n]+)[">]', re.MULTILINE)
+
+# The writer shares an include directory with the optional CPU runtime. The directory
+# alone is not a dependency boundary. New profiling headers default to runtime-only.
+WRITER_HEADERS = {Path("src/profiling/include/origo/profiling") / name
+                  for name in ("Context.h", "Definition.h")}
+PRODUCTION_DEPENDENCIES = {
+    "core": set(),
+    "math": {"core"},
+    "platform": {"core"},
+    "shader": {"core"},
+    "profiling_api": {"core"},
+    "profiling": {"core", "profiling_api"},
+    "rhi": {"core", "platform", "shader"},
+    "rendergraph": {"core", "rhi", "profiling_api"},
+    "render": {"core", "math", "shader", "rhi", "rendergraph", "profiling_api"},
+    "profile_inspection": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
+    "graph_profile": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
+    "measurement_report": {"core", "profiling", "profiling_api"},
+    "devtools": {"core", "profiling", "profiling_api", "profile_inspection", "rendergraph",
+                 "rhi", "shader", "imgui"},
+}
+
+
+def layer(module, path):
+    if path in WRITER_HEADERS:
+        return "profiling_api"
+    if module.name == "devtools" and path.stem == "ProfileInspection":
+        return "profile_inspection"
+    if module.name == "app":
+        if path.stem == "GraphProfile":
+            return "graph_profile"
+        if path.stem == "MeasurementReport":
+            return "measurement_report"
+    return module.name
 
 
 def module_files(root):
@@ -64,13 +99,13 @@ def check_includes(root, files):
     shared_test_files = {path for path in test_files
                          if any(directory in path.parents for directory in SHARED_TEST_ROOTS)}
     public_files = set()
-    public_names = set()
+    public_names = {}
     private_names = defaultdict(list)
     for path, module in files.items():
         relative = path.relative_to(module)
         if relative.parts[:3] == ("include", "origo", module.name):
             public_files.add(path)
-            public_names.add(relative.relative_to("include").as_posix().casefold())
+            public_names[relative.relative_to("include").as_posix().casefold()] = path
         else:
             # A private file can be reached by a short spelling if someone adds its parent
             # or one of its ancestors to a foreign target's include directories.
@@ -79,27 +114,42 @@ def check_includes(root, files):
 
     for source, module in files.items():
         text = (root / source).read_text(encoding="utf-8-sig")
+        owner = layer(module, source)
+        allowed = PRODUCTION_DEPENDENCIES.get(owner)
+        if source in render and source in public_files:
+            allowed = {"core", "math"}
+        if owner == "rhi" and source in public_files:
+            allowed = {"core"}
+        if source in test_files:
+            allowed = None
         for match in INCLUDE.finditer(text):
             name = match[1].replace("\\", "/")
             lookup_name = posixpath.normpath(name).casefold()
-            for directory in (source.parent, module, module / "include"):
+            if (allowed is not None and "imgui" not in allowed
+                    and posixpath.basename(lookup_name) in {"imgui.h", "imgui_internal.h"}):
+                line = text.count("\n", 0, match.start()) + 1
+                yield f"{source.as_posix()}:{line}: forbidden dependency {owner} -> imgui"
+                continue
+            for directory in (source.parent, module, module / "include", Path(".")):
                 resolved = (root / directory / name).resolve().as_posix().casefold()
                 target = paths.get(resolved)
                 if target:
                     candidates = (target,)
                     break
             else:
-                if lookup_name in public_names:
-                    continue
-                candidates = private_names.get(lookup_name, ())
+                public = public_names.get(lookup_name)
+                candidates = (public,) if public else private_names.get(lookup_name, ())
             for target in candidates:
                 if target in test_files and source not in test_files:
                     visibility = "test-only"
                 elif source in render and target in session:
                     visibility = "render-session"
-                elif (files[target] != module and target not in public_files
+                elif ((files[target] != module or source in public_files) and target not in public_files
                       and target not in shared_test_files):
                     visibility = "private"
+                elif (allowed is not None and (dependency := layer(files[target], target)) != owner
+                      and dependency not in allowed):
+                    visibility = f"forbidden dependency {owner} -> {dependency}"
                 else:
                     continue
                 line = text.count("\n", 0, match.start()) + 1

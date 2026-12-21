@@ -2,6 +2,7 @@
 
 #include "ResourceRange.h"
 #include "ResourceSpec.h"
+#include "TimingSlot.h"
 
 #include <origo/core/CheckedArithmetic.h>
 #include <origo/core/DevAssert.h>
@@ -187,8 +188,20 @@ namespace origo::rendergraph::detail
 
         std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
         Record(std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-               std::span<const CaptureRequest> requests = {}, const RecordPreamble& preamble = {})
+               std::span<const CaptureRequest> requests = {}, const RecordPreamble& preamble = {},
+               ExecutionObservation* observation = nullptr, TimingRequest* timing = nullptr)
         {
+            if (observation)
+            {
+                observation->Reset();
+#if !defined(ORIGO_DISABLE_PROFILING)
+                m_Counts = observation->commands;
+#endif
+            }
+            if (!m_CapturePool && !requests.empty())
+            {
+                return Invalid("capture requests require a pool");
+            }
             std::vector<CopyObservation> observations;
             if (m_CapturePool)
             {
@@ -224,6 +237,10 @@ namespace origo::rendergraph::detail
             {
                 return SynchronizationError(*error);
             }
+            if (m_Counts)
+            {
+                m_Counts->baseBarriers = std::get<SynchronizationPlan>(syncResult).barriers.size();
+            }
             std::vector<CaptureStorage> captureStorage;
             if (m_CapturePool)
             {
@@ -255,6 +272,10 @@ namespace origo::rendergraph::detail
                 }
             }
             auto& sync = std::get<SynchronizationPlan>(syncResult);
+            if (m_Counts)
+            {
+                m_Counts->resolvedBarriers = sync.barriers.size();
+            }
             for (auto& lease : m_Leases)
             {
                 lease.final = sync.finalAccess[lease.resource];
@@ -272,41 +293,80 @@ namespace origo::rendergraph::detail
                 captures.push_back(CaptureReadback(m_Device, std::move(m_CapturePlan[index]),
                                                    std::move(storage.slot), storage.layout));
             }
+            ExecutionBatch batch(queue);
+            batch.m_Recording->sync = std::move(sync);
+            batch.m_Recording->updates =
+                std::get<std::vector<ExecutionBatch::StateUpdate>>(std::move(updates));
+            batch.m_Recording->run.allocations = std::move(m_Allocations);
+            batch.m_Recording->captures = std::move(captures);
+            if (timing && timing->mode != TimingMode::Off)
+            {
+                if (&timing->pool.m_Device != &m_Device)
+                {
+                    return Invalid("timing pool belongs to another device");
+                }
+                auto reserved = timing->pool.Reserve(m_Plan, *timing);
+                if (auto* error = std::get_if<rhi::RhiError>(&reserved))
+                {
+                    return std::move(*error);
+                }
+                batch.m_Timing = std::get<detail::TimingSlot*>(reserved);
+            }
             auto begun = queue.Begin();
             if (auto* error = std::get_if<rhi::RhiError>(&begun))
             {
                 return std::move(*error);
             }
-            ExecutionBatch batch(queue, std::get<rhi::CommandList>(std::move(begun)),
-                                 std::move(sync));
+            batch.m_List.emplace(std::get<rhi::CommandList>(std::move(begun)));
             batch.m_Swapchain = m_Swapchain;
             if (m_Image)
             {
                 batch.m_Image.emplace(std::move(*m_Image));
             }
-            batch.m_Updates =
-                std::get<std::vector<ExecutionBatch::StateUpdate>>(std::move(updates));
             batch.m_Pool = m_Pool;
-            batch.m_Leases = std::exchange(m_Leases, {});
-            batch.m_Run.allocations = std::move(m_Allocations);
-            batch.m_Captures = std::move(captures);
+            batch.m_Recording->leases.swap(m_Leases);
             m_Batch = &batch;
+            if (observation && observation->operation)
+            {
+                const auto id = observation->ids.Next();
+                if (id)
+                {
+                    batch.m_Execution.key = {observation->ids.Run(), observation->operation, id};
+                    batch.Report(observation, ExecutionStatus::Recorded);
+                }
+            }
+            ORIGO_PROFILE_SCOPE(observation ? observation->cpu : profiling::Context{},
+                                observation->recordScope);
             try
             {
                 if (preamble && Fail(preamble()))
                 {
+                    batch.Report(observation, ExecutionStatus::Failed);
                     return batch;
                 }
                 Execute();
+                if (batch.m_Timing && !batch.m_Failure)
+                {
+                    auto& result = *batch.m_Timing->result;
+                    timing->decision.recording = result.recording;
+                    result.plan.decision = timing->decision;
+                }
             }
             catch (const std::exception& error)
             {
-                static_cast<void>(
-                    Fail(Invalid(std::format("graph recording threw: {}", error.what()))));
+                RecordException(&error);
             }
             catch (...)
             {
-                static_cast<void>(Fail(Invalid("graph recording threw")));
+                RecordException(nullptr);
+            }
+            if (m_Counts)
+            {
+                m_Counts->passes = batch.m_Recording->run.passes.size();
+            }
+            if (batch.m_Failure)
+            {
+                batch.Report(observation, ExecutionStatus::Failed);
             }
             return batch;
         }
@@ -315,9 +375,9 @@ namespace origo::rendergraph::detail
                                           const rhi::DrawArguments& arguments,
                                           const ShaderBindings& bindings, std::string_view name)
         {
-            if (m_Batch->m_Error)
+            if (m_Batch->m_Recording->error)
             {
-                return m_Batch->m_Error;
+                return m_Batch->m_Recording->error;
             }
             if (!Resolve(token, Usage::ColorAttachment))
             {
@@ -332,7 +392,11 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(error));
             }
-            auto& command = m_Batch->m_Run.commands.emplace_back(
+            if (m_Counts)
+            {
+                ++m_Counts->draws;
+            }
+            auto& command = m_Batch->m_Recording->run.commands.emplace_back(
                 RecordedCommand{m_Pass, std::string(name), arguments, {token.m_Access}});
             RecordBindings(command, bindings);
             return {};
@@ -342,9 +406,9 @@ namespace origo::rendergraph::detail
                                               std::array<uint32_t, 3> groups,
                                               const ShaderBindings& bindings, std::string_view name)
         {
-            if (m_Batch->m_Error)
+            if (m_Batch->m_Recording->error)
             {
-                return m_Batch->m_Error;
+                return m_Batch->m_Recording->error;
             }
             PreparedBindings prepared;
             if (auto error = PrepareBindings(bindings, prepared))
@@ -355,7 +419,20 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(error));
             }
-            auto& command = m_Batch->m_Run.commands.emplace_back(
+            if (m_Counts)
+            {
+                ++m_Counts->dispatches;
+                const auto count = core::TryMultiply(uint64_t{groups[0]} * groups[1], groups[2]);
+                if (count)
+                {
+                    m_Counts->dispatchGroups.Add(*count);
+                }
+                else
+                {
+                    m_Counts->dispatchGroups.MarkOverflow();
+                }
+            }
+            auto& command = m_Batch->m_Recording->run.commands.emplace_back(
                 RecordedCommand{m_Pass, std::string(name), groups, {}});
             RecordBindings(command, bindings);
             return {};
@@ -364,9 +441,9 @@ namespace origo::rendergraph::detail
         std::optional<rhi::RhiError> CopyBuffer(AccessToken source, AccessToken destination,
                                                 rhi::BufferCopyRegion region)
         {
-            if (m_Batch->m_Error)
+            if (m_Batch->m_Recording->error)
             {
-                return m_Batch->m_Error;
+                return m_Batch->m_Recording->error;
             }
             const auto* read = Resolve(source, Usage::CopySource);
             const auto* write = Resolve(destination, Usage::CopyDestination);
@@ -397,6 +474,10 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(error));
             }
+            if (m_Counts)
+            {
+                m_Counts->bufferCopyBytes.Add(region.sizeBytes);
+            }
             m_Read[source.m_Access] = true;
             return {};
         }
@@ -405,9 +486,9 @@ namespace origo::rendergraph::detail
                                                          AccessToken destination,
                                                          rhi::BufferImageLayout layout)
         {
-            if (m_Batch->m_Error)
+            if (m_Batch->m_Recording->error)
             {
-                return m_Batch->m_Error;
+                return m_Batch->m_Recording->error;
             }
             const auto* read = Resolve(source, Usage::CopySource);
             const auto* write = Resolve(destination, Usage::CopyDestination);
@@ -440,9 +521,9 @@ namespace origo::rendergraph::detail
                                                            AccessToken destination,
                                                            rhi::BufferImageLayout layout)
         {
-            if (m_Batch->m_Error)
+            if (m_Batch->m_Recording->error)
             {
-                return m_Batch->m_Error;
+                return m_Batch->m_Recording->error;
             }
             const auto* read = Resolve(source, Usage::CopySource);
             const auto* write = Resolve(destination, Usage::CopyDestination);
@@ -1074,6 +1155,30 @@ namespace origo::rendergraph::detail
         void Execute()
         {
             const auto passes = m_Plan.GetPasses();
+            auto* timing = m_Batch->m_Timing;
+            std::span<const TimedPass> timed;
+            if (timing)
+            {
+                m_Stage = RecordingStage::Timestamps;
+                if (Fail(timing->Begin(List())))
+                {
+                    return;
+                }
+                timed = timing->result->plan.passes;
+            }
+            const auto writeBodyMarker = [&](uint32_t index)
+            {
+                m_Stage = RecordingStage::Timestamps;
+                m_TimestampPass = m_Pass;
+                if (Fail(List().WriteTimestamp(timing->result->recording, index)))
+                {
+                    return false;
+                }
+                m_TimestampPass.reset();
+                m_Stage = RecordingStage::Pass;
+                return true;
+            };
+            m_Stage = RecordingStage::Pass;
             size_t nextCapture = 0;
             for (m_Pass = 0; m_Pass < passes.size(); ++m_Pass)
             {
@@ -1093,6 +1198,11 @@ namespace origo::rendergraph::detail
                 m_TextureWritten.assign(pass.accesses.size(), false);
                 m_Read.assign(pass.accesses.size(), false);
                 const auto* callback = m_Callbacks[m_Pass];
+                const bool measureBody = !timed.empty() && timed.front().pass == m_Pass;
+                if (measureBody && !writeBodyMarker(timed.front().body.begin))
+                {
+                    return;
+                }
                 if (pass.kind == PassKind::Graphics)
                 {
                     const auto attachment = [&](Usage use)
@@ -1129,7 +1239,7 @@ namespace origo::rendergraph::detail
                         GraphicsContext context(*this);
                         std::get<GraphicsCallback>(callback->record)(context);
                     }
-                    if (!m_Batch->m_Error)
+                    if (!m_Batch->m_Recording->error)
                     {
                         static_cast<void>(Fail(List().EndRendering()));
                     }
@@ -1147,24 +1257,42 @@ namespace origo::rendergraph::detail
                         std::get<CopyCallback>(callback->record)(context);
                     }
                 }
+                if (measureBody && !m_Batch->m_Failure)
+                {
+                    if (!writeBodyMarker(timed.front().body.end))
+                    {
+                        return;
+                    }
+                    timed = timed.subspan(1);
+                }
                 // Commands hold their own references after these pass-local owners retire.
                 m_ReadViews.clear();
-                if (!m_Batch->m_Error)
+                if (!m_Batch->m_Recording->error)
                 {
                     static_cast<void>(Fail(CheckCoverage(pass)));
                 }
-                if (m_Batch->m_Error)
+                if (m_Batch->m_Recording->error)
                 {
                     return;
                 }
-                m_Batch->m_Run.passes.push_back(m_Pass);
+                m_Batch->m_Recording->run.passes.push_back(m_Pass);
                 if (auto error = RecordCaptures(PassBoundary::After, nextCapture))
                 {
                     static_cast<void>(Fail(std::move(error)));
                     return;
                 }
             }
-            static_cast<void>(Fail(RecordBarriers({})));
+            m_Stage = RecordingStage::FinalBarriers;
+            if (Fail(RecordBarriers({})) || !timing)
+            {
+                return;
+            }
+            m_Stage = RecordingStage::Timestamps;
+            const auto& result = *timing->result;
+            if (!Fail(List().WriteTimestamp(result.recording, result.plan.graph.end)))
+            {
+                static_cast<void>(Fail(List().EndTimestamps(result.recording)));
+            }
         }
 
         void RecordBindings(RecordedCommand& command, const ShaderBindings& bindings)
@@ -1192,10 +1320,10 @@ namespace origo::rendergraph::detail
             constexpr rhi::AccessScope hostRead{rhi::PipelineStage::Host, rhi::Access::HostRead};
             // PlanCaptures sorts the tickets in the order Execute visits the pass boundaries.
             const auto boundary = std::pair{m_Pass, position};
-            for (; nextCapture < m_Batch->m_Captures.size(); ++nextCapture)
+            for (; nextCapture < m_Batch->m_Recording->captures.size(); ++nextCapture)
             {
                 const auto index = nextCapture;
-                auto& ticket = m_Batch->m_Captures[index];
+                auto& ticket = m_Batch->m_Recording->captures[index];
                 const auto& capture = ticket.m_Capture;
                 const auto scheduled = std::pair{capture.pass, capture.position};
                 if (scheduled > boundary)
@@ -1206,7 +1334,7 @@ namespace origo::rendergraph::detail
                 {
                     continue;
                 }
-                const auto& barriers = m_Batch->m_Sync.observations[index];
+                const auto& barriers = m_Batch->m_Recording->sync.observations[index];
                 for (const auto& barrier : barriers.beforeCopy)
                 {
                     if (auto error = RecordBarrier(barrier, index))
@@ -1238,11 +1366,11 @@ namespace origo::rendergraph::detail
                     return std::move(*error);
                 }
                 ticket.m_Record = std::get<rhi::ReadbackRecord>(copied);
-                if (auto error = List().Barrier(target, copyWrite, hostRead))
+                if (auto error = EmitBarrier(target, copyWrite, hostRead))
                 {
                     return error;
                 }
-                m_Batch->m_Run.captures.push_back({index, capture, copyWrite, hostRead});
+                m_Batch->m_Recording->run.captures.push_back({index, capture, copyWrite, hostRead});
                 for (const auto& barrier : barriers.afterCopy)
                 {
                     if (auto error = RecordBarrier(barrier, index, true))
@@ -1252,6 +1380,17 @@ namespace origo::rendergraph::detail
                 }
             }
             return {};
+        }
+
+        // Count successful RHI calls, including host visibility barriers outside the sync plan.
+        std::optional<rhi::RhiError> EmitBarrier(const auto&... args)
+        {
+            auto error = List().Barrier(args...);
+            if (m_Counts && !error)
+            {
+                ++m_Counts->barriers;
+            }
+            return error;
         }
 
         std::optional<rhi::RhiError> RecordBarrier(const PlannedBarrier& barrier,
@@ -1266,32 +1405,30 @@ namespace origo::rendergraph::detail
                                                         barrier.destination};
                 if (m_AcquiredResource == barrier.resource)
                 {
-                    error = List().Barrier(*m_Batch->m_Image, transition);
+                    error = EmitBarrier(*m_Batch->m_Image, transition);
                 }
                 else
                 {
                     const auto& range = std::get<TextureRange>(barrier.physicalRange);
-                    error = List().Barrier(
-                        Texture(barrier.resource),
-                        {range.firstMip, range.mipCount, range.firstLayer, range.layerCount},
-                        transition);
+                    const rhi::TextureSubresourceRange subresources{
+                        range.firstMip, range.mipCount, range.firstLayer, range.layerCount};
+                    error = EmitBarrier(Texture(barrier.resource), subresources, transition);
                 }
             }
             else
             {
-                error =
-                    List().Barrier(Buffer(barrier.resource), barrier.source, barrier.destination);
+                error = EmitBarrier(Buffer(barrier.resource), barrier.source, barrier.destination);
             }
             if (!error)
             {
-                m_Batch->m_Run.barriers.push_back({barrier, capture, afterCopy});
+                m_Batch->m_Recording->run.barriers.push_back({barrier, capture, afterCopy});
             }
             return error;
         }
 
         std::optional<rhi::RhiError> RecordBarriers(std::optional<PassIndex> before)
         {
-            for (const auto& barrier : m_Batch->m_Sync.barriers)
+            for (const auto& barrier : m_Batch->m_Recording->sync.barriers)
             {
                 if (barrier.beforePass != before)
                 {
@@ -1381,8 +1518,9 @@ namespace origo::rendergraph::detail
 
         std::optional<rhi::RhiError> ValidateReadback(ResourceIndex resource) const
         {
-            if (std::ranges::find(m_Batch->m_Readbacks, resource, &RecordedReadback::resource) !=
-                m_Batch->m_Readbacks.end())
+            if (std::ranges::find(m_Batch->m_Recording->readbacks, resource,
+                                  &RecordedReadback::resource) !=
+                m_Batch->m_Recording->readbacks.end())
             {
                 return Invalid("one readback buffer supports one recorded copy per batch");
             }
@@ -1406,19 +1544,49 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(*error));
             }
-            m_Batch->m_Readbacks.push_back(
+            m_Batch->m_Recording->readbacks.push_back(
                 {resource, Buffer(resource), std::get<rhi::ReadbackRecord>(copied)});
             return {};
         }
 
+        void MarkFailure(rhi::RhiErrorKind kind) noexcept
+        {
+            m_Batch->m_CancelOnly = true;
+            m_Batch->m_Failure = RecordingFailure{
+                m_Stage, m_Stage == RecordingStage::Pass ? std::optional{m_Pass} : m_TimestampPass,
+                kind};
+            m_Batch->m_Recording->fallback->kind = kind;
+        }
+
+        void RecordException(const std::exception* exception) noexcept
+        {
+            if (m_Batch->m_Failure)
+            {
+                return;
+            }
+            MarkFailure(rhi::RhiErrorKind::InvalidUsage);
+            if (exception)
+            {
+                try
+                {
+                    m_Batch->m_Recording->error =
+                        Invalid(std::format("graph recording threw: {}", exception->what()));
+                }
+                catch (...)
+                {
+                    // The preallocated diagnostic and the original acquisition remain usable.
+                }
+            }
+        }
+
         std::optional<rhi::RhiError> Fail(std::optional<rhi::RhiError> error)
         {
-            if (error && !m_Batch->m_Error)
+            if (error && !m_Batch->m_Failure)
             {
-                m_Batch->m_Error = std::move(error);
-                m_Batch->m_CancelOnly = true;
+                MarkFailure(error->kind);
+                m_Batch->m_Recording->error = std::move(error);
             }
-            return m_Batch->m_Error;
+            return m_Batch->m_Recording->error;
         }
 
         bool IsReadback(ResourceIndex index) const
@@ -1454,6 +1622,13 @@ namespace origo::rendergraph::detail
         rhi::AcquiredImage* m_Image;
         std::optional<ResourceIndex> m_AcquiredResource;
         ExecutionBatch* m_Batch = nullptr;
+#if !defined(ORIGO_DISABLE_PROFILING)
+        CommandCounts* m_Counts = nullptr;
+#else
+        static constexpr CommandCounts* m_Counts = nullptr;
+#endif
+        RecordingStage m_Stage = RecordingStage::Preamble;
+        std::optional<PassIndex> m_TimestampPass;
         PassIndex m_Pass = 0;
         std::vector<ReadView> m_ReadViews;
         std::vector<std::vector<rhi::BufferRange>> m_Written;
@@ -1515,12 +1690,64 @@ namespace origo::rendergraph
         return m_Recorder.CopyBufferToTexture(source, destination, layout);
     }
 
+    namespace
+    {
+        RecordingResult RecordGraph(const ExecutionPlan& plan, rhi::Device& device,
+                                    rhi::Swapchain* swapchain, rhi::AcquiredImage* image,
+                                    std::span<const ImportBinding> imports,
+                                    std::span<const PassCallback> callbacks,
+                                    const RecordingOptions& options)
+        {
+            if (options.timing)
+            {
+                options.timing->decision = {options.timing->mode};
+            }
+            if (options.skippedCapture)
+            {
+                options.skippedCapture->reset();
+            }
+            const auto record = [&](CapturePool* pool, std::span<const CaptureRequest> requests)
+            {
+                return detail::Recorder(plan, device, options.transients, pool, swapchain, image)
+                    .Record(imports, callbacks, requests, options.preamble, options.observation,
+                            options.timing);
+            };
+            auto result = record(options.capturePool, options.captures);
+            if (auto* error = std::get_if<CaptureDiagnostic>(&result);
+                error && options.skippedCapture)
+            {
+                *options.skippedCapture = std::move(*error);
+                return record(nullptr, {});
+            }
+            return result;
+        }
+    }
+
+    RecordingResult RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
+                                    std::span<const ImportBinding> imports,
+                                    std::span<const PassCallback> callbacks,
+                                    const RecordingOptions& options)
+    {
+        return RecordGraph(plan, device, nullptr, nullptr, imports, callbacks, options);
+    }
+
+    RecordingResult RecordWindowed(const ExecutionPlan& plan, rhi::Device& device,
+                                   rhi::Swapchain& swapchain, rhi::AcquiredImage&& image,
+                                   std::span<const ImportBinding> imports,
+                                   std::span<const PassCallback> callbacks,
+                                   const RecordingOptions& options)
+    {
+        return RecordGraph(plan, device, &swapchain, &image, imports, callbacks, options);
+    }
+
     std::variant<ExecutionBatch, rhi::RhiError>
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
-                    TransientPool* pool, const RecordPreamble& preamble)
+                    TransientPool* pool, const RecordPreamble& preamble,
+                    ExecutionObservation* observation)
     {
-        auto result = detail::Recorder(plan, device, pool).Record(imports, callbacks, {}, preamble);
+        auto result = detail::Recorder(plan, device, pool)
+                          .Record(imports, callbacks, {}, preamble, observation);
         if (auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return std::move(*error);
@@ -1532,19 +1759,20 @@ namespace origo::rendergraph
     RecordOffscreen(const ExecutionPlan& plan, rhi::Device& device,
                     std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                     TransientPool* pool, CapturePool& capturePool,
-                    std::span<const CaptureRequest> requests)
+                    std::span<const CaptureRequest> requests, ExecutionObservation* observation)
     {
         return detail::Recorder(plan, device, pool, &capturePool)
-            .Record(imports, callbacks, requests);
+            .Record(imports, callbacks, requests, {}, observation);
     }
 
     std::variant<ExecutionBatch, rhi::RhiError>
     RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
                    rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
-                   std::span<const PassCallback> callbacks, TransientPool* pool)
+                   std::span<const PassCallback> callbacks, TransientPool* pool,
+                   ExecutionObservation* observation)
     {
         auto result = detail::Recorder(plan, device, pool, nullptr, &swapchain, &image)
-                          .Record(imports, callbacks);
+                          .Record(imports, callbacks, {}, {}, observation);
         if (auto* error = std::get_if<rhi::RhiError>(&result))
         {
             return std::move(*error);
@@ -1556,9 +1784,10 @@ namespace origo::rendergraph
     RecordWindowed(const ExecutionPlan& plan, rhi::Device& device, rhi::Swapchain& swapchain,
                    rhi::AcquiredImage&& image, std::span<const ImportBinding> imports,
                    std::span<const PassCallback> callbacks, TransientPool* pool,
-                   CapturePool& capturePool, std::span<const CaptureRequest> requests)
+                   CapturePool& capturePool, std::span<const CaptureRequest> requests,
+                   ExecutionObservation* observation)
     {
         return detail::Recorder(plan, device, pool, &capturePool, &swapchain, &image)
-            .Record(imports, callbacks, requests);
+            .Record(imports, callbacks, requests, {}, observation);
     }
 }

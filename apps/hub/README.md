@@ -76,7 +76,7 @@ cannot be saved or the adapter preview fails. Hover a notice for details.
 |---|---|
 | `--backend vulkan` or `--backend d3d12` | Default to Vulkan if compiled in, otherwise D3D12. |
 | `--adapter <uuid>` or `--adapter luid:<16 hex digits>` | Require a matching adapter. Use `origo-viewer --list-adapters` with the same backend to inspect identifiers. |
-| `--window-diagnostics` | Show all three windows without activation. Log Hub frames with visible control rectangles in client coordinates and enable Viewer window diagnostics. |
+| `--window-diagnostics` | Show all three windows without activation. Log Hub control rectangles in client coordinates, Viewer window diagnostics and Sandbox menu profiler events when available. |
 | `--console list`, `--console interactive` or `--console watch` | Run a GPU adapter task directly. Cannot be combined with `--window-diagnostics`. |
 
 ### Verification
@@ -117,3 +117,15 @@ python -B apps/hub/tests/run_console.py --hub build/windows-vs2026-x64/Debug/ori
 The console check uses a private Windows console for key input and Ctrl+C events.
 It verifies input mode restoration, five returns on one thread and a thread quit
 while waiting at the prompt.
+
+With profiling, the Sandbox overlay and the courtyard shaders enabled, use a fresh
+output directory for the profiler handoff check. It requires strict validation and
+an interactive Windows desktop. Leave the windows untouched while it selects a
+Scene GPU peak, inspects a retained graph, checks two measurement exports and
+exercises input routing. It reopens both applications on the same thread and
+checks selection reset and final settlement. See `receipt.json` and `native.log`.
+
+```powershell
+python -B apps/hub/tests/run_profile_handoff.py --hub build/windows-vs2026-x64/Develop/origo-hub.exe `
+    --backend vulkan --output build/hub-profile-vulkan
+```

@@ -1,10 +1,17 @@
 #include "OffscreenCheck.h"
 
+#include "OffscreenProfile.h"
+#if ORIGO_VIEWER_PROFILING
+#include "BenchmarkCoverage.h"
+#include "ProfileExport.h"
+#include "ViewerProfile.h"
+#endif
 #include "OrbitCamera.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
 
+#include <origo/core/Fnv1a.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/RhiError.h>
@@ -24,6 +31,23 @@ namespace origo::viewer
     {
         namespace rg = rendergraph;
         using Clock = std::chrono::steady_clock;
+        struct BenchmarkRun
+        {
+            // Reserve the same delivery storage before warmup in every recording mode.
+            render::ScenePollResult observations;
+#if ORIGO_VIEWER_PROFILING
+            std::unique_ptr<ViewerProfile> profile;
+            std::unique_ptr<profiling::MeasurementWindow> window;
+            std::optional<BenchmarkCoverage> coverage;
+
+            static uint64_t Now()
+            {
+                return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 Clock::now().time_since_epoch())
+                                                 .count());
+            }
+#endif
+        };
         using ErrorKind = render::SceneSessionErrorKind;
         constexpr auto kTimeout = std::chrono::seconds(5);
         constexpr auto kRetryInterval = std::chrono::milliseconds(5);
@@ -52,10 +76,26 @@ namespace origo::viewer
 
         render::SceneSettlement Collect(render::SceneSession& session,
                                         std::vector<render::SceneProbeResult>& probes,
-                                        WorkHistory* work = nullptr)
+                                        WorkHistory* work = nullptr, BenchmarkRun* run = nullptr)
         {
-            auto settlement = DispatchObservations(session.Poll(), work, [&](auto&& probe)
-                                                   { probes.push_back(std::move(probe)); });
+            const auto receive = [&](auto&& probe) { probes.push_back(std::move(probe)); };
+            auto settlement = [&]
+            {
+                if (!run)
+                {
+                    return DispatchObservations(session.Poll(), work, receive);
+                }
+                const auto observe = [run]([[maybe_unused]] const render::ScenePollResult& batch)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    if (run->profile)
+                    {
+                        run->profile->Collect(batch);
+                    }
+#endif
+                };
+                return PollObservations(session, run->observations, work, receive, observe);
+            }();
             if (settlement.diagnostic && settlement.diagnostic->kind == ErrorKind::Terminal)
             {
                 throw std::runtime_error(FormatError(*settlement.diagnostic));
@@ -64,7 +104,8 @@ namespace origo::viewer
         }
 
         render::SceneCloseResult FinishSession(render::SceneSession& session, rhi::Queue& queue,
-                                               std::exception_ptr& failure, WorkHistory* work)
+                                               std::exception_ptr& failure, WorkHistory* work,
+                                               BenchmarkRun* run = nullptr)
         try
         {
             const auto deadline = Clock::now() + kTimeout;
@@ -103,7 +144,7 @@ namespace origo::viewer
                 try
                 {
                     std::vector<render::SceneProbeResult> late;
-                    Collect(session, late, work);
+                    Collect(session, late, work, run);
                     core::Require(late.empty(),
                                   "A required scene probe was only collected during close");
                 }
@@ -175,14 +216,15 @@ namespace origo::viewer
 
         rhi::SyncPoint SubmitOutput(rg::ExecutionBatch& batch,
                                     std::vector<rg::RecordedReadback>& readbacks,
-                                    std::vector<rg::CaptureReadback>& captures)
+                                    std::vector<rg::CaptureReadback>& captures,
+                                    rg::ExecutionObservation* observation = nullptr)
         {
             if (const auto& error = batch.GetRecordingError())
             {
                 CancelOutput(batch);
                 throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
             }
-            auto result = batch.Submit(readbacks, captures);
+            auto result = batch.Submit(readbacks, captures, observation);
             if (const auto* submitted = std::get_if<rhi::SyncPoint>(&result))
             {
                 return *submitted;
@@ -451,7 +493,8 @@ namespace origo::viewer
 
         CompositeCapture CaptureComposite(rhi::Device& device, render::SceneSession& session,
                                           render::SceneViewReceipt& frame, rhi::Extent2D extent,
-                                          render::SceneOutputEncoding encoding, bool describeGraph)
+                                          render::SceneOutputEncoding encoding, bool describeGraph,
+                                          OffscreenProfile* profile = nullptr)
         {
             const auto revision = frame.color.GetContentRevision();
             const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
@@ -481,9 +524,10 @@ namespace origo::viewer
                 "Output graph must import the exact scene color version from the receipt");
             std::vector<rg::RecordedReadback> readbacks;
             std::vector<rg::CaptureReadback> captured;
-            auto batch =
-                Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool, capture));
-            const auto point = SubmitOutput(batch, readbacks, captured);
+            auto* observation = profile ? profile->Output() : nullptr;
+            auto batch = Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool,
+                                                  capture, observation));
+            const auto point = SubmitOutput(batch, readbacks, captured, observation);
             const auto& run = batch.GetRunRecord();
             core::Require(
                 point.GetValue() > frame.publication.point.GetValue() && run.passes.size() == 1 &&
@@ -491,7 +535,11 @@ namespace origo::viewer
                     captured.size() == 1 && run.captures.size() == 1 &&
                     run.captures.front().readbackDestination.access == rhi::Access::HostRead,
                 "Output submission did not composite and capture the published scene color");
-            Wait(device.GetGraphicsQueue(), point);
+            {
+                ORIGO_PROFILE_SCOPE(profile ? profile->cpu : profiling::Context{},
+                                    profile->waitScope);
+                Wait(device.GetGraphicsQueue(), point);
+            }
             auto pixels = Take(captured.front().Read());
             core::Require(pixels.point.GetValue() == point.GetValue() && pixels.extent == extent &&
                               pixels.bytes.size() == size_t{extent.width} * extent.height * 4,
@@ -815,21 +863,32 @@ namespace origo::viewer
         template <typename Check>
         void RunCheckedScene(rhi::Device& device, render::RenderScene& scene,
                              const render::SceneShaderArtifacts& shaders, Check check,
-                             render::GeometryWorkBudget budget = {}, WorkHistory* history = nullptr)
+                             render::GeometryWorkBudget budget = {}, WorkHistory* history = nullptr,
+                             BenchmarkRun* run = nullptr)
         {
             auto session = Take(render::SceneSession::Create(device, scene, shaders,
                                                              kViewerGeometryStorageBytes, budget));
             std::exception_ptr failure;
             try
             {
+                if (run)
+                {
+                    run->observations = session->CreatePollBuffer();
+                }
                 check(*session);
             }
             catch (...)
             {
                 failure = std::current_exception();
+#if ORIGO_VIEWER_PROFILING
+                if (run && run->profile)
+                {
+                    static_cast<void>(run->profile->Finish(profiling::Presentation::Failed));
+                }
+#endif
             }
             const auto closed =
-                FinishSession(*session, device.GetGraphicsQueue(), failure, history);
+                FinishSession(*session, device.GetGraphicsQueue(), failure, history, run);
             session.reset();
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
@@ -887,19 +946,358 @@ namespace origo::viewer
             }
         }
 
-        void CollectCourtyardWork(render::SceneSession& session, WorkHistory& history)
+        void CollectCourtyardWork(render::SceneSession& session, WorkHistory& history,
+                                  BenchmarkRun* run = nullptr)
         {
             std::vector<render::SceneProbeResult> probes;
             const auto deadline = Clock::now() + kTimeout;
             // The composite wait already covers its scene producer.
-            while (Collect(session, probes, &history).geometryWorkPending &&
-                   Clock::now() < deadline)
+            for (;;)
             {
+#if ORIGO_VIEWER_PROFILING
+                if (run && run->window)
+                {
+                    // Seal an expired window before collecting results from the final wait.
+                    run->window->Collect(BenchmarkRun::Now());
+                }
+#endif
+                bool pending = Collect(session, probes, &history, run).geometryWorkPending;
+#if ORIGO_VIEWER_PROFILING
+                pending |= run && run->profile && run->profile->HasPending();
+#endif
+                if (!pending || Clock::now() >= deadline)
+                {
+                    break;
+                }
                 std::this_thread::sleep_for(kRetryInterval);
             }
+#if ORIGO_VIEWER_PROFILING
+            core::Require(!run || !run->profile || !run->profile->HasPending(),
+                          "Missing courtyard profiling delivery");
+#endif
             core::Require(probes.empty() && !history.PendingCount(),
                           "Missing courtyard work delivery");
         }
+
+        struct OutputSlot
+        {
+            rhi::OwnedTexture texture;
+            rg::ImportedResource state{texture.GetHandle()};
+        };
+
+        rhi::SyncPoint Composite(rhi::Device& device, render::SceneSession& session,
+                                 render::SceneViewReceipt& frame, OutputSlot& slot,
+                                 const rhi::TextureDesc& desc, rg::ExecutionObservation* execution,
+                                 rg::TimingRequest* timing,
+                                 [[maybe_unused]] BenchmarkRun& benchmark)
+        {
+            rg::Graph graph;
+            const auto texture = graph.ImportTexture(desc.debugName, slot.texture.GetHandle(), desc,
+                                                     slot.state.GetSnapshot());
+            std::vector imports{rg::ImportBinding{texture.GetResourceIndex(), slot.state}};
+            std::vector<rg::PassCallback> callbacks;
+            const auto composite =
+                Take(session.AddCompositePass(graph, imports, callbacks, frame.color,
+                                              {texture,
+                                               {desc.width, desc.height},
+                                               desc.format,
+                                               render::SceneOutputEncoding::Srgb}));
+            const auto producer = composite.sceneColor.state.get().GetLastUse();
+            core::Require(producer && device.GetGraphicsQueue().Owns(*producer) &&
+                              producer->GetValue() == frame.publication.point.GetValue(),
+                          "Composite must read the submitted scene color");
+            const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+            std::vector<rg::RecordedReadback> readbacks;
+            std::vector<rg::CaptureReadback> captures;
+#if ORIGO_VIEWER_PROFILING
+            if (benchmark.profile)
+            {
+                const auto& ranges =
+                    plan.GetResources()[composite.sceneColor.resource].initial.ranges;
+                core::Require(ranges.size() == 1 && ranges.front().contentRevision,
+                              "Missing imported color");
+                benchmark.profile->Imported(*producer, *ranges.front().contentRevision);
+            }
+#endif
+            auto batch = Take(rg::RecordOffscreen(
+                plan, device, imports, callbacks,
+                rg::RecordingOptions{.timing = timing, .observation = execution}));
+            const auto point = SubmitOutput(batch, readbacks, captures, execution);
+            const auto& run = batch.GetRunRecord();
+            core::Require(
+                run.commands.size() == 1 &&
+                    std::holds_alternative<rhi::DrawArguments>(run.commands[0].arguments) &&
+                    readbacks.empty() && captures.empty() && slot.state.GetLastUse() &&
+                    slot.state.GetLastUse()->GetValue() == point.GetValue(),
+                "Expected one composite draw without readback");
+            return point;
+        }
+
+        struct BatchResult
+        {
+            uint64_t firstSequence = 0;
+            uint64_t lastSequence = 0;
+            uint64_t firstScenePoint = 0;
+            uint64_t lastOutputPoint = 0;
+            uint64_t draws = 0;
+            uint64_t triangles = 0;
+            uint64_t tableBytes = 0;
+            uint32_t composites = 0;
+            uint32_t observations = 0;
+            uint32_t budgetFull = 0;
+            uint32_t reuseWaits = 0;
+            int64_t submittedNs = 0;
+            int64_t completedNs = 0;
+            int64_t collectedNs = 0;
+        };
+
+        BatchResult RunBatch(rhi::Device& device, render::SceneSession& session,
+                             const render::SceneViewRequest& request, WorkHistory& history,
+                             std::span<OutputSlot> slots, const rhi::TextureDesc& desc,
+                             uint32_t count, BenchmarkRun& run, uint32_t pollInterval)
+        {
+            auto& queue = device.GetGraphicsQueue();
+            std::vector<render::SceneProbeResult> probes;
+            BatchResult result;
+            const auto start = Clock::now();
+            const auto elapsed = [start]
+            {
+                return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
+                    .count();
+            };
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                render::SceneExecution* execution = nullptr;
+                rg::ExecutionObservation* output = nullptr;
+                rg::TimingRequest* timing = nullptr;
+#if ORIGO_VIEWER_PROFILING
+                auto* profile = run.profile.get();
+                if (profile)
+                {
+                    if (run.coverage && i >= BenchmarkCoverage::kHistory)
+                    {
+                        run.coverage->Checkpoint(profile->Records(), i);
+                    }
+                    if (run.window && run.window->Collect(BenchmarkRun::Now()))
+                    {
+                        break;
+                    }
+                    profile->Begin();
+                    execution = profile->Scene();
+                    output = profile->Output();
+                    timing = profile->Timing();
+                }
+#endif
+                auto& slot = slots[i % slots.size()];
+                // Both batches start drained. Only wait for reuse, never for this unit's samples.
+                if (const auto previous = slot.state.GetLastUse();
+                    i >= slots.size() && previous &&
+                    Take(queue.Query(*previous)) != rhi::CompletionStatus::Completed)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->WaitScope());
+                    if (profile)
+                    {
+                        profile->ReuseWait(previous->GetValue());
+                    }
+#endif
+                    Wait(queue, *previous);
+                    ++result.reuseWaits;
+                }
+                const auto settlement = [&]
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->PollScope());
+#endif
+                    if (pollInterval > 1 && i % pollInterval != 0)
+                    {
+                        // Exercise work backpressure without starving independent query pages.
+#if ORIGO_VIEWER_PROFILING
+                        if (profile)
+                        {
+                            profile->CollectGpu();
+                        }
+#endif
+                        return render::SceneSettlement{};
+                    }
+                    return Collect(session, probes, &history, &run);
+                }();
+                if (settlement.diagnostic)
+                {
+                    throw std::runtime_error(FormatError(*settlement.diagnostic));
+                }
+                // A rejected submission invalidates the whole timing run, not just one sample.
+                auto frame = [&]
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->SceneScope());
+#endif
+                    return Take(session.SubmitView(request, execution));
+                }();
+#if ORIGO_VIEWER_PROFILING
+                if (profile)
+                {
+                    profile->Submitted(frame, request.view, request.geometryWork);
+                }
+#endif
+                auto* work = history.Track(frame, request.view, request.geometryWork);
+                const auto& receipt = frame.publication;
+                if (!i)
+                {
+                    result.firstSequence = receipt.sequence;
+                    result.firstScenePoint = receipt.point.GetValue();
+                }
+                const auto point = [&]
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->OutputScope());
+#endif
+                    return Composite(device, session, frame, slot, desc, output, timing, run);
+                }();
+#if ORIGO_VIEWER_PROFILING
+                if (profile)
+                {
+                    const auto handle = profile->Finish(profiling::Presentation::Offscreen);
+                    if (run.window)
+                    {
+                        run.window->Observe(handle);
+                        run.window->Collect(BenchmarkRun::Now());
+                    }
+                }
+#endif
+                if (i == count - 1)
+                {
+                    result.submittedNs = elapsed();
+                    Wait(queue, point);
+                    result.completedNs = elapsed();
+                }
+                if (work)
+                {
+                    work->point = point;
+                    ++result.observations;
+                }
+                if (frame.geometryWorkStatus == render::GeometryWorkObservationStatus::BudgetFull)
+                {
+                    ++result.budgetFull;
+                }
+                result.lastSequence = receipt.sequence;
+                result.lastOutputPoint = point.GetValue();
+                result.draws += frame.raster.draws;
+                result.triangles += frame.raster.triangles;
+                result.tableBytes += receipt.uploadBytes;
+                ++result.composites;
+            }
+            // Drain a truncated batch at its last business point, without altering the sealed set.
+            if (result.composites && result.composites < count)
+            {
+                result.submittedNs = elapsed();
+                Wait(queue, *slots[(result.composites - 1) % slots.size()].state.GetLastUse());
+                result.completedNs = elapsed();
+            }
+            CollectCourtyardWork(session, history, &run);
+            result.collectedNs = elapsed();
+            core::Require(probes.empty(), "Unexpected courtyard probes");
+            return result;
+        }
+    }
+
+    void ProfileOffscreen(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                          std::string_view mode)
+    {
+        OffscreenProfile profile(mode);
+        auto fixture = ViewerScene::CreateRasterFixture();
+        auto& scene = fixture.GetScene();
+        const auto left = fixture.GetFixture().left;
+        const auto right = fixture.GetFixture().right;
+        constexpr float kQuadDepth = -5.0f;
+        constexpr float kInitialOffset = 2.0f;
+        constexpr float kMovedOffset = 1.0f;
+        constexpr float kAlternateViewOffset = 0.5f;
+        constexpr rhi::Extent2D kProfileExtent{128, 96};
+        core::Require(!scene.SetTransform(left, PlaceQuad(-kInitialOffset, kQuadDepth)) &&
+                          !scene.SetTransform(right, PlaceQuad(kInitialOffset, kQuadDepth)),
+                      "place profiling fixture");
+
+        RunCheckedScene(
+            device, scene, shaders,
+            [&](render::SceneSession& session)
+            {
+                auto& queue = device.GetGraphicsQueue();
+                std::vector<render::SceneProbeResult> probes;
+                auto collect = [&]
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.pollScope);
+                    Collect(session, probes);
+                };
+                auto wait = [&](rhi::SyncPoint point)
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.waitScope);
+                    Wait(queue, point);
+                };
+
+                profile.Begin(scene);
+                const auto pure = [&]
+                {
+                    ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
+                    auto receipt = [&]
+                    {
+                        ORIGO_PROFILE_SCOPE(profile.cpu, profile.sceneScope);
+                        return Take(session.Publish({}, false, profile.Scene()));
+                    }();
+                    wait(receipt.point);
+                    collect();
+                    return receipt;
+                }();
+                profile.Finish(scene, "publish", &pure);
+
+                render::SceneViewDesc view{.extent = kProfileExtent, .clearColor = kClearColor};
+                for (const std::string_view step : {"initial", "move", "repeat", "alternate"})
+                {
+                    profile.Begin(scene);
+                    uint64_t hash = 0;
+                    auto frame = [&]
+                    {
+                        ORIGO_PROFILE_SCOPE(profile.cpu, profile.operationScope);
+                        if (step == "move")
+                        {
+                            ORIGO_PROFILE_SCOPE(profile.cpu, profile.editScope);
+                            core::Require(
+                                !scene.SetTransform(right, PlaceQuad(kMovedOffset, kQuadDepth)),
+                                "move fixture");
+                        }
+                        if (step == "alternate")
+                        {
+                            view.worldToView[3].x = kAlternateViewOffset;
+                        }
+                        auto submitted = [&]
+                        {
+                            ORIGO_PROFILE_SCOPE(profile.cpu, profile.sceneScope);
+                            return Take(session.SubmitView({.view = view}, profile.Scene()));
+                        }();
+                        if (step == "alternate")
+                        {
+                            wait(submitted.publication.point);
+                        }
+                        else
+                        {
+                            ORIGO_PROFILE_SCOPE(profile.cpu, profile.outputScope);
+                            const auto captured = CaptureComposite(
+                                device, session, submitted, view.extent,
+                                render::SceneOutputEncoding::Linear, false, &profile);
+                            hash = core::kFnv1aOffsetBasis;
+                            core::AppendFnv1aBytes(hash, captured.pixels.bytes);
+                        }
+                        collect();
+                        return submitted;
+                    }();
+                    profile.Finish(scene, step, &frame.publication, &frame.raster, &view,
+                                   frame.color.GetContentRevision(), hash);
+                }
+            });
     }
 
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
@@ -1010,6 +1408,130 @@ namespace origo::viewer
         {
             throw std::runtime_error("Could not write courtyard capture: " + image.string());
         }
+    }
+
+    void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                            CourtyardShot shot, const BenchmarkOptions& benchmark,
+                            const WorkOptions& options,
+                            [[maybe_unused]] const nlohmann::json& deviceInfo)
+    {
+        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        const auto extent = benchmark.extent;
+        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(extent);
+        view.directionalLight = kCourtyardLight;
+        const render::SceneViewRequest request{.view = view, .geometryWork = options.request};
+        const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
+                                    rhi::TextureUsage::ColorAttachment, "Offscreen output"};
+        OutputSlot slots[]{{Take(device.CreateTexture(desc))}, {Take(device.CreateTexture(desc))}};
+        static_assert(std::size(slots) == kFrameSlots);
+        WorkHistory history(device.GetGraphicsQueue(), false, CheckCourtyardWork);
+        BatchResult batch;
+        BenchmarkRun run;
+        const auto budget = options.Budget();
+        RunCheckedScene(
+            device, scene.GetScene(), shaders,
+            [&](render::SceneSession& session)
+            {
+#if ORIGO_VIEWER_PROFILING
+                if (!benchmark.mode.empty() && benchmark.report.empty())
+                {
+                    run.profile = std::make_unique<ViewerProfile>(device, scene.GetScene(), "off",
+                                                                  0, ViewerProfile::kDefaultBudget,
+                                                                  BenchmarkCoverage::kHistory);
+                    BenchmarkCoverage::Configure(*run.profile, benchmark.mode);
+                }
+                else if (!benchmark.mode.empty())
+                {
+                    run.profile = std::make_unique<ViewerProfile>(
+                        device, scene.GetScene(), benchmark.mode, benchmark.frames,
+                        benchmark.budgetBytes.value_or(ViewerProfile::kDefaultBudget));
+                    const auto count = static_cast<size_t>(benchmark.frames) + benchmark.warmup;
+                    const auto deadline = benchmark.deadlineMs
+                                              ? BenchmarkRun::Now() + *benchmark.deadlineMs
+                                              : UINT64_MAX;
+                    run.window = std::make_unique<profiling::MeasurementWindow>(
+                        run.profile->Records(),
+                        profiling::WindowPlan{benchmark.frames, benchmark.warmup, count, deadline,
+                                              profiling::Anchor::Scene, benchmark.mode != "cpu",
+                                              benchmark.mode != "cpu",
+                                              options.request.has_value()});
+                }
+#endif
+                const auto interval = options.pollInterval.value_or(1);
+                RunBatch(device, session, request, history, slots, desc, benchmark.warmup, run,
+                         interval);
+#if ORIGO_VIEWER_PROFILING
+                if (run.profile && !run.window)
+                {
+                    run.coverage.emplace();
+                }
+#endif
+                batch = RunBatch(device, session, request, history, slots, desc, benchmark.frames,
+                                 run, interval);
+#if ORIGO_VIEWER_PROFILING
+                if (run.coverage)
+                {
+                    run.coverage->Finish(run.profile->Records(), benchmark.frames);
+                }
+                if (run.window)
+                {
+                    auto& window = *run.window;
+                    if (!window.Collect(BenchmarkRun::Now()))
+                    {
+                        window.Stop();
+                    }
+                    core::Require(window.Report().data && !run.profile->HasPending(),
+                                  "Unsettled measurement results");
+                }
+#endif
+            },
+            budget, &history, &run);
+        auto record = DescribeView(view);
+        record.update(
+            {{"event", "courtyard-benchmark"},
+             {"schemaVersion", 1},
+             {"shot", GetShotName(shot)},
+             {"animationPhaseSeconds", GetShotTime(shot)},
+             {"warmup", benchmark.warmup},
+             {"frames", benchmark.frames},
+             {"outputSlots", std::size(slots)},
+             {"compactShaders", shaders.work && shaders.work->Complete()},
+             {"detailedShaders",
+              shaders.work && shaders.work->detailed && shaders.work->detailed->Complete()},
+             {"workBudgetBytes", budget.maxOutstandingBytes},
+             {"workBudgetGroups", budget.maxOutstandingGroups},
+             {"workPollInterval", options.pollInterval.value_or(1)},
+             {"inspection", options.request ? InspectionName(options.request->inspection) : "None"},
+             {"capacity", options.request ? nlohmann::json(options.request->capacity.value_or(
+                                                kCourtyardMapCapacity))
+                                          : nlohmann::json(nullptr)},
+             {"firstSequence", batch.firstSequence},
+             {"lastSequence", batch.lastSequence},
+             {"firstScenePoint", batch.firstScenePoint},
+             {"lastOutputPoint", batch.lastOutputPoint},
+             {"draws", batch.draws},
+             {"triangles", batch.triangles},
+             {"tableBytes", batch.tableBytes},
+             {"composites", batch.composites},
+             {"observations", batch.observations},
+             {"budgetFull", batch.budgetFull},
+             {"reuseWaits", batch.reuseWaits},
+             {"submittedNs", batch.submittedNs},
+             {"completedNs", batch.completedNs},
+             {"collectedNs", batch.collectedNs}});
+#if ORIGO_VIEWER_PROFILING
+        if (run.coverage)
+        {
+            record["coverage"] = run.coverage->Describe(benchmark.mode);
+        }
+#endif
+        Emit(record);
+#if ORIGO_VIEWER_PROFILING
+        if (run.window)
+        {
+            ExportProfile(*run.window, benchmark, deviceInfo, record);
+        }
+#endif
     }
 
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders)

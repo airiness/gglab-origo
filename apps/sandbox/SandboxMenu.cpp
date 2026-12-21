@@ -116,6 +116,23 @@ namespace origo::sandbox
             }
             ImGui::EndDisabled();
         }
+#if ORIGO_SANDBOX_PROFILING
+        if (ImGui::GetWindowWidth() >= 400)
+        {
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Profiler"))
+        {
+            if (!profile)
+            {
+                profile = std::make_unique<SandboxProfile>(device, diagnostics);
+            }
+            else
+            {
+                profile->Toggle();
+            }
+        }
+#endif
         ImGui::Checkbox("Inspector", &menu.showInspector);
         if (CaseOf(menu.active.value()) == SandboxCase::Diagnostics)
         {
@@ -175,6 +192,14 @@ namespace origo::sandbox
             }
         }
 
+        rg::RecordingOptions options;
+#if ORIGO_SANDBOX_PROFILING
+        if (profile)
+        {
+            profile->Begin(color, extent, menu.showInspector, startNs);
+            options = profile->Options(false);
+        }
+#endif
         Composition frame;
         const auto target = frame.Import(*background);
         const auto pass = frame.graph.AddPass(CaseName(CaseOf(color)), rg::PassKind::Graphics);
@@ -242,9 +267,22 @@ namespace origo::sandbox
         }
         frame.graph.Export(output.version, {rg::Usage::Sampled, rhi::PipelineStage::FragmentShader},
                            rg::TextureRange{});
-        auto batch = Take(rg::RecordOffscreen(Take(frame.graph.Compile()), device, frame.imports,
-                                              frame.callbacks));
-        const auto submitted = Take(SubmitOffscreenBatch(batch));
+        const auto plan = Take(frame.graph.Compile());
+#if ORIGO_SANDBOX_PROFILING
+        if (profile)
+        {
+            profile->PrepareGraph(plan);
+        }
+#endif
+        auto batch =
+            Take(rg::RecordOffscreen(plan, device, frame.imports, frame.callbacks, options));
+        const auto submitted = Take(SubmitOffscreenBatch(batch, options.observation));
+#if ORIGO_SANDBOX_PROFILING
+        if (profile)
+        {
+            profile->Independent(batch, submitted, background->state.GetSnapshot());
+        }
+#endif
         if (menu.active != color)
         {
             std::cout << "Graph overlay background " << ColorName(color) << " at scene submission "

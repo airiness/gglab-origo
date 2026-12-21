@@ -145,13 +145,20 @@ namespace origo::render
         [[nodiscard]] SceneError MapCapacityError(std::string_view operation, uint32_t length,
                                                   decltype(SceneError::object) object) const
         {
-            return {SceneErrorKind::OutOfCapacity,
-                    operation,
-                    "materialMapCapacity",
-                    object,
-                    {},
-                    MaterialMapCapacityError{length, desc.materialMapCapacity,
-                                             materialMaps.GetStats().largestFreeRange}};
+            const auto stats = materialMaps.GetStats();
+            if (workCounts)
+            {
+                workCounts->requestedEntries = length;
+                workCounts->freeEntries = stats.free;
+                workCounts->largestFreeRange = stats.largestFreeRange;
+            }
+            return {
+                SceneErrorKind::OutOfCapacity,
+                operation,
+                "materialMapCapacity",
+                object,
+                {},
+                MaterialMapCapacityError{length, desc.materialMapCapacity, stats.largestFreeRange}};
         }
 
         [[nodiscard]] std::optional<SceneError>
@@ -198,6 +205,11 @@ namespace origo::render
         detail::SceneObjectSlots<Geometry> geometries;
         detail::SceneObjectSlots<Instance> instances;
         detail::MaterialMapAllocator materialMaps;
+#if !defined(ORIGO_DISABLE_PROFILING)
+        mutable std::optional<SceneWorkCounts> workCounts;
+#else
+        static constexpr SceneWorkCounts* workCounts = nullptr;
+#endif
         uint64_t sceneSubmissionSequence = 0;
         std::optional<detail::PublishedScene> published;
         bool gpuAttached = false;

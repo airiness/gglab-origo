@@ -44,7 +44,8 @@ namespace origo::render::detail
     }
 
     void GeometryWorkObservations::PrepareResults(uint64_t completed,
-                                                  std::vector<GeometryWorkResult>& results)
+                                                  std::vector<GeometryWorkResult>& results,
+                                                  bool reliable)
     {
         ORIGO_DEV_ASSERT(results.empty());
         for (auto& group : m_Groups)
@@ -56,22 +57,48 @@ namespace origo::render::detail
             const auto& plan = group.plan;
             results.push_back({*group.publication, group.view, group.worldToClip, plan.request,
                                plan.maps, plan.capacity, GeometryWorkStatistics{}});
-            if (plan.ReturnsDetails())
+            // In reliable mode the host already owns the outer nodes. Never let a
+            // single large Detailed allocation prevent an unrelated delivery.
+            const auto prepare = [&]
             {
-                auto& data = results.back().value.emplace<GeometryWorkDetails>();
-                data.fixed.resize(plan.maps);
-                if (plan.ReturnsList())
+                if (plan.ReturnsDetails())
                 {
-                    data.list.resize(plan.capacity);
+                    auto& data = results.back().value.emplace<GeometryWorkDetails>();
+                    data.fixed.resize(plan.maps);
+                    if (plan.ReturnsList())
+                    {
+                        data.list.resize(plan.capacity);
+                    }
+                    if (plan.stages.consume)
+                    {
+                        data.checks.resize(plan.capacity);
+                    }
                 }
-                if (plan.stages.consume)
+                if (group.reads.inspection)
                 {
-                    data.checks.resize(plan.capacity);
+                    group.reads.inspection->Prepare(plan.instances, plan.capacity);
                 }
+            };
+            try
+            {
+                prepare();
             }
-            if (group.reads.inspection)
+            catch (const std::bad_alloc&)
             {
-                group.reads.inspection->Prepare(plan.instances, plan.capacity);
+                if (!reliable)
+                {
+                    throw;
+                }
+                try
+                {
+                    prepare();
+                }
+                catch (const std::bad_alloc&)
+                {
+                    results.back().value.emplace<GeometryWorkFailure>(SceneSessionError{
+                        SceneSessionErrorKind::InvalidWork,
+                        SceneError{SceneErrorKind::OutOfMemory, "poll scene", "workResult"}});
+                }
             }
         }
     }
@@ -288,6 +315,10 @@ namespace origo::render::detail
         {
             ORIGO_DEV_ASSERT(group != m_Groups.end() &&
                              group->publication->sequence == it->publication.sequence);
+            if (std::holds_alternative<GeometryWorkFailure>(it->value))
+            {
+                continue;
+            }
             if (auto error = Read(device, *group, *it))
             {
                 if (error->kind == SceneSessionErrorKind::Terminal)

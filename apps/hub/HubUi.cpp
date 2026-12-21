@@ -639,6 +639,7 @@ namespace origo::hub
         if (m_Draft.choice == Choice::Courtyard)
         {
             ImGui::Checkbox("Pause at", &m_Paused);
+            RecordControl("pause");
             ImGui::BeginDisabled(!m_Paused);
             ImGui::SetCursorPos({x + kLabelWidth, optionsTop});
             ImGui::SetNextItemWidth(span - kLabelWidth);

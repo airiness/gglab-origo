@@ -168,6 +168,7 @@ namespace origo::rhi
     {
         m_Completed = std::max(m_Completed, value);
         owner.resources.completed = m_Completed;
+        CollectTimestampPages();
         if (!owner.drained || !owner.descriptors)
         {
             owner.resources.Collect();
@@ -250,7 +251,8 @@ namespace origo::rhi
             return false;
         }
         const auto& batch = *m_Batch;
-        return !batch.colorAttachment && batch.recording != Recording::Invalid;
+        return !batch.colorAttachment && batch.recording != Recording::Invalid &&
+               (!batch.timestamps || batch.timestamps->state == detail::TimestampState::Sealed);
     }
 
     std::optional<RhiError> Queue::Impl::CheckRecording(const char* operation,
@@ -505,6 +507,7 @@ namespace origo::rhi
             return failure;
         }
         // Replace the recorded work without releasing the batch's reserved timeline value.
+        DiscardTimestamps();
         batch.resourceUses.Discard();
         owner.resources.Collect();
         batch.swapchainTarget = nullptr;
@@ -526,6 +529,16 @@ namespace origo::rhi
         auto& commands = Commands();
         if (batch.recording == Recording::Open)
         {
+            if (auto* page = batch.timestamps)
+            {
+                // Resolve once at the tail, never again when resubmitting an executable list.
+                batch.recording = Recording::Invalid;
+                if (auto failed = page->backend->Resolve(commands, page->written))
+                {
+                    error = owner.RememberFault(std::move(*failed));
+                    return SubmitOutcome::Unfinished;
+                }
+            }
             if (auto failed = commands.End())
             {
                 batch.recording = Recording::Invalid;
@@ -534,21 +547,36 @@ namespace origo::rhi
             }
             batch.recording = Recording::Executable;
         }
-        auto result = m_Backend.Submit(commands, batch.reservedValue, present, context);
-        if (auto* failed = std::get_if<detail::NativeNotEnqueued>(&result))
+        detail::NativeSubmission result;
+        try
         {
-            error = std::move(failed->error);
+            m_Backend.Submit(commands, batch.reservedValue, present, context, result);
+        }
+        catch (...)
+        {
+            // The disposition is allocation independent, including a successful signal.
+            result.error.operation.clear();
+            result.error.message.clear();
+            result.error.backendCode.reset();
+        }
+        if (result.state == detail::SubmitState::NotEnqueued)
+        {
+            error = std::move(result.error);
             return SubmitOutcome::NotEnqueued;
         }
-        if (auto* failed = std::get_if<RhiError>(&result))
+        if (result.state != detail::SubmitState::Enqueued)
         {
-            if (failed->kind != RhiErrorKind::DeviceLost)
-            {
-                failed->kind = RhiErrorKind::ExecutionUnknown;
-            }
-            error = owner.RememberFault(std::move(*failed));
+            result.error.kind = result.state == detail::SubmitState::DeviceLost
+                                    ? RhiErrorKind::DeviceLost
+                                    : RhiErrorKind::ExecutionUnknown;
+            owner.LatchFault(result.error);
+            error = std::move(result.error);
             // Unknown work cannot be reset. Backend retention protects its storage and payloads.
             m_Storages[batch.storage].backend.reset();
+            if (batch.timestamps)
+            {
+                batch.timestamps->state = detail::TimestampState::Failed;
+            }
             batch.resourceUses.Discard();
             ReleaseSettledBatch();
             return SubmitOutcome::Lost;
@@ -562,6 +590,11 @@ namespace origo::rhi
         auto& batch = *m_Batch;
         m_Storages[batch.storage].lastSubmission = batch.reservedValue;
         m_Submitted = batch.reservedValue;
+        if (auto* page = batch.timestamps)
+        {
+            page->submitted = batch.reservedValue;
+            page->state = detail::TimestampState::Submitted;
+        }
         batch.resourceUses.Commit(batch.reservedValue);
         ReleaseSettledBatch();
     }
@@ -570,7 +603,7 @@ namespace origo::rhi
     {
         auto& batch = *m_Batch;
         auto& storage = m_Storages[batch.storage].backend;
-        if (batch.recording == Recording::Invalid)
+        if (owner.fault || batch.recording == Recording::Invalid)
         {
             storage.reset();
         }
@@ -579,6 +612,7 @@ namespace origo::rhi
             static_cast<void>(owner.RememberFault(std::move(*error)));
             storage.reset();
         }
+        DiscardTimestamps();
         batch.resourceUses.Discard();
         ReleaseSettledBatch();
     }

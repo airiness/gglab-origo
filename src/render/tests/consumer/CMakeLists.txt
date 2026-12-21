@@ -9,3 +9,7 @@ if(TARGET origo_rhi)
 endif()
 
 add_subdirectory(.. scene-tests)
+# This sibling directory does not inherit the private scene layout from src/render.
+if(NOT ORIGO_ENABLE_PROFILING)
+    target_compile_definitions(render-scene-editing PRIVATE ORIGO_DISABLE_PROFILING)
+endif()

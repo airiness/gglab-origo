@@ -5,6 +5,7 @@
 #include <origo/rhi/Buffer.h>
 #include <origo/rhi/RhiError.h>
 #include <origo/rhi/Texture.h>
+#include <origo/rhi/Timestamp.h>
 
 #include <array>
 #include <cstdint>
@@ -157,6 +158,13 @@ namespace origo::rhi
         CommandList(CommandList&& other) noexcept;
         // Drops an unsubmitted list. Call Queue::Cancel to settle its reservation explicitly.
         ~CommandList();
+
+        // A single contiguous prefix per list. All three operations require rendering to be closed.
+        [[nodiscard]] std::variant<TimestampRecording, RhiError>
+        BeginTimestamps(TimestampPage& page, uint32_t count);
+        [[nodiscard]] std::optional<RhiError> WriteTimestamp(TimestampRecording recording,
+                                                             uint32_t index);
+        [[nodiscard]] std::optional<RhiError> EndTimestamps(TimestampRecording recording);
 
         // The caller supplies resource layouts and access scopes. A texture source layout of
         // Undefined requires Access::None and can still carry a stage for execution ordering.

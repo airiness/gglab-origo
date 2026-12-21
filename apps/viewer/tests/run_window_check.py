@@ -108,9 +108,10 @@ class ViewerWindow(SandboxWindow):
             samples.append({"client": [x, y], "rgb": list(rgb[offset:offset + 3])})
         return samples
 
-    def type_x(self):
+    def type_number(self, number):
         hwnd = self._handle()
-        check(self._post(hwnd, 0x0102, ord("5"), 1), "PostMessageW (WM_CHAR)")
+        for digit in str(number):
+            check(self._post(hwnd, 0x0102, ord(digit), 1), "PostMessageW (WM_CHAR)")
         check(self._post(hwnd, 0x0100, 0x0D, 1), "PostMessageW (Return down)")
         check(self._post(hwnd, 0x0101, 0x0D, 0xC0000001), "PostMessageW (Return up)")
 
@@ -125,11 +126,11 @@ class ViewerWindow(SandboxWindow):
         check(self._post(hwnd, 0x0200, button, self.position(*end)), "PostMessageW (drag motion)")
         check(self._post(hwnd, up, 0, self.position(*end)), "PostMessageW (drag end)")
 
-    def wheel(self, x, y):
+    def wheel(self, x, y, delta=120):
         hwnd = self._handle()
         point = w.POINT(x, y)
         check(self._client_to_screen(hwnd, c.byref(point)), "ClientToScreen (wheel)")
-        check(self._post(hwnd, 0x020A, 120 << 16, self.position(point.x, point.y)),
+        check(self._post(hwnd, 0x020A, delta << 16, self.position(point.x, point.y)),
               "PostMessageW (wheel)")
 
 
@@ -153,8 +154,8 @@ class Driver:
             if text.startswith(PREFIX):
                 self.records.append(json.loads(text[len(PREFIX):]))
 
-    def wait(self, description, predicate):
-        deadline = time.monotonic() + 10
+    def wait(self, description, predicate, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.collect()
             result = predicate()
@@ -333,7 +334,7 @@ class Driver:
         before = self.wait("selected block probe", lambda: self.event("window-probe", start,
             lambda entry: entry["key"] == "amber-block" and entry["section"] == 0))
         self.click("X")
-        self.window.type_x()
+        self.window.type_number(5)
         self.click("Apply")
         moved = self.wait("courtyard instance upload", lambda: self.event("window-publication", start,
             lambda entry: entry["uploads"] == [1, 0, 0, 0]))
@@ -454,7 +455,7 @@ class Driver:
         self.click("Inspect graphs")
         self.click("Right")
         self.click("X")
-        self.window.type_x()
+        self.window.type_number(5)
         self.click("Apply")
         edit = self.wait("Right transform edit", lambda: self.event("edit"))
         require(edit["key"] == "right" and edit["translation"] == [5, 0, 0],
@@ -523,6 +524,400 @@ class Driver:
         self.check_pixels("restored", after_restore, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
         self.finish()
 
+    def check_profile_details(self, interact):
+        # Default window and font. ImGui tabs need a preceding frame of hover. A zero-delta
+        # wheel message supplies the client position without moving the desktop cursor.
+        def click(name, x, y):
+            interact("hover " + name, lambda: self.window.wheel(x, y, 0))
+            interact(name, lambda: self.window.click(x, y))
+
+        def find_mark(name, color, top, bottom, left, right):
+            if not self.window_pixels:
+                return
+
+            def mark():
+                capture = self.window.capture_rgb()
+                if not capture:
+                    return None
+                (width, _), rgb = capture
+                for y in range(top, bottom):
+                    start = (width * y + left) * 3
+                    end = (width * y + right) * 3
+                    offset = rgb.find(bytes(color), start, end)
+                    if offset >= 0 and offset % 3 == 0:
+                        return [{"client": [offset // 3 % width, y], "rgb": color}]
+                return None
+
+            self.samples[name] = self.wait(name, mark)
+
+        click("focus details", 60, 473)
+        click("scene GPU", 78, 514)
+        click("first pass", 127, 571)
+        click("sort by time", 108, 535)
+        click("timeline", 40, 534)
+        find_mark("selected pass", [251, 184, 103], 560, 580, 216, 485)
+        click("output GPU", 161, 514)
+        click("counters", 226, 514)
+        click("pin first counter", 21, 554)
+        click("work", 287, 514)
+        click("observation", 356, 514)
+        click("identity", 425, 514)
+        click("show history", 39, 473)
+        find_mark("pinned counter", [246, 205, 119], 593, 611, 460, 990)
+
+    def check_profile_graphs(self, backend):
+        self.wait("Viewer window", self.window.find)
+        device = self.wait("device", lambda: self.event("device"))
+        require(device["backend"] == backend and self.window.client_extent() == (1000, 780),
+                "unexpected backend or profiler layout")
+        self.wait("settled courtyard", lambda: self.event(
+            "window-publication", match=lambda e: e["sequence"] >= 12))
+        self.click("Profiler")
+        self.wait("profiler", lambda: self.event("profile-ui"))
+
+        def click(name, x, y):
+            for send in (lambda: self.window.wheel(x, y, 0), lambda: self.window.click(x, y)):
+                self.collect()
+                start = len(self.records)
+                send()
+                self.wait_frames(start, name)
+            self.wait_frames(len(self.records), name)
+            return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
+
+        held = click("hold", 755, 128)
+        click("focus", 60, 473)
+        click("scene", 78, 514)
+        selected = click("consume work", 120, 687)
+        require(selected["selection"] == "Hold" and selected["scenePass"] == 7
+                and selected["operation"] == held["operation"], "unexpected timed pass")
+        click("track pass", 656, 550)
+        previous = click("record next scene", 554, 550)
+        require(previous["operation"] == held["operation"] and previous["scenePass"] == 7,
+                "graph request replaced the source")
+        scene = click("jump to retained graph", 514, 568)
+        require(scene["operation"] > held["operation"] and scene["scenePass"] is None,
+                "jump reused the original execution or pass")
+        first = click("first recorded node", 578, 680)
+        require(first["scenePass"] == 0, "recorded node did not select its timing")
+        consume = click("consume time", 112, 721)
+        require(consume["scenePass"] == 7 and consume["sceneGraph"] == scene["sceneGraph"],
+                "timing selected the wrong graph")
+        click("color output", 778, 533)
+        composite = click("composite", 120, 569)
+        require(composite["outputPass"] == 0 and composite["scenePass"] == 7
+                and composite["operation"] == scene["operation"], "color link lost its source")
+        click("scene source", 784, 533)
+        frozen = click("freeze", 117, 449)
+        require(frozen["selection"] == "Freeze" and frozen["scenePass"] == 7
+                and frozen["sceneGraph"] == consume["sceneGraph"], "round trip changed execution")
+        click("output", 161, 514)
+        previous = click("record next output", 556, 550)
+        require(previous["selection"] == "Freeze" and previous["operation"] == scene["operation"],
+                "next output discarded Freeze")
+        output = click("jump to output", 514, 568)
+        require(output["operation"] > scene["operation"] and output["version"] == held["version"],
+                "output navigation changed timing configuration")
+        click("select composite", 120, 569)
+        changed = click("time this occurrence", 770, 550)
+        require(changed["version"] == held["version"] + 1, "explicit Selected plan not applied")
+        click("show tracked history", 52, 474)
+        tracked = click("older consume work instance", 719, 602)
+        require(tracked["scenePass"] == 7 and tracked["outputPass"] is None
+                and held["operation"] < tracked["operation"] < output["operation"]
+                and tracked["version"] == changed["version"], "track lost the selected instance")
+        self.finish()
+        rows = [e for e in self.records if e["event"] == "window-profile"]
+        scenes = [r for r in rows if r["sceneGraphRetained"]]
+        outputs = [r for r in rows if r["outputGraphRetained"]]
+        require(len(scenes) == len(outputs) == 1 and scenes[0]["sceneGraph"] == scene["sceneGraph"]
+                and outputs[0]["outputGraph"] == output["outputGraph"],
+                "retention did not match the requested roles and executions")
+        for event in ("window-publication", "window-output"):
+            require(sum(e["graph"] for e in self.records if e["event"] == event) == 1,
+                    "implicit graph recording")
+        require(not any(e["probeStatus"] for e in self.records
+                        if e["event"] == "window-publication" and e["sequence"] > 12),
+                "historical navigation triggered probes")
+        require(all(not r["pending"] and r["scenePoint"] == r["producerPoint"] and
+                    ((r["scenePassCount"] > 7 and r["outputPassCount"] == 2)
+                     if r["configuration"] == held["version"] else
+                     (not r["sceneTimed"] and r["outputPassCount"] == 1 and r["outputTimed"]))
+                    for r in rows) and rows[-1]["configuration"] == changed["version"],
+                "unexpected timing request, color pairing or incomplete collection")
+
+    def check_measurement(self, backend, cwd, output):
+        from run_measurement import verify, window_negatives
+
+        self.wait("Viewer window", self.window.find)
+        require(self.wait("device", lambda: self.event("device"))["backend"] == backend,
+                "wrong Viewer backend")
+        self.wait("settled courtyard", lambda: self.event(
+            "window-publication", match=lambda e: e["sequence"] >= 12))
+
+        def control(name, start):
+            self.wait(name, lambda: self.event("control", start, lambda e: e["name"] == name))
+            self.wait_frames(len(self.records), name)
+
+        def open_panel():
+            start = len(self.records)
+            self.click("Profiler")
+            control("Measure", start)
+            self.click("Measure")
+
+        def review(start):
+            return self.wait("measurement review", lambda: self.event(
+                "measurement-review", start), timeout=40)
+
+        def edit(name, value, start):
+            # InputInt includes the +/- buttons and label in its outer rect.
+            field = self.event("control", start, lambda e: e["name"] == name)
+            x, y, _, bottom = field["rect"]
+            self.window.click(int(x + 20), int((y + bottom) / 2))
+            self.wait_frames(len(self.records), name + " focus")
+            self.window.type_number(value)
+            self.wait_frames(len(self.records), name + " edit")
+
+        def export(receipt, stop, filename=None):
+            start = len(self.records)
+            self.click("Export JSON")
+            event = self.wait("report", lambda: self.event("measurement-export", start))
+            path = Path(event["path"])
+            require(path.parent == cwd and event["exportNs"] > 0, "wrong report location or duration")
+            data = path.read_bytes()
+            (output / ((filename or stop) + ".json")).write_bytes(data)
+            doc = json.loads(data)
+            header, summary = doc["header"], doc["summary"]
+            doc["members"].reverse()
+            verify(doc)
+            require(header["schema"] == "origo.measurement/3" and summary["stop"] == stop and header["host"] == "viewer"
+                    and header["workload"]["event"] == "viewer-window"
+                    and header["device"]["backend"] == backend
+                    and int(header["run"]) == receipt["run"]
+                    and int(header["cutoff"]) == receipt["cutoff"]
+                    and header["attempts"] == receipt["attempts"]
+                    and header["warmed"] == receipt["warmed"]
+                    and header["failedAttempts"] == receipt["failures"]
+                    and summary["success"] == event["success"] == receipt["success"]
+                    and summary["sceneAndWork"] == receipt["joint"]
+                    and summary["pendingAtCutoff"] == receipt["expired"]
+                    and all(summary[k] == receipt[k] for k in (
+                        "members", "excluded", "missingRequired", "businessValid"))
+                    and all(summary[key]["count"] == receipt[label] for key, label in (
+                        ("sceneNs", "scene"), ("outputNs", "output"), ("effectiveItems", "work"),
+                        ("sceneNsPerEffectiveItem", "nonzeroWork"))), "review and report differ")
+            return doc, path
+
+        open_panel()
+        control("Start measurement", 0)
+        self.click("CPU only")
+        self.click("Start measurement")
+        require(not self.event("measurement-start"), "accepted a required GPU time in CPU mode")
+        self.click("Graph")
+        self.click("Require work")
+        self.click("Output time")
+        start = len(self.records)
+        self.click("Start measurement")
+        request = self.wait("start", lambda: self.event("measurement-start", start))
+        control("Stop measurement", start)
+        self.click("Profiler")
+        hidden = len(self.records)
+        receipt = review(start)
+        require(not self.event("profile-ui", hidden) and receipt["success"]
+                and receipt["members"] == receipt["joint"] == 300
+                and receipt["startSequence"] == request["sequence"], "hidden measurement failed")
+        open_panel()
+        control("Export JSON", hidden)
+        require(not next(e for e in reversed(self.records)
+                         if e["event"] == "profile-ui")["recording"], "recording not restored")
+        doc, path = export(receipt, "complete")
+        header, summary = doc["header"], doc["summary"]
+        rows = {int(row["operation"]): row for row in doc["members"]}
+        require(header["requireSceneTime"] and header["requireOutputTime"] and header["requireWork"]
+                and header["warmup"] == 2 and receipt["attempts"] == 302
+                and int(header["workload"]["startSequence"]) == request["sequence"]
+                and min(rows) == receipt["firstMember"] > receipt["firstWarmup"]
+                and int(rows[min(rows)]["sequence"]) == request["sequence"] + 3,
+                "Start admitted a partial operation or shifted warm-up")
+        self.wait_frames(len(self.records), "saved path")
+        for label, metric, rank in (("Scene ns", "sceneNs", "p50"),
+                                    ("Scene ns", "sceneNs", "p95"),
+                                    ("Scene ns", "sceneNs", "max"),
+                                    ("Items", "effectiveItems", "p95")):
+            expected = int(summary[metric][rank + "Operation"])
+            last = next((e for e in reversed(self.records) if e["event"] == "measurement-selection"), {})
+            if last.get("operation") == expected:
+                self.click("CPU ns P50" if int(summary["cpuNs"]["p50Operation"]) != expected
+                           else "CPU ns Max")
+            start = len(self.records)
+            self.click(label + " " + rank.capitalize())
+            selected = self.wait("rank selection", lambda: self.event("measurement-selection", start))
+            require(selected["operation"] == expected
+                    and selected[metric] == summary[metric][rank]
+                    and selected["sequence"] == int(rows[expected]["sequence"])
+                    and selected["scenePoint"] == int(rows[expected]["sceneGraph"]["point"]),
+                    "rank click selected a different frozen member")
+        start = len(self.records)
+        self.click("Export JSON")
+        self.wait("existing path", lambda: self.event("measurement-export-error", start))
+        require(path.read_bytes() == (output / "complete.json").read_bytes(), "export overwrote report")
+
+        for stop in ("stopped", "configuration-changed", "deadline"):
+            self.wait_frames(len(self.records), "review")
+            start = len(self.records)
+            self.click("New measurement")
+            control("Start measurement", start)
+            if stop == "deadline":
+                edit("Deadline ms", 600, start)
+            self.click("Start measurement")
+            control("Stop measurement", start)
+            if stop == "stopped":
+                self.click("Stop measurement")
+            elif stop == "configuration-changed":
+                self.window.resize(1080, 720)
+            result = review(start)
+            require(not result["success"] and 0 < result["members"] < 300, "lost partial review")
+            control("Export JSON", start)
+            partial, _ = export(result, stop)
+            if stop == "deadline":
+                require(partial["header"]["deadlineMs"] == 600, "wrong collection deadline")
+            if result["expired"]:
+                self.wait_frames(len(self.records), "saved partial report")
+                start = len(self.records)
+                self.click("Filter members")
+                gap = self.wait("missing member", lambda: self.event("measurement-selection", start))
+                record = next(row for row in partial["members"] if int(row["operation"]) == gap["operation"])
+                require(record["presentation"] == "pending" or any(
+                    record[channel]["state"] == "pending-at-cutoff"
+                    for channel in ("sceneGraph", "outputGraph", "work")), "lost pending member")
+        # Zero warm-up must include the very next output even with both GPU clocks off.
+        start = len(self.records)
+        self.click("New measurement")
+        control("Start measurement", start)
+        edit("Deadline ms", 30000, start)
+        edit("Warm-up", 0, start)
+        edit("Members", 8, start)
+        self.click("Scene time")
+        self.click("Output time")
+        self.click("CPU only")
+        self.click("Measure anchor")
+        control("Output submission", start)
+        self.click("Output submission")
+        self.click("Start measurement")
+        cpu = review(start)
+        control("Export JSON", start)
+        report, _ = export(cpu, "complete", "cpu")
+        require(cpu["success"] and cpu["members"] == cpu["work"] == 8
+                and not cpu["scene"] and not cpu["output"] and not cpu["warmed"]
+                and report["header"]["anchor"] == "output-submission"
+                and report["summary"]["cpuNs"]["count"] == 8
+                and min(int(r["sequence"]) for r in report["members"]) == cpu["startSequence"] + 1,
+                "wrong CPU-only output measurement")
+        self.finish()
+        warmup = self.event("window-profile", match=lambda e: e["operation"] == receipt["firstWarmup"])
+        require(warmup and warmup["sequence"] == request["sequence"] + 1,
+                "first warm-up was not the next complete operation")
+        window_negatives(doc)
+
+    def check_profiler(self, backend):
+        self.wait("Viewer window", self.window.find)
+        device = self.wait("device", lambda: self.event("device"))
+        require(device["backend"] == backend, "wrong Viewer backend")
+        initial = self.wait("first scene", lambda: self.event("window-publication"))
+        self.wait_frames(len(self.records), "initial layout")
+        require(self.window.client_extent() == (1000, 780), "expected default profiler layout")
+
+        def ui():
+            self.collect()
+            return next(record for record in reversed(self.records) if record["event"] == "profile-ui")
+
+        def interact(name, action):
+            self.collect()
+            start = len(self.records)
+            action()
+            self.wait_frames(start, name)
+
+        def open_recording():
+            # An auto-sized popup can take a second layout pass to become visible.
+            # Never reuse the previous popup's coordinates after a display change.
+            self.collect()
+            start = len(self.records)
+            self.click("Recording")
+            self.wait("record settings layout", lambda: self.event(
+                "control", start, lambda e: e["name"] == "Stop"))
+
+        self.click("Profiler")
+        self.wait("empty profiler", lambda: self.event("profile-ui"))
+        require(not ui()["recording"] and not ui()["history"], "opening profiler started recording")
+        open_recording()
+        self.click("All")
+        self.click("Apply recording")
+        self.wait("rolling history", lambda: self.event("profile-ui", match=lambda e: e["history"] >= 12))
+        require(ui()["recording"] and not ui()["height"], "recording changed the display")
+        self.verify_pixels("compact", [project(initial, x, y) for x, y in
+                           ((-1.7, -0.45), (-2.3, 0.45), (2.3, -0.45), (1.7, 0.45))],
+                           [RED, GREEN, RED, GREEN])
+        # Hit a compact row, then drag outside the history into the viewport.
+        interact("summary", lambda: self.window.click(755, 128))
+        self.wait("expanded", lambda: self.event("profile-ui", match=lambda e: e["height"] > 0))
+        held = ui()
+        require(held["selection"] == "Hold" and held["height"] == 351, "row did not select its source")
+        self.check_profile_details(interact)
+        require(ui()["selection"] == "Hold" and ui()["operation"] == held["operation"]
+                and ui()["version"] == held["version"], "details changed selection or recording")
+        interact("history drag", lambda: self.window.drag((420, 570), (620, 300)))
+        interact("history wheel", lambda: self.window.wheel(650, 585))
+        interact("history pan", lambda: self.window.drag((555, 605), (665, 305), pan=True))
+        interact("freeze", lambda: self.window.click(119, 449))
+        frozen = ui()
+        require(frozen["selection"] == "Freeze", "could not freeze a history point")
+        hwnd = self.window._handle()
+        for msg, button, y in ((0x0201, 1, 432), (0x0200, 1, 355), (0x0202, 0, 355)):
+            interact("resize profiler", lambda: check(self.window._post(
+                hwnd, msg, button, self.window.position(665, y)), "PostMessageW (splitter)"))
+        self.wait("splitter at release", lambda: abs(ui()["height"] - 425) <= 1)
+        self.click("Profiler")
+        start = len(self.records)
+        self.click("Profiler")
+        self.wait("compact reopened", lambda: self.event("profile-ui", start,
+                  lambda e: e["height"] == 0 and e["history"] > frozen["history"]))
+        require(ui()["operation"] == frozen["operation"] and ui()["selection"] == "Freeze"
+                and ui()["history"] > frozen["history"] and not ui()["height"],
+                "hiding or collapsing discarded Freeze or paused the host")
+        open_recording()
+        self.click("Stop")
+        self.wait("recording stopped", lambda: self.event("profile-ui",
+                  match=lambda e: e["version"] > held["version"] and not e["recording"]))
+        stopped = ui()
+        self.wait_frames(len(self.records), "stopped")
+        require(ui()["history"] == stopped["history"] and stopped["history"] > 0,
+                "stopping lost history or admitted another operation")
+        fields = ("worldToView", "extent", "verticalFovRadians", "revision", "rasterDraws", "triangles")
+        require(all(all(entry[key] == initial[key] for key in fields) and not entry["graph"]
+                    for entry in self.records if entry["event"] == "window-publication"),
+                "profiler changed the scene, enabled graph capture or moved the camera")
+        start = len(self.records)
+        self.window.drag((570, 310), (790, 170))
+        self.wait("camera drag over compact", lambda: self.event("window-publication", start,
+                  lambda e: e["worldToView"] != initial["worldToView"]))
+        self.click("Profiler")
+        start = len(self.records)
+        previous = next(e for e in reversed(self.records) if e["event"] == "window-publication")
+        self.check_pixels("hidden", previous)
+        self.window.wheel(790, 170)
+        self.wait("wheel over hidden panel", lambda: self.event("window-publication", start,
+                  lambda e: e["worldToView"] != previous["worldToView"]))
+        self.finish()
+        rows = [e for e in self.records if e["event"] == "window-profile"]
+        require(any(row["profileDeliveryCalls"] for row in rows) and all(
+            row["profileDeliveryCalls"] == row["pollCalls"]
+            and row["profileDeliveryNs"] <= row["pollNs"] for row in rows),
+            "profile delivery must be measured inside poll")
+        require(len(rows) == stopped["history"] and all(
+            row["configuration"] == held["version"] and row["scopes"] and row["counters"]
+            and row["sceneTimed"] and row["outputTimed"] and not row["pending"] for row in rows),
+            "recording version, CPU samples or settled graphs did not match the request")
+
+
     def finish(self):
         self.window.close()
         require(self.process.wait(timeout=10) == 0, "Viewer failed to shut down")
@@ -558,8 +953,10 @@ def run(args):
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     command.extend(work_options(args))
-    if args.courtyard:
+    if args.courtyard or args.profiler_graphs or args.profiler_measure:
         command.extend(("--animation-time", "0"))
+        if args.profiler_graphs:
+            command.extend(("--profile-window", "all"))
     else:
         command.append("--raster-fixture")
     if args.adapter:
@@ -570,7 +967,14 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                driver.drive(args.backend, args.courtyard, args.geometry_work)
+                if args.profiler_measure:
+                    driver.check_measurement(args.backend, Path(cwd), output)
+                elif args.profiler_graphs:
+                    driver.check_profile_graphs(args.backend)
+                elif args.profiler:
+                    driver.check_profiler(args.backend)
+                else:
+                    driver.drive(args.backend, args.courtyard, args.geometry_work)
                 delivered = verify_work(driver.records, args.geometry_work)
                 if args.courtyard:
                     verify_interactive_work(driver.records, delivered)
@@ -592,6 +996,12 @@ def run(args):
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
               "camera, edits, GPU readback, graph pairing, resize and restore")
+    if args.profiler:
+        checks = "profiler display, recording, selection, camera routing and settlement"
+    if args.profiler_graphs:
+        checks = "graph navigation, one-shot recording, pass tracking and timing selection"
+    if args.profiler_measure:
+        checks = "interactive measurement, hidden collection, ranked lookup and export"
     print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))
 
@@ -604,8 +1014,18 @@ def main():
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
     add_work_options(parser)
-    parser.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")
+    scenario.add_argument("--profiler", action="store_true", help="exercise the profiler on the raster fixture")
+    scenario.add_argument("--profiler-graphs", action="store_true",
+                          help="exercise linked graph inspection on the detailed courtyard")
+    scenario.add_argument("--profiler-measure", action="store_true",
+                          help="exercise the Viewer measurement window and verify its frozen reports")
     args = parser.parse_args()
+    if args.profiler_graphs or args.profiler_measure:
+        if args.geometry_work not in (None, "detailed:8") or args.window_pixels or args.work_budget is not None:
+            parser.error("courtyard profiler checks use detailed:8, default budgets and diagnostic events")
+        args.geometry_work = "detailed:8"
     try:
         run(args)
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

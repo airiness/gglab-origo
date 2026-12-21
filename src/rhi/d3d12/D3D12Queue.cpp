@@ -40,14 +40,16 @@ namespace origo::rhi::d3d12
         return {"ID3D12Fence::SetEventOnCompletion", context, Code(kCompletionTimeout)};
     }
 
-    std::variant<std::monostate, detail::NativeNotEnqueued, RhiError>
-    GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
-                          const detail::SubmissionSync* sync, const char* context)
+    void GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
+                               const detail::SubmissionSync* sync, const char* context,
+                               detail::NativeSubmission& submission)
     {
         if (sync)
         {
-            return detail::NativeNotEnqueued{
-                detail::UsageError("submit", "D3D12 does not use external submission sync")};
+            submission.state = detail::SubmitState::NotEnqueued;
+            submission.error =
+                detail::UsageError("submit", "D3D12 does not use external submission sync");
+            return;
         }
         auto& commands = static_cast<GraphicsCommands&>(storage);
         ID3D12CommandList* lists[] = {commands.list.Get()};
@@ -55,8 +57,14 @@ namespace origo::rhi::d3d12
         const auto result = queue->Signal(fence.Get(), value);
         if (FAILED(result))
         {
-            return owner.Error("ID3D12CommandQueue::Signal", context, result, true);
+            const auto removal = owner.device->GetDeviceRemovedReason();
+            submission.state = IsDeviceLost(result, removal)
+                                   ? detail::SubmitState::DeviceLost
+                                   : detail::SubmitState::ExecutionUnknown;
+            submission.error =
+                ClassifyFailure("ID3D12CommandQueue::Signal", context, result, removal, true);
+            return;
         }
-        return std::monostate{};
+        submission.state = detail::SubmitState::Enqueued;
     }
 }

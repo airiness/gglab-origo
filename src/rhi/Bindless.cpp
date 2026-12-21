@@ -26,7 +26,7 @@ namespace origo::rhi
         m_Impl->CheckThread();
         if (m_Impl->fault)
         {
-            return m_Impl->fault;
+            return *m_Impl->fault;
         }
         if (!m_Impl->descriptors)
         {

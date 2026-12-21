@@ -375,7 +375,21 @@ namespace origo::rhi
         }
         // Copy before Map so a failed allocation cannot leave the native buffer mapped.
         auto textureCopy = copy->textureCopy;
-        auto mapped = buffer->backend->Map(copy->offsetBytes, copy->sizeBytes);
+        // The backend may fail while building a map diagnostic. A throw does not
+        // prove that the device is still usable. Latch the fault before handing it off.
+        auto failureKind = RhiErrorKind::ExecutionUnknown;
+        auto mapped = [&]() -> std::variant<std::span<const std::byte>, RhiError>
+        {
+            try
+            {
+                return buffer->backend->Map(copy->offsetBytes, copy->sizeBytes, failureKind);
+            }
+            catch (const std::bad_alloc&)
+            {
+                owner.LatchFaultKind(failureKind);
+                return RhiError{"map readback", "map failed", {}, failureKind};
+            }
+        }();
         if (auto* error = std::get_if<RhiError>(&mapped))
         {
             return owner.RememberFault(std::move(*error));

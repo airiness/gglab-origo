@@ -3,11 +3,12 @@
 #include <origo/render/GeometryWorkTypes.h>
 #include <origo/render/RenderScene.h>
 #include <origo/render/SceneGraphDiagnostics.h>
+#include <origo/render/SceneTable.h>
 #include <origo/render/SceneView.h>
 #include <origo/rendergraph/Capture.h>
+#include <origo/rendergraph/GpuTimings.h>
 #include <origo/rhi/Queue.h>
 
-#include <array>
 #include <variant>
 
 namespace origo::render
@@ -37,14 +38,23 @@ namespace origo::render
         BudgetFull
     };
 
+    // Synchronous observation only. Neither a candidate nor an in-flight result borrows this.
+    struct SceneExecution
+    {
+        rendergraph::ExecutionObservation graph;
+        profiling::ScopeId freeze{};
+        profiling::ScopeId build{};
+        profiling::ScopeId compile{};
+        rendergraph::TimingRequest* timing = nullptr;
+    };
+
     struct ScenePublishReceipt
     {
         uint64_t sceneId;
         uint64_t revision;
         uint64_t sequence;
         rhi::SyncPoint point;
-        // Instance, geometry, material and material map entries, respectively.
-        std::array<uint64_t, 4> uploadCounts;
+        SceneUpdateCounts uploadCounts;
         uint64_t uploadBytes;
         SceneProbeStatus probeStatus;
         SceneGraphDiagnosticsResult graphDiagnostics{};

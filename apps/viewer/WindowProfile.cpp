@@ -1,0 +1,219 @@
+#include "WindowProfile.h"
+#include "ViewerDiagnostics.h"
+#include "WindowOutput.h"
+
+#include <origo/rhi/Device.h>
+
+#include <chrono>
+#include <imgui.h>
+
+namespace origo::viewer
+{
+    using Json = nlohmann::json;
+
+    WindowProfile::WindowProfile(rhi::Device& device, render::RenderScene& scene,
+                                 const ViewOptions& options, const Json& deviceInfo)
+        : m_Device(device), m_Scene(scene), m_Diagnostics(options.diagnostics),
+          m_FixedShot(options.shot.has_value()),
+          m_Measurement(deviceInfo, options.work, options.courtyard, options.diagnostics)
+    {
+        if (!options.profile.empty())
+        {
+            CreateProfile(options.profile);
+            if (!options.displayMeasurement.empty())
+            {
+                m_DisplayMeasurement.emplace(options.displayMeasurement, m_Profiler);
+            }
+        }
+    }
+
+    void WindowProfile::CreateProfile(std::string_view mode)
+    {
+        m_Profile = std::make_unique<ViewerProfile>(
+            m_Device, m_Scene, mode, ViewerProfile::kWindowMembers, ViewerProfile::kDefaultBudget,
+            m_FixedShot ? ViewerProfile::kHistoryGroups : ViewerProfile::kInteractiveGroups);
+        constexpr size_t kRetainedPairs = 4;
+        constexpr devtools::GraphBudget kGraphBudget{kRetainedPairs * profiling::Sample::kGraphs,
+                                                     devtools::GraphBudget::kDefaultBytes};
+        m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
+    }
+
+    void WindowProfile::Prepare(rhi::Extent2D extent, bool workEnabled, bool changed)
+    {
+        // The prior frame drew the UI after submission. Apply its requests before the
+        // next Poll, including when the next frame slot isn't available yet.
+        if (!m_Profile && (m_ShowMeasure || m_PendingRecording))
+        {
+            CreateProfile("off");
+        }
+        if (m_Profile && (m_ShowMeasure || m_Measurement.Active()))
+        {
+            m_Measurement.Prepare(*m_Profile, m_Device.GetGraphicsQueue(), extent, workEnabled,
+                                  m_PendingRecording.has_value() || changed);
+        }
+        if (m_PendingRecording)
+        {
+            m_Profile->Configure(*m_PendingRecording);
+            if (!m_Profile->Enabled() &&
+                m_Inspection->Request().stage == devtools::GraphRequest::Stage::Pending)
+            {
+                m_Inspection->CancelGraph();
+            }
+            m_PendingRecording.reset();
+        }
+    }
+
+    std::optional<devtools::GraphRole> WindowProfile::BeginGraph()
+    {
+        m_RecordingGraph = m_Inspection->BeginGraph();
+        return m_RecordingGraph;
+    }
+
+    void WindowProfile::FinishAttempt(profiling::Presentation status)
+    {
+        if (m_Profile)
+        {
+            const auto handle = m_Profile->Finish(status);
+            m_Measurement.Observe(handle);
+            if (m_Inspection)
+            {
+                m_Inspection->FinishGraph(handle);
+            }
+        }
+    }
+
+    void WindowProfile::FinishOutput(const WindowOutput& output, const OutputSubmission* submitted,
+                                     const render::ScenePublishReceipt& scene,
+                                     const ImDrawData* draws)
+    {
+        if (!m_Profile)
+        {
+            return;
+        }
+        auto status = profiling::Presentation::NoOutput;
+        if (submitted)
+        {
+            m_Profile->Imported(submitted->scenePoint, submitted->colorRevision);
+            status = submitted->presentation ? ViewerProfile::Describe(*submitted->presentation)
+                                             : profiling::Presentation::Pending;
+        }
+        else if (const auto skipped = output.GetAcquireStatus())
+        {
+            m_Profile->Skipped(*skipped);
+        }
+        const auto handle = m_Profile->Finish(status);
+        m_Measurement.Observe(handle);
+        if (!handle.key.operation)
+        {
+            return;
+        }
+        using Clock = std::chrono::steady_clock;
+        const bool report = m_Diagnostics && m_RecordingGraph.has_value();
+        const auto start = report ? Clock::now() : Clock::time_point{};
+        output.PublishGraphs(*m_Inspection, handle, scene, m_Device.GetGraphicsQueue());
+        m_Inspection->FinishGraph(handle);
+        if (report)
+        {
+            const bool recordScene = m_RecordingGraph == devtools::GraphRole::Scene;
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+            const auto publication = m_Inspection->Preview(handle);
+            const auto& retained = recordScene ? publication.scene : publication.output;
+            Emit({{"event", "profile-graph"},
+                  {"operation", handle.key.operation},
+                  {"role", recordScene ? "scene" : "output"},
+                  {"bytes", retained.requiredBytes},
+                  {"publishNs", elapsed.count()},
+                  {"graph", retained.plan && retained.recorded
+                                ? DescribeGraph(*retained.plan, *retained.recorded)
+                                : Json(nullptr)}});
+        }
+        if (m_DisplayMeasurement)
+        {
+            m_DisplayMeasurement->Observe(*m_Inspection, handle, m_Profiler, draws->TotalVtxCount,
+                                          draws->TotalIdxCount);
+        }
+    }
+
+    void WindowProfile::Close()
+    {
+        if (m_Profile)
+        {
+            m_Measurement.Close(*m_Profile);
+            if (m_Diagnostics)
+            {
+                ReportHistory();
+            }
+        }
+    }
+
+    void WindowProfile::ReportDisplay() const
+    {
+        if (m_DisplayMeasurement)
+        {
+            m_DisplayMeasurement->Report(*m_Inspection);
+        }
+    }
+
+    void WindowProfile::ReportHistory() const
+    {
+        const auto& inspection = *m_Inspection;
+        using State = profiling::Availability;
+        const auto& history = inspection.Records();
+        for (size_t i = 0; i < history.Size(); ++i)
+        {
+            const auto view = inspection.Preview(history.At(i));
+            const auto& row = *view.sample;
+            const auto& host = row.host.value();
+            Emit({{"event", "window-profile"},
+                  {"sequence", row.sequence},
+                  {"run", row.key.run},
+                  {"operation", row.key.operation},
+                  {"configuration", row.configuration},
+                  {"scopes", row.scopeCount},
+                  {"counters", row.counterCount},
+                  {"hostStartNs", host.startNs},
+                  {"hostIntervalNs", host.intervalNs ? Json(*host.intervalNs) : Json(nullptr)},
+                  {"pollCalls", host.poll.calls},
+                  {"pollNs", host.poll.nanoseconds},
+                  {"profileDeliveryCalls", host.profileDelivery.calls},
+                  {"profileDeliveryNs", host.profileDelivery.nanoseconds},
+                  {"presentRetries", host.presentRetry.calls},
+                  {"presentRetryNs", host.presentRetry.nanoseconds},
+                  {"frameChecks", host.frameCheck.calls},
+                  {"frameCheckNs", host.frameCheck.nanoseconds},
+                  {"frameNotReady", host.frameNotReady},
+                  {"eventWaits", host.eventWait.calls},
+                  {"eventWaitNs", host.eventWait.nanoseconds},
+                  {"scenePoint", row.sceneGraph.id.point},
+                  {"sceneGraph", row.sceneGraph.id.graph},
+                  {"sceneNs", row.sceneGraph.graph.nanoseconds},
+                  {"sceneCollected", row.sceneGraph.collected},
+                  {"worldToView", row.worldToView},
+                  {"extent", {row.width, row.height}},
+                  {"fov", row.verticalFovRadians},
+                  {"sceneSubmission", row.sceneGraph.id.submission},
+                  {"outputGraph", row.outputGraph.id.graph},
+                  {"scenePassCount", row.sceneGraph.count},
+                  {"outputPassCount", row.outputGraph.count},
+                  {"sceneGraphRetained", view.scene.plan != nullptr},
+                  {"outputGraphRetained", view.output.plan != nullptr},
+                  {"sceneGraphBytes", view.scene.requiredBytes},
+                  {"outputGraphBytes", view.output.requiredBytes},
+                  {"outputPoint", row.outputGraph.id.point},
+                  {"producerPoint", row.producerPoint},
+                  {"colorRevision", row.producerColor},
+                  {"sceneTimed", row.sceneGraph.state == State::Available},
+                  {"outputTimed", row.outputGraph.state == State::Available},
+                  {"workAvailable", row.work.state == State::Available},
+                  {"workBudgetFull", row.work.state == State::BudgetFull},
+                  {"pending", row.Pending()}});
+        }
+        Emit({{"event", "profile-settlement"},
+              {"rejected", history.Rejected()},
+              {"run", history.Head().run},
+              {"retained", history.Size()},
+              {"pending", history.Pending()},
+              {"changes", history.Head().position}});
+    }
+}

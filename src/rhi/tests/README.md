@@ -26,6 +26,11 @@ for the build, Core and Extended selections and acceptance recipes.
   cover retries after fence wait timeouts and resetting command storage
   while it is still recording. Debug and Develop builds also remove one of two
   devices on the same adapter.
+- **Timestamps.** `ctest -R '^origo-rhi-timestamp-'` checks clock arithmetic,
+  unsupported queues, page lifetime, submission and read failures with the fake
+  backend. The native tests reuse two pages, check adjacent intervals and verify
+  the copied bytes with and without timestamps. See [Timestamp checks](#timestamp-checks)
+  to select a specific adapter and run the optional density scan.
 - **Shader barriers.** `ctest -R shader-barriers` runs the shared rejection cases and
   the enabled native backends. To inspect the native arguments, run
   `origo-rhi-readback-tests --shader-barriers` with the Vulkan API dump layer, or add
@@ -49,6 +54,30 @@ queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to collect both
 native diagnostic queues.
 
 ## Validation evidence
+
+### Timestamp checks
+
+Build `origo-rhi-timestamp-tests` with the selected backend. Use the Vulkan
+synchronization validation layer or deploy the D3D12 Debug Layer as above. Pass
+an exact adapter LUID and a new output directory for each run:
+
+```powershell
+python -B src/rhi/tests/run_timestamps.py --exe "$build/Release/origo-rhi-timestamp-tests.exe" `
+    --backend vulkan --adapter $luid --output "$build/timestamps-vulkan" --benchmark
+```
+
+Omit `--benchmark` for validation alone. The runner requires the requested
+adapter and validation evidence; a CTest skip is not a successful run here.
+The optional scan then runs three separate processes without the test layers.
+Each compares unmarked work with either another unmarked batch or two outer
+markers plus 0, 2, 8, 32, 128 or 256 markers before or between the same 256
+copies. The GPU interval excludes page reset and tail resolve. The paired host
+times include recording, submission, waiting and collection, not page creation
+or byte verification. They describe this serial workload, not frame throughput.
+
+`report.json` records device and binary identity, validation, paired host deltas
+and GPU percentiles. `block-*.log` contains batch totals in ns and outer GPU
+deltas in ticks. Loader diagnostics are in the corresponding `*.stderr.log`.
 
 ### Bindless GPU probes
 

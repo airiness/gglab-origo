@@ -5,9 +5,11 @@
 #include <array>
 #include <exception>
 #include <stdexcept>
+#include <utility>
 
 namespace origo::viewer
 {
+    inline constexpr size_t kFrameSlots = 2;
     inline constexpr size_t kViewerWorkGroups = 2;
 
     struct WorkOptions
@@ -82,10 +84,10 @@ namespace origo::viewer
 
     // Poll transfers both channels exactly once. Finish every delivery before reporting errors.
     template <typename ReceiveProbe>
-    render::SceneSettlement DispatchObservations(render::ScenePollResult batch, WorkHistory* work,
-                                                 ReceiveProbe&& receive)
+    render::SceneSettlement DispatchObservations(render::ScenePollResult&& batch, WorkHistory* work,
+                                                 ReceiveProbe&& receive,
+                                                 std::exception_ptr rejected = {})
     {
-        std::exception_ptr rejected;
         for (auto& probe : batch.probes)
         {
             try
@@ -117,6 +119,27 @@ namespace origo::viewer
             std::rethrow_exception(rejected);
         }
         return std::move(batch.settlement);
+    }
+
+    // Continuous hosts reserve the batch before submission, including when recording is off.
+    // An observer can inspect it before delivery but cannot consume it or change its retry policy.
+    template <typename ReceiveProbe, typename Observe>
+    render::SceneSettlement PollObservations(render::SceneSession& session,
+                                             render::ScenePollResult& buffer, WorkHistory* work,
+                                             ReceiveProbe&& receive, Observe&& observe)
+    {
+        session.PollInto(buffer);
+        std::exception_ptr rejected;
+        try
+        {
+            observe(std::as_const(buffer));
+        }
+        catch (...)
+        {
+            rejected = std::current_exception();
+        }
+        return DispatchObservations(std::move(buffer), work, std::forward<ReceiveProbe>(receive),
+                                    std::move(rejected));
     }
 
     [[nodiscard]] const render::GeometryWorkDetails*

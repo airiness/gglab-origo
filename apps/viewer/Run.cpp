@@ -2,14 +2,19 @@
 
 #include "OffscreenCheck.h"
 #include "SceneShaders.h"
+#include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
+#include "ViewOptions.h"
+#if ORIGO_VIEWER_WINDOW
 #include "WindowHost.h"
+#endif
 
 #include <origo/core/Require.h>
 #include <origo/platform/ExecutableDirectory.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/Surface.h>
 
 #include <charconv>
 #include <cmath>
@@ -33,6 +38,8 @@ namespace origo::viewer
             Offscreen,
             World,
             Capture,
+            Benchmark,
+            Profile,
             ListAdapters,
             Help
         };
@@ -43,8 +50,10 @@ namespace origo::viewer
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<Action> action;
             std::optional<rhi::AdapterRequest> adapter;
-            WindowOptions window;
+            ViewOptions view;
             std::filesystem::path captureImage;
+            BenchmarkOptions benchmark{};
+            std::string_view profile;
         };
 
         template <typename T> T ParseUnsigned(std::string_view text, const char* error)
@@ -60,7 +69,7 @@ namespace origo::viewer
         {
             Options options;
             bool courtyardRequested = false;
-            auto& work = options.window.work;
+            auto& work = options.view.work;
             for (int i = 1; i < argc; ++i)
             {
                 const std::string_view arg = argv[i];
@@ -87,9 +96,16 @@ namespace origo::viewer
                                      : arg == "--list-adapters" ? Action::ListAdapters
                                                                 : Action::Help;
                 }
+                else if (arg == "--profile-offscreen")
+                {
+                    core::Require(!options.action && ++i < argc,
+                                  "expected --profile-offscreen <mode>");
+                    options.action = Action::Profile;
+                    options.profile = argv[i];
+                }
                 else if (arg == "--window-diagnostics")
                 {
-                    options.window.diagnostics = true;
+                    options.view.diagnostics = true;
                 }
                 else if (arg == "--geometry-work")
                 {
@@ -129,11 +145,11 @@ namespace origo::viewer
                 }
                 else if (arg == "--raster-fixture")
                 {
-                    options.window.courtyard = false;
+                    options.view.courtyard = false;
                 }
                 else if (arg == "--courtyard-shot")
                 {
-                    core::Require(!options.window.shot && ++i < argc,
+                    core::Require(!options.view.shot && ++i < argc,
                                   "expected one --courtyard-shot overview|reverse|reverse-edited");
                     const std::string_view name = argv[i];
                     for (const auto shot : {CourtyardShot::Overview, CourtyardShot::Reverse,
@@ -141,11 +157,11 @@ namespace origo::viewer
                     {
                         if (name == GetShotName(shot))
                         {
-                            options.window.shot = shot;
+                            options.view.shot = shot;
                             break;
                         }
                     }
-                    core::Require(options.window.shot.has_value(), "unknown courtyard shot");
+                    core::Require(options.view.shot.has_value(), "unknown courtyard shot");
                 }
                 else if (arg == "--capture-offscreen")
                 {
@@ -156,9 +172,87 @@ namespace origo::viewer
                     core::Require(options.captureImage.extension() == ".ppm",
                                   "capture image must end in .ppm");
                 }
+                else if (arg == "--measure-display")
+                {
+                    core::Require(options.view.displayMeasurement.empty() && ++i < argc,
+                                  "expected one --measure-display hidden|compact|expanded");
+                    options.view.displayMeasurement = argv[i];
+                    const auto mode = options.view.displayMeasurement;
+                    core::Require(mode == "hidden" || mode == "compact" || mode == "expanded",
+                                  "invalid display state");
+                }
+                else if (arg == "--profile-window")
+                {
+                    core::Require(options.view.profile.empty() && ++i < argc,
+                                  "expected one --profile-window cpu|graph|all");
+                    options.view.profile = argv[i];
+                    core::Require(options.view.profile == "cpu" ||
+                                      options.view.profile == "graph" ||
+                                      options.view.profile == "all",
+                                  "invalid window profile");
+                }
+                else if (arg == "--profile-budget")
+                {
+                    core::Require(!options.benchmark.budgetBytes && ++i < argc,
+                                  "expected one --profile-budget <bytes>");
+                    options.benchmark.budgetBytes =
+                        ParseUnsigned<size_t>(argv[i], "invalid profile budget");
+                }
+                else if (arg == "--profile-deadline-ms")
+                {
+                    core::Require(!options.benchmark.deadlineMs && ++i < argc,
+                                  "expected one --profile-deadline-ms <milliseconds>");
+                    options.benchmark.deadlineMs =
+                        ParseUnsigned<uint32_t>(argv[i], "invalid collection deadline");
+                    core::Require(*options.benchmark.deadlineMs > 0,
+                                  "expected a positive deadline");
+                }
+                else if (arg == "--benchmark-offscreen" || arg == "--benchmark-profile" ||
+                         arg == "--measure-offscreen")
+                {
+                    core::Require(!options.action && argc - i > 3,
+                                  "expected --benchmark-offscreen <warmup> <frames> 1080|1440");
+                    options.action = Action::Benchmark;
+                    auto& benchmark = options.benchmark;
+                    if (arg == "--benchmark-profile")
+                    {
+                        core::Require(
+                            argc - i > 4,
+                            "expected --benchmark-profile "
+                            "counters|scopes|both|graph|selected|all <warmup> <frames> 1080|1440");
+                        benchmark.mode = argv[++i];
+                        core::Require(benchmark.mode == "counters" || benchmark.mode == "scopes" ||
+                                          benchmark.mode == "both" || benchmark.mode == "graph" ||
+                                          benchmark.mode == "selected" || benchmark.mode == "all",
+                                      "invalid benchmark mode");
+                    }
+                    else if (arg == "--measure-offscreen")
+                    {
+                        core::Require(argc - i > 5, "expected --measure-offscreen cpu|graph|all "
+                                                    "<warmup> <frames> 1080|1440 <file.json>");
+                        benchmark.mode = argv[++i];
+                        core::Require(benchmark.mode == "cpu" || benchmark.mode == "graph" ||
+                                          benchmark.mode == "all",
+                                      "invalid measurement mode");
+                    }
+                    benchmark.warmup = ParseUnsigned<uint32_t>(argv[++i], "invalid warmup count");
+                    benchmark.frames = ParseUnsigned<uint32_t>(argv[++i], "invalid frame count");
+                    const auto height = ParseUnsigned<uint32_t>(argv[++i], "invalid height");
+                    core::Require(benchmark.warmup >= 2 && benchmark.frames > 0,
+                                  "expected at least two warmup frames and one measured frame");
+                    core::Require(height == 1080 || height == 1440, "expected height 1080 or 1440");
+                    benchmark.extent = {height * 16 / 9, height};
+                    if (arg == "--measure-offscreen")
+                    {
+                        benchmark.report = argv[++i];
+                        core::Require(benchmark.report.extension() == ".json" &&
+                                          !std::filesystem::exists(benchmark.report),
+                                      "measurement needs a new .json file");
+                    }
+                }
                 else if (arg == "--animation-time")
                 {
-                    core::Require(!options.window.animationTime && ++i < argc,
+                    core::Require(!options.view.animationTime && ++i < argc,
                                   "expected one --animation-time <seconds>");
                     const std::string_view text = argv[i];
                     const auto* end = text.data() + text.size();
@@ -167,73 +261,87 @@ namespace origo::viewer
                     core::Require(parsed.ec == std::errc{} && parsed.ptr == end &&
                                       std::isfinite(seconds) && seconds >= 0,
                                   "--animation-time requires finite, nonnegative seconds");
-                    options.window.animationTime = seconds;
+                    options.view.animationTime = seconds;
                 }
                 else
                 {
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
+#if !ORIGO_VIEWER_WINDOW
+            core::Require(options.action.has_value(),
+                          "Viewer built without window support. Select an offscreen action.");
+#endif
+            if (!options.view.displayMeasurement.empty())
+            {
+                core::Require(
+                    !options.action && options.view.courtyard && !options.view.shot &&
+                        options.view.profile.empty() && !options.view.diagnostics &&
+                        !work.request && options.view.animationTime.value_or(0) == 0,
+                    "display measurement requires the default courtyard without extra diagnostics");
+                options.view.animationTime = 0;
+                options.view.profile = "all";
+            }
+            core::Require(options.view.profile.empty() || !options.action,
+                          "--profile-window requires a window");
+            core::Require(!options.benchmark.report.empty() ||
+                              (!options.benchmark.deadlineMs && !options.benchmark.budgetBytes),
+                          "profile limits require --measure-offscreen");
+#if !ORIGO_VIEWER_PROFILING
+            core::Require(options.view.profile.empty() && options.benchmark.mode.empty(),
+                          "Viewer built without profiling");
+#endif
+            const bool offscreenShot =
+                options.action == Action::Capture || options.action == Action::Benchmark;
             core::Require(!options.adapter || !options.action ||
                               options.action == Action::Offscreen ||
-                              options.action == Action::World || options.action == Action::Capture,
+                              options.action == Action::World ||
+                              options.action == Action::Profile || offscreenShot,
                           "--adapter requires a window or an offscreen run");
-            core::Require(!options.window.diagnostics || !options.action,
+            core::Require(!options.view.diagnostics || !options.action,
                           "--window-diagnostics requires a window");
             core::Require(!work.budgetBytes || work.request,
                           "--work-budget requires --geometry-work");
-            core::Require(!work.pollInterval || (work.request && options.window.shot),
+            core::Require(!work.pollInterval || (work.request && options.view.shot),
                           "--work-poll-interval requires --geometry-work and --courtyard-shot");
-            core::Require(!work.request || !options.action || options.action == Action::Capture,
-                          "--geometry-work requires a window or --capture-offscreen");
-            core::Require(options.action != Action::Capture || options.window.shot,
-                          "--capture-offscreen requires --courtyard-shot");
-            core::Require(options.window.courtyard ||
-                              (!options.action && !courtyardRequested && !options.window.shot),
+            core::Require(!work.request || !options.action || offscreenShot,
+                          "--geometry-work requires a window or an offscreen courtyard shot");
+            core::Require(!offscreenShot || options.view.shot,
+                          "offscreen courtyard runs require --courtyard-shot");
+            core::Require(options.benchmark.report.empty() ||
+                              (!work.pollInterval && !work.budgetBytes),
+                          "measurement uses a fixed work budget and poll interval");
+            core::Require(options.view.courtyard ||
+                              (!options.action && !courtyardRequested && !options.view.shot),
                           "--raster-fixture requires a window and cannot be combined with "
                           "--courtyard or --courtyard-shot");
-            core::Require((!courtyardRequested && !options.window.shot) || !options.action ||
-                              options.action == Action::Capture,
-                          "the courtyard requires a window or --capture-offscreen");
-            core::Require(!options.window.animationTime ||
-                              (!options.action && options.window.courtyard && !options.window.shot),
+            core::Require((!courtyardRequested && !options.view.shot) || !options.action ||
+                              offscreenShot,
+                          "the courtyard requires a window or an offscreen courtyard shot");
+            core::Require(!options.view.animationTime ||
+                              (!options.action && options.view.courtyard && !options.view.shot),
                           "--animation-time requires an interactive courtyard");
-            const auto maps =
-                options.window.courtyard ? kCourtyardMapCapacity : kFixtureMapCapacity;
+            const auto maps = options.view.courtyard ? kCourtyardMapCapacity : kFixtureMapCapacity;
             if (work.request && work.request->capacity > maps)
             {
                 throw std::runtime_error(
                     std::format("--geometry-work capacity {} exceeds the {} limit of {}",
                                 *work.request->capacity,
-                                options.window.courtyard ? "courtyard" : "raster fixture", maps));
+                                options.view.courtyard ? "courtyard" : "raster fixture", maps));
             }
             return options;
         }
 
-        Json DescribeAdapter(const rhi::AdapterInfo& adapter)
+        struct ViewerRun
         {
-            Json result{{"name", adapter.name}};
-            if (adapter.deviceUuid)
-            {
-                result["uuid"] = rhi::FormatAdapterUuid(*adapter.deviceUuid);
-            }
-            if (adapter.deviceLuid)
-            {
-                result["luid"] = "luid:" + rhi::FormatAdapterLuid(*adapter.deviceLuid);
-            }
-            if (adapter.driver)
-            {
-                result["driver"] = {{"name", adapter.driver->name}, {"info", adapter.driver->info}};
-            }
-            for (const auto& detail : adapter.backendDetails)
-            {
-                result["details"][detail.key] = detail.value;
-            }
-            return result;
-        }
+            app::RunResult result;
+#if ORIGO_VIEWER_WINDOW
+            std::optional<app::Window> window;
+#endif
+            int Execute(const Options& options);
+        };
 
-        int Execute(const Options& options, std::optional<app::Window>& window,
-                    app::RunResult& result)
+        int ViewerRun::Execute(const Options& options)
         {
             if (options.action == Action::Help)
             {
@@ -242,36 +350,57 @@ namespace origo::viewer
                        "[--backend vulkan|d3d12] "
                        "[--adapter <uuid|luid:hex>]\n"
                        "       origo-viewer --list-adapters [--backend vulkan|d3d12]\n"
+#if ORIGO_VIEWER_WINDOW
                        "       --courtyard opens the First World sculpture courtyard (default)\n"
                        "       --raster-fixture opens the two-instance raster fixture\n"
                        "       --animation-time <seconds> opens the courtyard paused at a "
                        "fixed pose\n"
-                       "       --courtyard-shot overview|reverse|reverse-edited opens a fixed, "
-                       "overlay-free view\n"
+                       "       --profile-window cpu|graph|all enables rolling history\n"
+                       "       --measure-display hidden|compact|expanded samples the fixed "
+                       "courtyard window\n"
+                       "       --window-diagnostics logs window controls and submissions\n"
+#else
+                       "       Offscreen build. An explicit action is required.\n"
+#endif
+                       "       --courtyard-shot overview|reverse|reverse-edited selects a fixed "
+                       "view\n"
                        "       --capture-offscreen <image.ppm> captures that shot without a "
                        "window\n"
+                       "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
+                       "continuously without screenshots\n"
+                       "       --benchmark-profile counters|scopes|both|graph|selected|all "
+                       "<warmup> <frames> 1080|1440 records coverage without export\n"
+                       "       --measure-offscreen cpu|graph|all <warmup> <frames> 1080|1440 "
+                       "<file.json>\n"
+                       "         [--profile-budget <bytes>] [--profile-deadline-ms "
+                       "<milliseconds>]\n"
+                       "       --profile-offscreen off|reader|cpu|counters|profile|both runs the "
+                       "offscreen scene and composite workload\n"
                        "       --geometry-work auto|<capacity> requests scene statistics\n"
                        "       --geometry-work detailed:auto|detailed:<capacity> checks generated "
                        "work\n"
                        "       --work-budget <bytes> limits outstanding observations\n"
                        "       --work-poll-interval <submissions> defers collection on fixed "
-                       "shots\n"
-                       "       --window-diagnostics logs window controls and submissions\n";
+                       "shots\n";
                 return 0;
             }
+#if ORIGO_VIEWER_WINDOW
             if (!options.action)
             {
                 result.stage = "window";
-                window.emplace(DescribeViewerWindow(options.window));
+                window.emplace(DescribeViewerWindow(options.view));
             }
+#endif
             result.stage = "instance";
-            auto instance = Take(rhi::Instance::Create({options.backend, window.has_value()}));
+            auto instance = Take(rhi::Instance::Create({options.backend, !options.action}));
             std::optional<rhi::Surface> surface;
+#if ORIGO_VIEWER_WINDOW
             if (window)
             {
                 result.stage = "surface";
                 surface.emplace(Take(window->CreateSurface(instance)));
             }
+#endif
             const auto* presentation = surface ? &*surface : nullptr;
             result.stage = "adapter";
             auto candidates = Take(instance.EnumerateAdapters({presentation, kSceneBindings}));
@@ -326,28 +455,39 @@ namespace origo::viewer
                     throw std::system_error(*error, "locate Viewer executable");
                 }
                 const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
-                const auto shaders = SceneShaders::Load(
-                    shaderDirectory / "SceneShaders", window || options.action != Action::Offscreen,
-                    options.window.work.Inspection());
-                if (window)
-                {
-                    RunWindow(*window, *surface, device, shaders.GetArtifacts(),
-                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.window,
-                              result);
-                }
-                else if (options.action == Action::World)
+                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders",
+                                                        options.action != Action::Offscreen,
+                                                        options.view.work.Inspection());
+                if (options.action == Action::World)
                 {
                     RunWorldCheck(device, shaders.GetArtifacts());
                 }
                 else if (options.action == Action::Capture)
                 {
-                    CaptureCourtyard(device, shaders.GetArtifacts(), *options.window.shot,
-                                     options.captureImage, options.window.work);
+                    CaptureCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
+                                     options.captureImage, options.view.work);
                 }
-                else
+                else if (options.action == Action::Profile)
+                {
+                    ProfileOffscreen(device, shaders.GetArtifacts(), options.profile);
+                }
+                else if (options.action == Action::Benchmark)
+                {
+                    BenchmarkCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
+                                       options.benchmark, options.view.work, boot);
+                }
+                else if (options.action == Action::Offscreen)
                 {
                     RunOffscreenCheck(device, shaders.GetArtifacts());
                 }
+#if ORIGO_VIEWER_WINDOW
+                else
+                {
+                    RunWindow(*window, *surface, device, shaders.GetArtifacts(),
+                              shaderDirectory / "DevtoolsOverlay" / "ImGui.orsc", options.view,
+                              boot, result);
+                }
+#endif
             }
             catch (...)
             {
@@ -385,21 +525,23 @@ namespace origo::viewer
 
     app::RunResult Run(int argc, const char* const* argv, app::RunMode mode)
     {
-        std::optional<app::Window> window;
-        app::RunResult result;
+        ViewerRun run;
+        auto& result = run.result;
         try
         {
             const auto options = Parse(argc, argv);
             core::Require(mode == app::RunMode::CommandLine || !options.action,
                           "expected a Viewer window action");
-            result.exitCode = Execute(options, window, result);
+            result.exitCode = run.Execute(options);
         }
         catch (const std::exception& error)
         {
             result.error = error.what();
             std::cerr << "Origo Viewer: " << result.error << '\n';
         }
-        result.threadQuit = window && window->HasThreadQuit();
-        return result;
+#if ORIGO_VIEWER_WINDOW
+        result.threadQuit = run.window && run.window->HasThreadQuit();
+#endif
+        return std::move(run.result);
     }
 }

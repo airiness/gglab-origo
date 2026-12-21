@@ -1,5 +1,10 @@
 origo_enable_math()
 
+# Render, the session and white-box tests share the private scene layout.
+if(NOT ORIGO_ENABLE_PROFILING)
+    add_compile_definitions(ORIGO_DISABLE_PROFILING)
+endif()
+
 add_library(origo_render STATIC
     GeometryStorage.cpp
     GeometryStorage.h
@@ -30,6 +35,7 @@ target_sources(origo_render PUBLIC
         include/origo/render/GeometryWorkTypes.h
         include/origo/render/SceneObjectId.h
         include/origo/render/SceneShaderArtifacts.h
+        include/origo/render/SceneTable.h
 )
 
 if(TARGET origo_rhi AND TARGET origo_rendergraph)

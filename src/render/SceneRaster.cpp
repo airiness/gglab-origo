@@ -241,7 +241,8 @@ namespace origo::render::detail
     SceneRaster::AddPass(Frame& frame, rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
                          ScenePasses& passes, const PreparedSceneView& prepared,
                          std::span<const RasterInstance> instances,
-                         const std::optional<GeometrySource>& geometry)
+                         const std::optional<GeometrySource>& geometry,
+                         [[maybe_unused]] uint64_t* sectionVisits)
     {
         const auto& view = prepared.GetView();
         const auto extent = view.extent;
@@ -315,6 +316,12 @@ namespace origo::render::detail
             for (uint32_t sectionIndex = 0; sectionIndex < instance.sections.size(); ++sectionIndex)
             {
                 const auto& section = instance.sections[sectionIndex];
+#if !defined(ORIGO_DISABLE_PROFILING)
+                if (sectionVisits)
+                {
+                    ++*sectionVisits;
+                }
+#endif
                 // The shader vertex ID starts at zero for each direct draw.
                 draws.push_back(
                     {{.instanceSlot = instance.id.GetSlot(),

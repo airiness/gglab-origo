@@ -18,8 +18,10 @@ In the full solution, [Origo Hub](../hub/README.md) starts by default. Its
 | `--background` | Open the window without activating it. |
 | `--capture-clears R G B A R G B A` | Clear the 7×5 RGBA8 target to two colors in turn and print both readbacks for the recipe runner. Channels are in [0, 1]. |
 | `--graph-overlay` | Open the interactive case menu in overlay-enabled Windows builds. |
+| `--profile-diagnostics` | Log Sandbox profiler events for the interactive window check. Requires `--graph-overlay` and profiling. |
 | `--draw-triangle` | Present the shader sample in a window. |
 | `--capture-triangle` | Draw the shader sample to the 7×5 RGBA8 target and print the readback. |
+| `--gpu-timing graph\|draw\|all` | With `--capture-triangle --execution graph`, report the whole graph alone, with the draw body, or with both pass bodies. Omit for no timestamps. |
 
 The triangle commands require `ORIGO_BUILD_SHADER_SAMPLE` and a shader profile
 for the selected backend: `spirv_1_6` for Vulkan or `sm_6_6` for D3D12. See
@@ -91,7 +93,7 @@ draw arguments against the swapchain generation.
 On Windows, configure the Sandbox with `ORIGO_BUILD_RENDERGRAPH=ON`,
 `ORIGO_BUILD_SHADER_SAMPLE=ON` and `ORIGO_BUILD_SANDBOX_OVERLAY=ON`. Run
 `origo-sandbox --graph-overlay --backend vulkan` (or select `d3d12`).
-**Inspector** displays the latest submitted output's case, scene and output submission points, passes and barrier reasons. Hiding the inspector keeps the menu open.
+**Inspector** displays the latest submitted output's case, independent and output submission points, passes and barrier reasons. Hiding the inspector keeps the menu open.
 Select **Clear**, **Triangle** or **Graph diagnostics** in the same window. Clear holds red
 for one second from its first presented red frame on each entry. Graph diagnostics offers
 **Alternate** and an orientation check (**Quadrants**). Selections take effect on the next
@@ -126,6 +128,37 @@ Use `tests/run_menu_deployment.py --sandbox <exe> --backend <backend> --other-pr
 --output <directory>` from the Sandbox directory to test incomplete deployments. Supply a
 DrawTriangle container built only for the opposite backend. The runner copies the runtime
 into a temporary directory and checks both menu availability and explicit CLI errors.
+
+### Profiling the menu cases
+
+Enable both `ORIGO_BUILD_PROFILING` and `ORIGO_ENABLE_PROFILING` with the overlay.
+The Sandbox has its own session and does not require the Viewer or Render module.
+Open **Profiler** to show the compact panel. **Record** starts on the next operation.
+Click a history row to hold it and inspect its passes. The **Inspector** option
+retains independent graphs while recording. Hiding the Profiler keeps recording.
+
+Clear, Triangle and Graph diagnostics each submit an independent background graph.
+An acquired image adds a second graph for composition and UI. Skipped acquisition
+leaves only the first submission. The history associates late timestamps with the
+original operation, including across case changes and presentation retries.
+
+Use **Measure** to collect up to 300 members by operation, independent graph or output.
+Switching cases seals a partial report. Clear's automatic red-to-cyan transition
+stays in the same case. Select a percentile to inspect the frozen member and use
+**Export JSON** to write a new `origo.measurement/3` file. In Sandbox reports
+`sceneGraph` and `sceneNs` describe the independent graph. There is no scene
+sequence or geometry work sample. Each timed graph records its clock stage and
+keeps admission (`issue`) separate from read or decode errors (`failure`).
+Use `python -B apps/viewer/tests/run_measurement.py --report <file.json>` to
+check the frozen members and ranks offline. The reader also accepts v2 reports.
+A valid partial report returns a nonzero exit status.
+
+Run the automated desktop check with a new output directory per run. Repeat with
+`--backend d3d12` and use `--adapter` to select a specific device.
+
+```powershell
+python apps/sandbox/tests/run_profile_window.py --sandbox $sandbox --backend vulkan --output build/sandbox-profile/vulkan
+```
 
 ## Offscreen red/cyan recipe
 
@@ -168,6 +201,12 @@ With `BUILD_TESTING=ON`, CTest registers one triangle test per enabled backend w
 a matching shader profile. `origo-sandbox-triangle-graph-<backend>` runs the manual
 path and compares it with RenderGraph. Without RenderGraph,
 `origo-sandbox-triangle-<backend>` runs the manual path alone.
+The extended `origo-sandbox-gpu-timing-<backend>` checks run the same triangle graph
+with timing off, graph only, graph plus draw, and graph plus both pass bodies.
+They compare pixels, graph dumps and submission points, then recompute durations
+from the raw timestamps. Use `--capture-triangle --execution graph --gpu-timing all`
+to inspect the `gpuTiming` record alongside the normal frame.
+
 From the repository root after building the VS 2026 preset:
 
 ```powershell

@@ -21,6 +21,12 @@ namespace origo::rhi::fake
     // The native operations that tests script and find in the call log.
     enum class Operation
     {
+        TimestampClock,
+        CreateTimestampPage,
+        ResetTimestamps,
+        WriteTimestamp,
+        ResolveTimestamps,
+        ReadTimestamps,
         CreateDevice,
         CheckBindless,
         CreateBindless,
@@ -30,6 +36,9 @@ namespace origo::rhi::fake
         DestroyDescriptor,
         RecordBindings,
         Dispatch,
+        Barrier,
+        Copy,
+        BeginRendering,
         EndRendering,
         CreateTexture,
         CreateBuffer,
@@ -89,6 +98,7 @@ namespace origo::rhi::fake
         size_t bindless = 0;
         size_t descriptors = 0;
         size_t storages = 0;
+        size_t timestampPages = 0;
         size_t textures = 0;
         size_t buffers = 0;
         size_t pipelines = 0;
@@ -161,6 +171,7 @@ namespace origo::rhi::fake
         std::vector<PresentedFrame> presented;
         std::vector<RecordedBindings> bindings;
         std::vector<RecordedTextureBarrier> textureBarriers;
+        size_t bufferBarriers = 0;
         std::vector<RecordedRendering> renderings;
         std::vector<ColorBlendMode> boundColorBlends;
         std::vector<std::array<uint32_t, 3>> dispatches;
@@ -168,6 +179,9 @@ namespace origo::rhi::fake
         std::vector<DrawArguments> draws;
         detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};
         LiveObjects live;
+        TimestampCapabilities clock{TimestampStage::AllCommands, 36, 2.0};
+        std::function<void()> timestampProbe;
+        uint64_t nextTick = 100;
         // Native rules the shared code broke, such as destroying an object that submitted work
         // still uses.
         std::vector<std::string> violations;
@@ -175,7 +189,13 @@ namespace origo::rhi::fake
         std::optional<std::vector<std::byte>> nextReadbackBytes;
         std::vector<uint64_t> readbackIds;
         std::map<uint64_t, std::vector<std::byte>> readbackData;
-        std::map<uint64_t, RhiErrorKind> readbackErrors;
+        struct ReadbackFailure
+        {
+            RhiErrorKind kind;
+            void (*diagnostic)();
+        };
+        std::map<uint64_t, ReadbackFailure> readbackErrors;
+        std::optional<ReadbackFailure> timestampReadFailure;
         // The graphics timeline: the last submitted value and the last completed value.
         uint64_t submitted = 0;
         size_t presentAttempts = 0;
@@ -184,6 +204,8 @@ namespace origo::rhi::fake
         bool lost = false;
         // The shared code asked to keep the device and its native children until exit.
         bool retainDevice = false;
+        // Called after a native disposition is known, before the shared queue sees the result.
+        void (*afterSubmit)() = nullptr;
         bool supportsBindless = true;
         BindlessDesc bindlessLimits;
         uint64_t maxStorageRangeBytes = 64 * 1024;

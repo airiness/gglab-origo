@@ -8,6 +8,8 @@ add_library(origo-viewer-runtime STATIC
     Run.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h
+    OffscreenProfile.cpp
+    OffscreenProfile.h
     OrbitCamera.cpp
     OrbitCamera.h
     ViewerDiagnostics.cpp
@@ -19,14 +21,41 @@ add_library(origo-viewer-runtime STATIC
     ViewerWork.h
     SceneShaders.cpp
     SceneShaders.h
-    WindowHost.cpp
-    WindowHost.h
-    WindowOutput.cpp
-    WindowOutput.h
+    ViewOptions.h
 )
 target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
-    origo::app_imgui origo::graph_inspector origo_viewer_geometry nlohmann_json::nlohmann_json)
+    origo_viewer_geometry nlohmann_json::nlohmann_json)
+set(windowSources WindowHost.cpp WindowHost.h WindowDiagnostics.cpp WindowDiagnostics.h
+    WindowOutput.cpp WindowOutput.h WindowTiming.h)
+set(windowProfileSources DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp
+    ViewerMeasurement.h WindowProfile.cpp WindowProfile.h WindowProfileUi.cpp)
+if(ORIGO_BUILD_VIEWER_WINDOW)
+    target_sources(origo-viewer-runtime PRIVATE ${windowSources})
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::app_imgui origo::graph_inspector)
+else()
+    origo_exclude_sources(${windowSources})
+endif()
+target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_WINDOW=$<BOOL:${ORIGO_BUILD_VIEWER_WINDOW}>)
 target_compile_definitions(origo-viewer-runtime PRIVATE ORIGO_VIEWER_BUILD_CONFIGURATION="$<CONFIG>")
+if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+    target_sources(origo-viewer-runtime PRIVATE ViewerProfile.cpp ViewerProfile.h ProfileExport.cpp ProfileExport.h
+        BenchmarkCoverage.cpp BenchmarkCoverage.h)
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::profiling origo::measurement_report origo::graph_profile)
+    if(ORIGO_BUILD_VIEWER_WINDOW)
+        target_sources(origo-viewer-runtime PRIVATE ${windowProfileSources})
+        target_link_libraries(origo-viewer-runtime PRIVATE origo::profiler_panel)
+    else()
+        origo_exclude_sources(${windowProfileSources})
+    endif()
+    set(viewerProfilingDefinitions ORIGO_VIEWER_PROFILING=1)
+else()
+    origo_exclude_sources(ViewerProfile.cpp ViewerProfile.h ProfileExport.cpp ProfileExport.h
+        BenchmarkCoverage.cpp BenchmarkCoverage.h)
+    origo_exclude_sources(${windowProfileSources})
+    set(viewerProfilingDefinitions ORIGO_VIEWER_PROFILING=0 ORIGO_DISABLE_PROFILING)
+endif()
+# Private Viewer headers and inline scopes must have the same definition in white-box tests.
+target_compile_definitions(origo-viewer-runtime PRIVATE ${viewerProfilingDefinitions})
 add_library(origo::viewer ALIAS origo-viewer-runtime)
 target_sources(origo-viewer-runtime PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES include/origo/viewer/Run.h)
@@ -58,7 +87,22 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_executable(origo-viewer-profile-tests tests/ProfileScenarios.cpp tests/run_cpu_profile.py)
+    target_link_libraries(origo-viewer-profile-tests PRIVATE origo::viewer origo::render_session
+        nlohmann_json::nlohmann_json)
+    target_compile_definitions(origo-viewer-profile-tests PRIVATE ${viewerProfilingDefinitions})
+    if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+        target_link_libraries(origo-viewer-profile-tests PRIVATE origo::profiling)
+    endif()
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-viewer-profile-tests)
+    endif()
+    origo_set_msvc_options(origo-viewer-profile-tests)
+    set_property(TARGET origo-viewer-profile-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-profile-tests .)
+
     add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp)
+    target_compile_definitions(origo-viewer-work-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
         origo_render_work_test_support origo_rhi_result_test_support nlohmann_json::nlohmann_json)
     origo_set_msvc_options(origo-viewer-work-tests)
@@ -71,6 +115,26 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     get_target_property(testShaders render-scene-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(shaderc origo_render ORIGO_SHADERC_COMMAND)
 
+    if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+        add_executable(origo-measurement-reports tests/MeasurementReports.cpp tests/check_measurement_reports.py)
+        target_link_libraries(origo-measurement-reports PRIVATE origo::measurement_report origo::core)
+        origo_set_msvc_options(origo-measurement-reports)
+        set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
+        origo_source_tree(origo-measurement-reports .)
+        add_test(NAME origo-viewer-measurement-reports COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_measurement_reports.py" "$<TARGET_FILE:origo-measurement-reports>")
+        set_tests_properties(origo-viewer-measurement-reports PROPERTIES LABELS "core;viewer")
+        add_custom_target(origo-viewer-measurement-tests
+            COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
+                -R "^origo-viewer-measurement-"
+            DEPENDS origo-viewer origo-measurement-reports
+            SOURCES tests/run_measurement.py tests/run_display_comparison.py tests/run_profile_qualification.py
+            VERBATIM)
+        set_property(TARGET origo-viewer-measurement-tests PROPERTY FOLDER "Tests/Viewer")
+        origo_source_tree(origo-viewer-measurement-tests .)
+    else()
+        origo_exclude_sources(tests/MeasurementReports.cpp)
+    endif()
     function(origo_viewer_capture_test backend name)
         set(testName "origo-viewer-${name}-${backend}")
         add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
@@ -97,6 +161,26 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 set_tests_properties(${workTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                     FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
             endif()
+            if(TARGET origo-viewer-measurement-tests)
+                set(testName "origo-viewer-measurement-${backendName}")
+                add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_measurement.py"
+                    --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --limits)
+                set_tests_properties(${testName} PROPERTIES LABELS "extended;gpu;viewer"
+                    SKIP_RETURN_CODE 77 TIMEOUT 180)
+            endif()
+            set(profileTest "origo-viewer-cpu-profile-${backendName}")
+            set(profileArgs)
+            if(NOT (TARGET origo_profiling AND ORIGO_ENABLE_PROFILING))
+                list(APPEND profileArgs --removed)
+            endif()
+            add_test(NAME ${profileTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cpu_profile.py"
+                --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
+                --scenarios "$<TARGET_FILE:origo-viewer-profile-tests>" ${profileArgs})
+            set_tests_properties(${profileTest} PROPERTIES LABELS "core;gpu;viewer"
+                SKIP_RETURN_CODE 77 TIMEOUT 100)
+
             set(testName "origo-viewer-offscreen-${backendName}")
             add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
@@ -127,17 +211,18 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         endif()
     endforeach()
 else()
-    origo_exclude_sources(tests/CourtyardWorkTests.cpp)
+    origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp tests/MeasurementReports.cpp)
 endif()
 
-if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
+if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
-    add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp
-        Courtyard.cpp SceneShaders.cpp SceneShaders.h ViewerScene.cpp ViewerScene.h
-        ViewerDiagnostics.cpp ViewerDiagnostics.h ViewerError.h ViewerWork.cpp ViewerWork.h
-        OrbitCamera.cpp OrbitCamera.h WindowOutput.cpp WindowOutput.h)
-    target_link_libraries(origo-viewer-window-tests PRIVATE origo::render_session
-        origo::app_imgui origo_rhi_test_support origo_viewer_geometry nlohmann_json::nlohmann_json)
+    add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp)
+    target_compile_definitions(origo-viewer-window-tests PRIVATE ${viewerProfilingDefinitions})
+    target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer origo::render_session
+        origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
+    if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+        target_link_libraries(origo-viewer-window-tests PRIVATE origo::profile_inspection origo::graph_profile)
+    endif()
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-window-tests .)
@@ -154,7 +239,19 @@ else()
     origo_exclude_sources(tests/WindowOutputTests.cpp)
 endif()
 
-if(WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+if(ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo_profiler_panel AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING
+    AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-measurement-review tests/ReviewMeasurement.cpp tests/run_report_review.py)
+    target_link_libraries(origo-measurement-review PRIVATE origo::profiler_panel origo::core
+        origo_imgui nlohmann_json::nlohmann_json)
+    origo_set_msvc_options(origo-measurement-review)
+    set_property(TARGET origo-measurement-review PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-measurement-review .)
+else()
+    origo_exclude_sources(tests/ReviewMeasurement.cpp)
+endif()
+
+if(ORIGO_BUILD_VIEWER_WINDOW AND WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-input-tests)
     target_sources(origo-viewer-window-input-tests PRIVATE tests/win32/WindowInputTests.cpp)
     target_link_libraries(origo-viewer-window-input-tests PRIVATE

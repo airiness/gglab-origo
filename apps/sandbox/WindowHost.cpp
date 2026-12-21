@@ -53,39 +53,6 @@ namespace origo::sandbox
                 run, std::format("{}: Win32 error {}", error.operation, error.nativeCode));
         }
 
-#if ORIGO_SANDBOX_HAS_OVERLAY
-        void RouteOverlayInput(GraphOverlay& overlay, const platform::WindowEvent& event)
-        {
-            if (const auto* moved = std::get_if<platform::PointerMoved>(&event))
-            {
-                overlay.MousePosition(static_cast<float>(moved->x), static_cast<float>(moved->y));
-            }
-            else if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event))
-            {
-                overlay.MouseWheel(wheel->deltaX, wheel->deltaY);
-            }
-            else if (std::holds_alternative<platform::PointerLeft>(event))
-            {
-                constexpr auto outside = std::numeric_limits<float>::lowest();
-                overlay.MousePosition(outside, outside);
-            }
-            else if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event);
-                     button && button->button == platform::PointerButton::Left)
-            {
-                overlay.MousePosition(static_cast<float>(button->x), static_cast<float>(button->y));
-                overlay.MouseButton(button->pressed);
-            }
-            else if (std::holds_alternative<platform::PointerCaptureLost>(event))
-            {
-                overlay.MouseButton(false);
-            }
-            else if (const auto* focus = std::get_if<platform::FocusChanged>(&event))
-            {
-                overlay.Focus(focus->focused);
-            }
-        }
-#endif
-
         const char* GetFormatName(rhi::TextureFormat format)
         {
             switch (format)
@@ -209,8 +176,14 @@ namespace origo::sandbox
                         return ExitCode::Success;
                     }
                     const auto* key = std::get_if<platform::KeyChanged>(&event);
-                    if (std::holds_alternative<platform::WindowThreadQuit>(event) ||
-                        (key && key->pressed && key->key == platform::Key::Escape))
+                    bool escape = key && key->pressed && key->key == platform::Key::Escape;
+#if ORIGO_SANDBOX_HAS_OVERLAY
+                    if (escape && overlay && overlay->ConsumesEscape())
+                    {
+                        escape = false;
+                    }
+#endif
+                    if (std::holds_alternative<platform::WindowThreadQuit>(event) || escape)
                     {
                         return ExitCode::Success;
                     }
@@ -218,7 +191,7 @@ namespace origo::sandbox
 #if ORIGO_SANDBOX_HAS_OVERLAY
                     if (overlay)
                     {
-                        RouteOverlayInput(*overlay, event);
+                        overlay->Input(event);
                     }
 #endif
                 }
@@ -260,7 +233,14 @@ namespace origo::sandbox
                         std::cout << "Window paused: no drawable area" << std::endl;
                         paused = true;
                     }
-                    if (const auto error = window.WaitForEvents())
+                    std::optional<uint32_t> retry;
+#if ORIGO_SANDBOX_HAS_OVERLAY
+                    if (overlay && overlay->SuspendProfile())
+                    {
+                        retry = kRetryMs;
+                    }
+#endif
+                    if (const auto error = window.WaitForEvents(retry))
                     {
                         return PrintWindowError(run, *error);
                     }
@@ -279,6 +259,12 @@ namespace origo::sandbox
                 }
                 if (rebuild)
                 {
+#if ORIGO_SANDBOX_HAS_OVERLAY
+                    if (overlay)
+                    {
+                        static_cast<void>(overlay->SuspendProfile());
+                    }
+#endif
                     const auto result = swapchain.Rebuild(clientExtent);
                     if (const auto* error = std::get_if<rhi::RhiError>(&result))
                     {
@@ -389,6 +375,19 @@ namespace origo::sandbox
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(kRetryMs));
             }
+#if ORIGO_SANDBOX_HAS_OVERLAY
+            if (overlay && !device.GetFaultKind())
+            {
+                try
+                {
+                    overlay->CloseProfile();
+                }
+                catch (const std::exception& error)
+                {
+                    status = PrintWindowError(run, error.what());
+                }
+            }
+#endif
             return status;
         }
 
@@ -416,7 +415,7 @@ namespace origo::sandbox
             {
                 try
                 {
-                    GraphOverlay overlay(device);
+                    GraphOverlay overlay(device, options.profileDiagnostics);
                     status = RunWindowLoop(run, window, device, swapchain, clientExtent, false,
                                            &overlay);
                 }

@@ -28,7 +28,13 @@ namespace origo::devtools
         const rendergraph::GraphSnapshot& graph;
         // Use the graph's resolved synchronization when supplying a recording.
         const rendergraph::GraphRunRecord* run = nullptr;
+        const std::vector<rendergraph::PlannedBarrier>* baseBarriers = nullptr;
+        bool completed = false;
     };
 
-    void DrawGraphInspector(const std::optional<GraphInspection>& submission);
+    // Both the input and the click result are local to this exact graph. Reveal only on
+    // navigation, so the reader can scroll away from a selected pass.
+    std::optional<rendergraph::PassIndex>
+    DrawGraphInspector(const std::optional<GraphInspection>& submission,
+                       std::optional<rendergraph::PassIndex> selected = {}, bool reveal = false);
 }

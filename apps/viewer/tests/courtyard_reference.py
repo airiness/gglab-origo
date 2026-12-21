@@ -78,9 +78,15 @@ def verify_pose(data, phase, amber_translation):
                     f"unexpected data after rejected section in check[{index}]")
             continue
         require(check["materialSlot"] == materials[section] and check["materialGeneration"] == 1
-                and check["firstTriangle"] == first and check["triangleCount"] == count
-                and (check["index0"], check["index1"], check["index2"]) == indices,
+                and check["firstTriangle"] == first and check["triangleCount"] == count,
                 f"wrong material or triangle in check[{index}]: {check}")
+        actual = (check["index0"], check["index1"], check["index2"])
+        if check["status"] == 11:  # IndexRange: the short block ends before the third index.
+            require(actual == (indices[0], indices[1], 0)
+                    and check["localPosition"] == check["worldPosition"] == [0] * 4,
+                    f"wrong partial triangle in check[{index}]: {check}")
+            continue
+        require(actual == indices, f"wrong triangle indices in check[{index}]: {check}")
         for field, expected in (("localPosition", (*local, 1)), ("worldPosition", world)):
             require(all(math.isclose(a, b, abs_tol=2e-6) for a, b in zip(check[field], expected)),
                     f"check[{index}].{field}: expected {expected}, got {check[field]}")

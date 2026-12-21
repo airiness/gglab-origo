@@ -60,6 +60,15 @@ def check_detailed(args, cmd, env, root, device, deployment, shaders):
     wrong_section = ("uint section = item.instanceSlot == 4 && item.sectionIndex == 4"
                      " ? query.directory.description.sectionCount : item.sectionIndex;\n"
                      "        status = ReadWorkTriangle(storage, section, query);")
+    # Shorten only the consumer's view of the block. Indices 16 and 17 still fit,
+    # but the address of index 18 is exactly the exclusive end.
+    first = "let first = range.x * SceneAbi::kTriangleCorners;"
+    short_block = first + """
+    if (query.check.instanceSlot == 4 && query.check.sectionIndex == 4)
+    {
+        query.geometry.address.blockBytes = query.geometry.address.indexOffsetBytes +
+            (first + 2) * SceneAbi::kGeometryIndexStrideBytes;
+    }"""
     status = "query.check.status = status;"
     unknown = ("if (item.instanceSlot == 4 && item.sectionIndex == 4) { status = 0xf00du; }\n"
                "    query.check.status = status;")
@@ -67,6 +76,7 @@ def check_detailed(args, cmd, env, root, device, deployment, shaders):
     mismatch = "diagnostics[0].observedSequenceHigh = scene.serialHigh ^ 1u;"
     faults = (
         ("bad-section", "ConsumeWork.slang", section, wrong_section, 6, "status", "6"),
+        ("short-index-block", "ConsumeWork.slangh", first, short_block, 11, "status", "11"),
         ("unknown-status", "ConsumeWork.slang", status, unknown, UNKNOWN_STATUS, "unknownStatus", "61453"),
         ("wrong-sequence", "AppendWork.slangh", sequence, mismatch, None, "sequence", "4294967297"),
     )
@@ -89,7 +99,7 @@ def check_detailed(args, cmd, env, root, device, deployment, shaders):
         shutil.copy2(shaders / program.name, deployment / program.name)
 
 
-def run(args, root):
+def run(args, root, adapter):
     viewer = args.viewer.resolve()
     executable = shutil.copy2(viewer, root)
     shaders = Path("shaders/SceneShaders")
@@ -97,12 +107,15 @@ def run(args, root):
     if (viewer.parent / "D3D12").is_dir():
         shutil.copytree(viewer.parent / "D3D12", root / "D3D12")
     env = validation_environment(args.backend, args.strict_validation)
-    base = [executable, "--backend", args.backend, "--courtyard-shot", "overview", "--geometry-work"]
+    base = [executable, "--backend", args.backend, "--adapter", adapter,
+            "--courtyard-shot", "overview", "--geometry-work"]
+    args.geometry_work = "8"
     cmd = [*base, args.geometry_work]
     control = offscreen(cmd, env, root, root, "overview", args)
-    if control is None:
-        return 77
+    require(control is not None, f"Missing control capture on {adapter}")
     device = control[1]["device"]
+    require(adapter in (device["adapter"].get("luid"), device["adapter"].get("uuid")),
+            f"Control selected a different adapter than {adapter}")
     print(f'{args.backend} control: {device["adapter"]["name"]}, C=8, both captures passed')
     for fault, expected in (("missing-pass", (9, 8, 25, 8, 17, 1)),
                             ("missing-section", (9, 9, 24, 8, 16, 1)),
@@ -116,7 +129,16 @@ def run(args, root):
     control = offscreen(cmd, env, root, root, "overview", args)
     require(control is not None and control[1]["device"] == device, "Detailed control changed devices")
     check_detailed(args, cmd, env, root, device, deployment, viewer.parent / shaders)
-    return 0
+
+
+def eligible_adapters(args):
+    # An optimized index load can fail on an integrated GPU while the default GPU passes.
+    if args.adapter:
+        return [args.adapter.lower()]
+    output = subprocess.check_output([args.viewer.resolve(), "--backend", args.backend,
+                                      "--list-adapters"], encoding="utf-8", timeout=40)
+    return [entry.get("luid") or entry["uuid"] for entry in json.loads(output)
+            if not entry["rejectionReasons"]]
 
 
 def main():
@@ -124,12 +146,19 @@ def main():
     parser.add_argument("--viewer", required=True, type=Path)
     parser.add_argument("--shaderc", required=True, type=Path)
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
+    parser.add_argument("--adapter", help="Test one UUID or LUID instead of all eligible adapters")
     parser.add_argument("--strict-validation", action="store_true")
-    parser.set_defaults(geometry_work="8", work_budget=None, work_poll_interval=None)
+    parser.set_defaults(work_budget=None, work_poll_interval=None)
     args = parser.parse_args()
     try:
-        with tempfile.TemporaryDirectory(prefix="origo-invalid-courtyard-") as directory:
-            return run(args, Path(directory))
+        adapters = eligible_adapters(args)
+        if not adapters:
+            require(not args.strict_validation, "No eligible adapter for strict validation")
+            return 77
+        for adapter in adapters:
+            with tempfile.TemporaryDirectory(prefix="origo-invalid-courtyard-") as directory:
+                run(args, Path(directory), adapter)
+        return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Invalid courtyard work test failed: {error}", file=sys.stderr)
         return 1

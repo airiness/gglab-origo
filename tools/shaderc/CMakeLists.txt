@@ -35,6 +35,8 @@ add_executable(origo-shaderc
     SharedLayout.cpp
     SharedLayout.h
     SharedLayoutAssertions.cpp
+    SpirvDebugInfo.cpp
+    SpirvDebugInfo.h
 )
 if(WIN32)
     origo_enable_platform_process()

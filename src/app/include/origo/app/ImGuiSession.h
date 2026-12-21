@@ -1,7 +1,7 @@
 #pragma once
 
 #include <origo/devtools/ImGuiRenderer.h>
-#include <origo/platform/WindowEvent.h>
+#include <origo/app/ImGuiInput.h>
 
 #include <chrono>
 #include <filesystem>
@@ -15,7 +15,6 @@ namespace origo::app
 {
     [[nodiscard]] std::vector<std::byte> ReadImGuiShader(const std::filesystem::path& path,
                                                          std::string_view owner);
-    void FeedImGuiInput(ImGuiIO& io, const platform::WindowEvent& event);
 
     // One current context for the lifetime of this session. The owner must settle every
     // batch that references its renderer before destroying the session and then the device.

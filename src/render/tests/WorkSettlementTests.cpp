@@ -5,6 +5,10 @@
 #include "WorkReadbackScript.h"
 
 #include <origo/core/Bytes.h>
+#include <origo/core/Platform.h>
+#if ORIGO_PLATFORM(WINDOWS)
+#include <origo/rhi/test/AllocationCounter.h>
+#endif
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>
@@ -87,31 +91,136 @@ namespace origo::render::test
 
             WorkReadbackIds Script(const ScenePublishReceipt& receipt, size_t before, bool enabled)
             {
+                const WorkCase shape(request.geometryWork
+                                         ? WorkMode{request.geometryWork->inspection}
+                                         : config.mode);
                 const WorkReadbackIds ids(backend.GetReadbackIds().subspan(before), probes.size(),
-                                          config.compact, {.consume = config.detailed},
-                                          config.statistics);
+                                          shape.compact, {.consume = shape.detailed},
+                                          shape.statistics);
                 const auto data = ProbeRecord(receipt, instance, mesh, material, enabled);
                 backend.SetReadbackBytes(ids.firstProbe, core::Bytes(data));
                 const CubeWorkScript<kCubeFaces> script(receipt, instance, mesh, material, enabled);
-                if (!config.statistics)
+                if (!shape.statistics)
                 {
                     backend.SetReadbackBytes(ids.fixed, core::Bytes(script.items));
-                    if (config.compact)
+                    if (shape.compact)
                     {
                         backend.SetReadbackBytes(ids.list, core::Bytes(script.items));
                     }
                 }
-                if (config.compact)
+                if (shape.compact)
                 {
                     backend.SetReadbackBytes(ids.counts, core::Bytes(script.counts));
                     backend.SetReadbackBytes(ids.bucket, core::Bytes(script.bucket));
                     backend.SetReadbackBytes(ids.diagnostics, core::Bytes(script.diagnostics));
                 }
-                if (config.detailed)
+                if (shape.detailed)
                 {
                     backend.SetReadbackBytes(ids.checks, core::Bytes(script.checks));
                 }
                 return ids;
+            }
+
+            void CheckMixedDelivery(size_t failures, bool terminal, bool retainColor = false)
+            {
+                auto buffer = session->CreatePollBuffer();
+                const auto first = SubmitMixed().publication;
+                Script(first, 0, true);
+                const auto before = backend.GetReadbackIds().size();
+                request.geometryWork->inspection = GeometryWorkInspection::Statistics;
+                std::optional<SceneViewReceipt> held{SubmitMixed()};
+                const auto second = held->publication;
+                if (!retainColor)
+                {
+                    held.reset();
+                }
+                const auto ids = Script(second, before, true);
+                if (terminal)
+                {
+                    backend.FailReadback(ids.diagnostics, rhi::RhiErrorKind::ExecutionUnknown,
+                                         []
+                                         {
+#if ORIGO_PLATFORM(WINDOWS)
+                                             rhi::test::AllocationCounter::FailNextAllocation();
+#endif
+                                             throw std::bad_alloc{};
+                                         });
+                }
+                backend.Complete(second.point);
+#if ORIGO_PLATFORM(WINDOWS)
+                if (failures)
+                {
+                    rhi::test::AllocationCounts counts;
+                    rhi::test::AllocationCounter counter(backend, second.point.GetValue(), counts);
+                    counter.FailNextAllocationOfSize(kCubeFaces * sizeof(GeometryWorkCheck),
+                                                     failures);
+                    session->PollInto(buffer);
+                    Require(!counter.RemainingFailures(),
+                            "Detailed allocation fault was not exercised");
+                }
+                else
+#endif
+                {
+                    session->PollInto(buffer);
+                }
+#if ORIGO_PLATFORM(WINDOWS)
+                if (terminal)
+                {
+                    static_cast<void>(rhi::test::AllocationCounter::ClearPendingFailure());
+                }
+#endif
+                Require(buffer.probes.size() == 2 &&
+                            Take(buffer.probes[0].value).material == material &&
+                            Take(buffer.probes[1].value).material == material &&
+                            buffer.geometryWork.size() == (terminal ? 1u : 2u) &&
+                            buffer.geometryWork[0].publication.sequence == first.sequence,
+                        "A ready prefix was lost");
+                const auto& value = buffer.geometryWork[0].value;
+                if (failures == 2)
+                {
+                    const auto& error = std::get<GeometryWorkFailure>(value).error;
+                    Require(std::get<SceneError>(error.cause).kind == SceneErrorKind::OutOfMemory,
+                            "Persistent allocation failure did not settle the item");
+                }
+                else
+                {
+                    Require(std::get<GeometryWorkDetails>(value).statistics.observedSequence ==
+                                first.sequence,
+                            "Detailed result did not survive retry or terminal suffix");
+                }
+                if (terminal)
+                {
+                    Require(buffer.settlement.diagnostic &&
+                                buffer.settlement.diagnostic->kind ==
+                                    SceneSessionErrorKind::Terminal &&
+                                backend.RetainsNativeDevice() && !buffer.settlement.probesPending &&
+                                !buffer.settlement.geometryWorkPending,
+                            "Map diagnostic failure escaped quarantine");
+                    if (retainColor)
+                    {
+                        const auto blocked = session->Close();
+                        Require(!blocked.canDestroy &&
+                                    blocked.status == SceneCloseStatus::Faulted &&
+                                    !blocked.settlement.probesPending &&
+                                    !blocked.settlement.geometryWorkPending,
+                                "A color lease must block destruction only");
+                        held.reset();
+                    }
+                }
+                else
+                {
+                    Require(std::get<GeometryWorkStatistics>(buffer.geometryWork[1].value)
+                                    .observedSequence == second.sequence,
+                            "A large item blocked the smaller result");
+                }
+                session->PollInto(buffer);
+                const auto closed = session->Close();
+                Require(buffer.probes.empty() && buffer.geometryWork.empty() && closed.canDestroy &&
+                            !backend.HasBackendViolations(),
+                        "Mixed delivery repeated or prevented shutdown");
+                session.reset();
+                const auto shutdown = std::move(backend.GetDevice()).Shutdown();
+                Require(bool(shutdown) == terminal, "Device fault was lost");
             }
 
             void CheckIsolation(const ScenePublishReceipt& first, bool probe)
@@ -412,6 +521,43 @@ namespace origo::render::test
 
     void CheckDetailedSettlement(const SceneShaderArtifacts& shaders)
     {
+        MixedSubmission(shaders, GeometryWorkInspection::Detailed)
+            .CheckMixedDelivery(0, true, true);
+        {
+            MixedSubmission sample(shaders, GeometryWorkInspection::Detailed);
+            rendergraph::GpuTimings timings(sample.backend.GetDevice(), {1, 2, 16, 1});
+            rendergraph::TimingRequest timing{timings, rendergraph::TimingMode::Graph};
+            rendergraph::ExecutionIds ids{7};
+            SceneExecution execution{{ids, ids.Next()}};
+            execution.timing = &timing;
+            const auto stale = [&]
+            {
+                timing.decision.actual = rendergraph::TimingMode::Graph;
+                timing.decision.recording.generation = 42;
+            };
+            const auto cleared = [&]
+            {
+                return timing.decision.actual == rendergraph::TimingMode::Off &&
+                       !timing.decision.recording.generation;
+            };
+            std::array<SceneProbeRequest, 5> tooMany{};
+            stale();
+            Require(std::holds_alternative<SceneSessionError>(
+                        sample.session->Publish(tooMany, false, &execution)) &&
+                        cleared(),
+                    "Publish preflight retained prior timing");
+            sample.request.probes = tooMany;
+            stale();
+            Require(std::holds_alternative<SceneSessionError>(
+                        sample.session->SubmitView(sample.request, &execution)) &&
+                        cleared(),
+                    "View preflight retained prior timing");
+        }
+        MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckMixedDelivery(0, true);
+#if ORIGO_PLATFORM(WINDOWS)
+        MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckMixedDelivery(1, false);
+        MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckMixedDelivery(2, false);
+#endif
         for (auto path : {CollectionPath::Retry, CollectionPath::Poll, CollectionPath::Close})
         {
             MixedSubmission(shaders, GeometryWorkInspection::Detailed).CheckCancellation(path);

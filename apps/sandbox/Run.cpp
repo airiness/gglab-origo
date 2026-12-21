@@ -150,9 +150,10 @@ namespace
             {
                 return fail(*error);
             }
-            return CaptureFrames(
-                instance, device, std::span(&kBlack, 1), options.readbackRowAlignment,
-                std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle(), options.execution);
+            return CaptureFrames(instance, device, std::span(&kBlack, 1),
+                                 options.readbackRowAlignment,
+                                 std::get<rhi::OwnedGraphicsPipeline>(pipeline).GetHandle(),
+                                 options.execution, options.timing);
         }();
         if (auto error = std::move(device).Shutdown())
         {

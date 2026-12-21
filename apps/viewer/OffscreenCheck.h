@@ -6,6 +6,8 @@
 #include <origo/render/SceneSession.h>
 
 #include <filesystem>
+#include <string_view>
+#include <nlohmann/json_fwd.hpp>
 
 namespace origo::rhi
 {
@@ -14,9 +16,25 @@ namespace origo::rhi
 
 namespace origo::viewer
 {
+    struct BenchmarkOptions
+    {
+        uint32_t warmup;
+        uint32_t frames;
+        rhi::Extent2D extent;
+        std::string_view mode;
+        std::filesystem::path report;
+        std::optional<size_t> budgetBytes;
+        std::optional<uint32_t> deadlineMs;
+    };
+
+    void ProfileOffscreen(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                          std::string_view mode);
     void RunOffscreenCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
                           const WorkOptions& options);
+    void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                            CourtyardShot shot, const BenchmarkOptions& benchmark,
+                            const WorkOptions& options, const nlohmann::json& deviceInfo);
 }

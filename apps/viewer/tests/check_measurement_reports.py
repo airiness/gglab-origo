@@ -1,0 +1,163 @@
+"""Check the shared report writer with controlled submissions and no GPU or window."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from run_measurement import reject, require, verify
+
+
+def check(root):
+    def read(name, anchor, stop, success=False):
+        doc = json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
+        header, summary = doc["header"], doc["summary"]
+        require(header["schema"] == "origo.measurement/3" and header["host"] == "fixture" and header["anchor"] == anchor
+                and summary["stop"] == stop and summary["success"] == success, "incorrect report")
+        doc["members"].reverse()
+        verify(doc)
+        return doc
+
+    payload = read("payload", "scene-submission", "complete")
+    failed, row = payload["members"]
+    require([c.get("value") for c in row["counters"]] ==
+            [str(2**64 - 1), "-7", 1.25, True, None, None, str(-(2**63))]
+            and [c["unavailable"] for c in row["counters"][4:6]] == ["overflow", "missing"]
+            and payload["summary"]["cpuNs"]["max"] == 49 and row["scopes"][0]["self"] == "24",
+            "lost typed counter, missing reason or exclusive time")
+    require(row["hostTiming"] == {"poll": {"calls": "2", "ns": "10"},
+                                  "profileDelivery": {"calls": "2", "ns": "5"},
+                                  "presentRetry": {"calls": "1", "ns": "4"},
+                                  "frameCheck": {"calls": "2", "ns": "3"}, "frameNotReady": "1",
+                                  "eventWait": {"calls": "1", "ns": "12"}}
+            and row["reuseWaitPoint"] == "17" and row["sceneGraph"]["stage"] == "end-of-pipe"
+            and row["sceneGraph"]["barriers"] == {"base": "4", "resolved": "5", "recorded": "5"}
+            and failed["diagnostics"]["invalidNesting"] and failed["diagnostics"]["droppedCounters"] == "2"
+            and failed["sceneGraph"]["failure"] == "read-backend" and failed["sceneGraph"]["issue"] == 0
+            and failed["sceneGraph"]["generation"] == failed["sceneGraph"]["collected"] == "2",
+            "lost host costs or delivery evidence")
+    reject(payload, lambda d: d["header"].update(definitions=[]))
+    reject(payload, lambda d: d["header"]["definitions"][1].update(aggregation="raw"))
+    reject(payload, lambda d: d["header"]["definitions"][2].update(type="uint64"))
+    reject(payload, lambda d: d["header"]["definitions"].append(d["header"]["definitions"][0]))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(failure="none"))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(generation="1"))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(ns=0))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].pop("stage"))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(validBits=0))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(issue=1))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(domain="2"))
+    reject(payload, lambda d: d["members"][0]["sceneGraph"].update(collected="1"))
+    reject(payload, lambda d: d["header"].update(schema="origo.measurement/2"))
+    reject(payload, lambda d: d["members"][1]["sceneGraph"].update(stage="all-commands"))
+    reject(payload, lambda d: d["members"][1]["sceneGraph"].pop("stage"))
+    reject(payload, lambda d: d["members"][1]["diagnostics"].update(droppedScopes="1"))
+    reject(payload, lambda d: d["members"][1]["sampling"].update(counters=False))
+    reject(payload, lambda d: d["members"][1]["hostTiming"]["profileDelivery"].update(ns="11"))
+    reject(payload, lambda d: d["members"][1]["hostTiming"].update(frameNotReady="3"))
+    reject(payload, lambda d: d["members"][1]["scopes"][1].update(end="0"))
+    reject(payload, lambda d: d["members"][1]["scopes"][2].update(begin="110", end="125"))
+    reject(payload, lambda d: d["members"][1]["scopes"][0].update(parent=1))
+    reject(payload, lambda d: d["members"][1]["scopes"][0].update(definition=1))
+    for index, change in ((0, {"value": str(2**64)}), (1, {"value": str(-(2**63) - 1)}),
+                          (2, {"value": True}), (3, {"value": 1}), (4, {"value": "0"}),
+                          (5, {"unavailable": "unknown"}), (6, {"scope": 3}),
+                          (1, {"definition": -1}), (1, {"definition": 0}), (1, {"definition": 5})):
+        reject(payload, lambda d: d["members"][1]["counters"][index].update(change))
+
+    coverage = read("coverage", "scene-submission", "complete")
+    stats = coverage["summary"]
+    require(stats["members"] == 300 and stats["sceneNs"]["count"] == 298
+            and stats["effectiveItems"]["count"] == 295 and stats["sceneAndWork"] == 294
+            and stats["sceneNsPerEffectiveItem"]["count"] == 293
+            and stats["zeroWorkExcluded"] == 1 and stats["missingRequired"] == 2
+            and stats["outputNs"] == {"count": 0}, "incorrect independent denominators")
+    require(all(row["acquireSkip"] == "not-ready" and row["presentation"] == "no-output"
+                for row in coverage["members"]), "lost acquisition boundary")
+    require(stats["sceneNs"]["p50Operation"] == coverage["members"][-151]["operation"],
+            "tie order changed")
+    reject(coverage, lambda d: d["summary"]["sceneNs"].update(p50Operation=d["members"][0]["operation"]))
+    reject(coverage, lambda d: d["summary"].update(sceneAndWork=295))
+    reject(coverage, lambda d: d["members"][0].update(presentation="offscreen"))
+    reject(coverage, lambda d: d["header"].update(anchor="output-submission"))
+    reject(coverage, lambda d: d["members"][0].update(operation=d["members"][1]["operation"]))
+    reject(coverage, lambda d: d["summary"].update(success=True))
+    reject(coverage, lambda d: d["summary"].update(excluded=False))
+    reject(coverage, lambda d: d["members"][-2]["sceneGraph"].update(issue=4))
+
+    output = read("output", "output-submission", "deadline")
+    require(output["header"]["failedAttempts"] == 1 and output["summary"]["pendingAtCutoff"] == 1
+            and output["summary"]["missingRequired"] == 0 and output["summary"]["sceneNs"]["count"] == 1
+            and output["summary"]["outputNs"]["count"] == 2
+            and [r["presentation"] for r in output["members"]] == ["pending", "suboptimal"],
+            "late presentation rewrote a member")
+    reject(output, lambda d: d["members"][0].update(producerPoint="1"))
+    reject(output, lambda d: d["members"][0].update(presentation="presented"))
+    reject(output, lambda d: d["members"][1].update(presentation="failed"))
+    reject(output, lambda d: d["header"].update(requireSceneTime=True))
+    reject(output, lambda d: d["members"][0].update(attempt="cancelled"))
+    reject(output, lambda d: d["header"].update(mode="all"))
+
+    def reuse_points(d):
+        next_row, prior = d["members"]
+        for role in ("sceneGraph", "outputGraph"):
+            next_row[role]["point"] = prior[role]["point"]
+        next_row["producerPoint"] = prior["producerPoint"]
+
+    reject(output, reuse_points)
+    graph = read("independent", "independent-graph", "complete", True)
+    require(graph["summary"]["sceneNs"]["max"] == 10, "incorrect wraparound interval")
+    reject(graph, lambda d: d["members"][0]["sceneGraph"].update(targetOccurrence=0))
+    # Same body duration, moved past the end of the graph or before its start.
+    for pair in (["0", "6"], ["250", "0"]):
+        reject(graph, lambda d: d["members"][0]["sceneGraph"].update(ticks=["251", *pair, "5"]))
+    reject(graph, lambda d: d["members"][0].update(scene="1"))
+    # Give the second body the same duration but reverse its order relative to the first.
+    two = json.loads(json.dumps(graph))
+    timed = two["members"][0]["sceneGraph"]
+    timed.pop("targetOccurrence")
+    timed.update(passCount=2, ticks=["251", "252", "254", "255", "1", "5"])
+    timed["passes"][0].update(ns=2, occurrence=0)
+    timed["passes"].append(dict(timed["passes"][0], id=9, occurrence=1, begin=3, end=4))
+    verify(two)
+    for ticks in (["251", "255", "1", "252", "254", "5"], ["251", "252", "254", "253", "255", "5"]):
+        reject(two, lambda d: d["members"][0]["sceneGraph"].update(ticks=ticks))
+    changed = read("changed", "operation", "configuration-changed")
+    require(changed["summary"]["excluded"] == 1 and changed["summary"]["members"] == 2
+            and changed["members"][1]["attempt"] == "rejected", "lost rejected attempt")
+    reject(changed, lambda d: d["members"][0].update(configuration="2"))
+    early = read("early", "scene-submission", "deadline")
+    late = read("late", "scene-submission", "complete")
+    old = sorted(early["members"], key=lambda r: int(r["operation"]))
+    rows = sorted(late["members"], key=lambda r: int(r["operation"]))
+    a, b, c, cancelled, invalid = rows
+    require(int(early["header"]["cutoff"]) < int(late["header"]["cutoff"])
+            and [r["operation"] for r in old] == [r["operation"] for r in rows]
+            and early["summary"]["pendingAtCutoff"] == 2 and late["summary"]["pendingAtCutoff"] == 0
+            and [r["sceneGraph"]["state"] for r in old[:2]] == ["pending-at-cutoff", "available"]
+            and [r["work"]["state"] for r in old[:2]] == ["available", "pending-at-cutoff"]
+            and all(r["work"]["requested"] == 25 and r["sceneGraph"]["state"] == "available"
+                    for r in rows[:2]), "a later delivery rewrote the earlier snapshot")
+    require(a["revision"] == b["revision"] == c["revision"]
+            and a["verticalFovRadians"] != b["verticalFovRadians"]
+            and a["presentation"] == "presented" and b["acquireSkip"] == "not-ready"
+            and c["work"]["state"] == "budget-full" and c["presentation"] == "out-of-date"
+            and cancelled["outputGraph"]["attempt"] == "rejected"
+            and invalid["work"]["state"] == "failed-validation" and invalid["work"]["evidence"]
+            and invalid["work"]["invalidWorkItems"] == 1 and late["summary"]["excluded"] == 2,
+            "failed or skipped observations became successful")
+    reject(late, lambda d: d["members"][-1].update(producerPoint=b["sceneGraph"]["point"]))
+    reject(late, lambda d: d["members"][0]["work"].update(state="available"))
+    reject(early, lambda d: d["summary"].update(pendingAtCutoff=0))
+    reject(early, lambda d: d["members"][-1]["sceneGraph"].pop("page"))
+    reject(early, lambda d: d["members"][2]["sceneGraph"].update(page="1"))
+
+    stopped = read("stopped", "scene-submission", "stopped")
+    reject(stopped, lambda d: d["summary"]["cpuNs"].update(p95Operation="1"))
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        subprocess.run([sys.argv[1], directory], check=True)
+        check(Path(directory))

@@ -8,6 +8,7 @@
 
 #include <origo/render/SceneGraphDiagnostics.h>
 #include <origo/render/SceneShaderArtifacts.h>
+#include <origo/render/SceneSubmission.h>
 #include <origo/rhi/Pipeline.h>
 
 namespace origo::render::detail
@@ -127,9 +128,12 @@ namespace origo::render::detail
 
             // An unrecorded scene submission can rebuild against the latest table states while keeping its
             // frozen edits. A read is tied to the publication and snapshots selected at Build.
-            [[nodiscard]] SceneGpuStatus Build(WorkObservation* observation = nullptr);
-            [[nodiscard]] SceneGpuStatus Record(WorkObservation* observation = nullptr);
-            [[nodiscard]] SceneGpuSubmission Submit(bool includeGraphDiagnostics = false);
+            [[nodiscard]] SceneGpuStatus Build(WorkObservation* observation = nullptr,
+                                               SceneExecution* execution = nullptr);
+            [[nodiscard]] SceneGpuStatus Record(WorkObservation* observation = nullptr,
+                                                SceneExecution* execution = nullptr);
+            [[nodiscard]] SceneGpuSubmission Submit(bool includeGraphDiagnostics = false,
+                                                    SceneExecution* execution = nullptr);
             [[nodiscard]] std::optional<rhi::RhiError> Cancel();
             [[nodiscard]] const rendergraph::SynchronizationPlan* GetSynchronization() const;
 
@@ -149,11 +153,12 @@ namespace origo::render::detail
                  std::optional<SceneGpuView> view);
             [[nodiscard]] SceneGpuStatus Assemble(std::unique_ptr<FrameGraph>& graph);
             [[nodiscard]] SceneGpuStatus Compile(std::unique_ptr<FrameGraph> graph,
-                                                 WorkObservation* observation = nullptr);
+                                                 WorkObservation* observation = nullptr,
+                                                 SceneExecution* execution = nullptr);
             [[nodiscard]] SceneGpuStatus
             Record(rendergraph::CapturePool* pool,
                    std::span<const rendergraph::CaptureRequest> captures,
-                   WorkObservation* observation = nullptr);
+                   WorkObservation* observation = nullptr, SceneExecution* execution = nullptr);
             [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
@@ -184,7 +189,8 @@ namespace origo::render::detail
 
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareSceneSubmission(std::span<const SceneProbeQuery> queries,
-                               std::optional<SceneGpuView> view = {});
+                               std::optional<SceneGpuView> view = {},
+                               SceneExecution* execution = nullptr);
         [[nodiscard]] SceneGpuResult<std::unique_ptr<Work>>
         PrepareRead(std::span<const SceneProbeQuery> queries);
         [[nodiscard]] SceneGpuStatus CollectCompleted();
@@ -203,7 +209,8 @@ namespace origo::render::detail
         [[nodiscard]] SceneGpuPublishResult Publish(std::span<const SceneProbeQuery> queries,
                                                     bool includeGraphDiagnostics = false,
                                                     std::optional<SceneGpuView> view = {},
-                                                    WorkObservation* observation = nullptr);
+                                                    WorkObservation* observation = nullptr,
+                                                    SceneExecution* execution = nullptr);
 
     private:
         friend struct SceneGpuTestAccess;

@@ -41,6 +41,13 @@ namespace origo::rhi::test
                                              *impl.surface, {extent}));
     }
 
+    void TestDevice::FailNextAcquire()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::Acquire, gpu.CountCalls(fake::Operation::Acquire) + 1,
+                 RhiError{"fake acquire", "acquire failed"});
+    }
+
     void TestDevice::SkipNextAcquire(AcquireStatus status)
     {
         auto& gpu = m_Impl->gpu;
@@ -80,6 +87,12 @@ namespace origo::rhi::test
         auto& gpu = m_Impl->gpu;
         gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1,
                  detail::NativeNotEnqueued{RhiError{"fake present", "not enqueued"}});
+    }
+
+    void TestDevice::FailNextPresent()
+    {
+        m_Impl->gpu.Plan(fake::Operation::Present, GetPresentAttempts() + 1,
+                         detail::NativePresentError{RhiError{"fake present", "failed"}, true});
     }
 
     size_t TestDevice::GetPresentAttempts() const
@@ -127,11 +140,104 @@ namespace origo::rhi::test
         return m_Impl->gpu.draws;
     }
 
-    void TestDevice::FailNextBegin()
+    void TestDevice::FailNextBegin(size_t skip)
     {
         auto& gpu = m_Impl->gpu;
-        gpu.Plan(fake::Operation::Begin, gpu.CountCalls(fake::Operation::Begin) + 1,
+        gpu.Plan(fake::Operation::Begin, gpu.CountCalls(fake::Operation::Begin) + skip + 1,
                  RhiError{"fake begin", "recording could not be started"});
+    }
+
+    void TestDevice::FailNextTimestampRead()
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::ReadTimestamps,
+                 gpu.CountCalls(fake::Operation::ReadTimestamps) + 1,
+                 RhiError{"fake timestamps", "read failed"});
+    }
+
+    void TestDevice::FailNextTimestampWrite(size_t skip)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::WriteTimestamp,
+                 gpu.CountCalls(fake::Operation::WriteTimestamp) + skip + 1,
+                 RhiError{"fake timestamps", "write failed"});
+    }
+
+    void TestDevice::SetTimestampProbe(std::function<void()> probe)
+    {
+        m_Impl->gpu.timestampProbe = std::move(probe);
+    }
+
+    void TestDevice::SetTimestampValidBits(uint32_t bits)
+    {
+        m_Impl->gpu.clock.validBits = bits;
+    }
+
+    void TestDevice::SetAfterSubmit(void (*callback)())
+    {
+        m_Impl->gpu.afterSubmit = callback;
+    }
+
+    ObservationCounts TestDevice::GetObservationCounts() const
+    {
+        const auto& gpu = m_Impl->gpu;
+        const auto& live = gpu.live;
+        return {gpu.CountCalls(fake::Operation::Query),
+                GetWaitAttempts(),
+                GetMapAttempts(),
+                GetSubmitAttempts(),
+                gpu.CountCalls(fake::Operation::CreateTimestampPage),
+                gpu.CountCalls(fake::Operation::ReadTimestamps),
+                live.timestampPages,
+                live.buffers,
+                live.textures,
+                live.descriptors,
+                live.storages};
+    }
+
+    std::string TestDevice::GetCommandTrace() const
+    {
+        std::string trace;
+        for (const auto& call : m_Impl->gpu.calls)
+        {
+            using enum fake::Operation;
+            switch (call.operation)
+            {
+            case ResetTimestamps:
+                trace += "reset ";
+                break;
+            case WriteTimestamp:
+                trace += std::to_string(call.value) + " ";
+                break;
+            case ResolveTimestamps:
+                trace += "resolve ";
+                break;
+            case ReadTimestamps:
+                trace += "read ";
+                break;
+            case Barrier:
+                trace += "barrier ";
+                break;
+            case BeginRendering:
+                trace += "begin ";
+                break;
+            case EndRendering:
+                trace += "end ";
+                break;
+            case Copy:
+                trace += "copy ";
+                break;
+            case Dispatch:
+                trace += "dispatch ";
+                break;
+            case Submit:
+                trace += "submit ";
+                break;
+            default:
+                break;
+            }
+        }
+        return trace;
     }
 
     void TestDevice::FailNextEnd()
@@ -174,9 +280,9 @@ namespace origo::rhi::test
                  RhiError{"fake query", "graphics completion could not be queried", {}, fault});
     }
 
-    void TestDevice::FailReadback(uint64_t resource, RhiErrorKind fault)
+    void TestDevice::FailReadback(uint64_t resource, RhiErrorKind fault, void (*diagnostic)())
     {
-        m_Impl->gpu.readbackErrors[resource] = fault;
+        m_Impl->gpu.readbackErrors[resource] = {fault, diagnostic};
     }
 
     std::span<const uint64_t> TestDevice::GetReadbackIds() const
@@ -202,6 +308,11 @@ namespace origo::rhi::test
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Submit);
     }
+    size_t TestDevice::GetRecordedBarrierCount() const
+    {
+        return m_Impl->gpu.textureBarriers.size() + m_Impl->gpu.bufferBarriers;
+    }
+
     size_t TestDevice::GetDispatchAttempts() const
     {
         return m_Impl->gpu.CountCalls(fake::Operation::Dispatch);

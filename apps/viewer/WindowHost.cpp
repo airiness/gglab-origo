@@ -4,7 +4,12 @@
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
+#include "WindowDiagnostics.h"
 #include "WindowOutput.h"
+#if ORIGO_VIEWER_PROFILING
+#include "WindowProfile.h"
+#include "WindowTiming.h"
+#endif
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/core/Require.h>
@@ -37,25 +42,7 @@ namespace origo::viewer
             std::_Exit(EXIT_FAILURE);
         }
 
-        const char* PresentName(const std::optional<rhi::PresentStatus> status)
-        {
-            if (!status)
-            {
-                return "pending";
-            }
-            switch (*status)
-            {
-            case rhi::PresentStatus::Presented:
-                return "presented";
-            case rhi::PresentStatus::Suboptimal:
-                return "suboptimal";
-            case rhi::PresentStatus::OutOfDate:
-                return "out-of-date";
-            }
-            return "unknown";
-        }
-
-        ViewerScene CreateWindowScene(const WindowOptions& options)
+        ViewerScene CreateWindowScene(const ViewOptions& options)
         {
             if (!options.courtyard)
             {
@@ -70,7 +57,7 @@ namespace origo::viewer
         public:
             Host(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
-                 const WindowOptions& options)
+                 const ViewOptions& options, [[maybe_unused]] const Json& deviceInfo)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain, [this](const auto& output) { ReportOutput(output); }),
                   m_Diagnostics(options.diagnostics), m_Shot(options.shot),
@@ -83,6 +70,9 @@ namespace origo::viewer
                   m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders,
                                                               kViewerGeometryStorageBytes,
                                                               options.work.Budget()))),
+#if ORIGO_VIEWER_PROFILING
+                  m_Profiler(device, m_Scene.GetScene(), options, deviceInfo),
+#endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
                   m_PollInterval(options.work.pollInterval.value_or(1)),
@@ -106,20 +96,38 @@ namespace origo::viewer
                     while (Pump())
                     {
                         Tick();
-                        m_Window.WaitForEvents(m_Minimized && !m_Settling && !m_Output.IsPending()
-                                                   ? std::nullopt
-                                                   : std::optional{16u});
+#if ORIGO_VIEWER_PROFILING
+                        if (m_Profiler.DisplayDone())
+                        {
+                            break;
+                        }
+#endif
+                        const auto timeout = m_Minimized && !m_Settling && !m_Output.IsPending()
+                                                 ? std::nullopt
+                                                 : std::optional{16u};
+#if ORIGO_VIEWER_PROFILING
+                        m_Timing.WaitForEvents([&] { m_Window.WaitForEvents(timeout); });
+#else
+                        m_Window.WaitForEvents(timeout);
+#endif
                     }
                 }
                 catch (...)
                 {
                     failure = std::current_exception();
+#if ORIGO_VIEWER_PROFILING
+                    // A scene can already be queued when output recording or reporting fails.
+                    m_Profiler.FinishAttempt(profiling::Presentation::Failed);
+#endif
                 }
                 Close(failure);
                 if (failure)
                 {
                     std::rethrow_exception(failure);
                 }
+#if ORIGO_VIEWER_PROFILING
+                m_Profiler.ReportDisplay();
+#endif
             }
 
         private:
@@ -155,6 +163,9 @@ namespace origo::viewer
                                        point.y >= m_PanelMin.y && point.y < m_PanelMax.y;
                 // Route using the event position, not the previous ImGui frame's hover state.
                 return inside && !overPanel && !m_UiButtons &&
+#if ORIGO_VIEWER_PROFILING
+                       !m_Profiler.Panel().Contains(point.x, point.y) &&
+#endif
                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
             }
 
@@ -163,10 +174,18 @@ namespace origo::viewer
                 const auto* focus = std::get_if<platform::FocusChanged>(&event);
                 if ((focus && !focus->focused) ||
                     std::holds_alternative<platform::WindowMinimized>(event) ||
-                    std::holds_alternative<platform::PointerCaptureLost>(event))
+                    (std::holds_alternative<platform::PointerCaptureLost>(event) &&
+                     (m_Drag || m_UiButtons)))
                 {
                     m_Drag.reset();
                     m_UiButtons = 0;
+#if ORIGO_VIEWER_PROFILING
+                    m_Profiler.Panel().CancelInput();
+#endif
+                    auto& io = ImGui::GetIO();
+                    io.ClearEventsQueue();
+                    io.ClearInputKeys();
+                    io.ClearInputMouse();
                 }
                 if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event))
                 {
@@ -184,6 +203,10 @@ namespace origo::viewer
                     {
                         m_Drag = button->button;
                         m_DragPoint = point;
+#if ORIGO_VIEWER_PROFILING
+                        m_Profiler.Panel().CancelInput();
+#endif
+                        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
                         return true;
                     }
                     m_UiButtons = button->pressed ? m_UiButtons | mask : m_UiButtons & ~mask;
@@ -202,6 +225,11 @@ namespace origo::viewer
                     {
                         m_Camera.Pan(delta, m_InputExtent.height);
                     }
+                    return true;
+                }
+                if (m_Drag && std::holds_alternative<platform::PointerScrolled>(event))
+                {
+                    return true;
                 }
                 if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event);
                     wheel && wheel->deltaY != 0 && CanStartCamera({wheel->x, wheel->y}))
@@ -220,9 +248,39 @@ namespace origo::viewer
                 // frame, retry, minimize or unsettled output always resumes progress.
                 const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
                 m_MayDeferPoll = false;
+#if ORIGO_VIEWER_PROFILING
+                const rhi::Extent2D client{extent.width, extent.height};
+                m_Profiler.Prepare(client, m_WorkEnabled,
+                                   m_MeasurementSurface.Changed(client, m_Swapchain.GetInfo(),
+                                                                m_Output.NeedsRebuild()));
+                auto* profile = m_Profiler.Recorder();
+                m_Timing.Enable(profile && profile->Enabled());
+                if (profile && !defer)
+                {
+                    profile->BeforeWindowPoll();
+                }
+                const auto pending = m_Timing.Poll(
+                    [&]
+                    {
+                        if (!defer)
+                        {
+                            return Poll();
+                        }
+                        // Defer only scene observations. Timestamp pages have a separate budget.
+                        if (profile)
+                        {
+                            profile->Collect({}, m_Timing.ProfileDelivery());
+                        }
+                        return render::SceneSettlement{};
+                    });
+#else
                 const auto pending = defer ? render::SceneSettlement{} : Poll();
+#endif
                 m_Settling = defer || pending.cancellationPending || pending.probesPending ||
                              pending.geometryWorkPending || pending.pendingPoint.has_value();
+#if ORIGO_VIEWER_PROFILING
+                m_Settling |= m_Profiler.Pending();
+#endif
                 if (pending.diagnostic &&
                     pending.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
                 {
@@ -231,8 +289,19 @@ namespace origo::viewer
                 }
                 if (m_Output.IsPending())
                 {
+#if ORIGO_VIEWER_PROFILING
+                    m_Timing.RetryPresentation([this] { m_Output.Settle(); });
+#else
                     m_Output.Settle();
+#endif
                 }
+#if ORIGO_VIEWER_PROFILING
+                if (m_Profiler.Measuring())
+                {
+                    m_Profiler.Advance(m_Output.NeedsRebuild());
+                    m_Timing.Enable(profile->Enabled());
+                }
+#endif
                 if (minimized != m_Minimized && m_Diagnostics)
                 {
                     Emit({{"event", minimized ? "minimized" : "restored"}});
@@ -241,6 +310,14 @@ namespace origo::viewer
                 if (minimized)
                 {
                     m_LastAnimationTick.reset();
+#if ORIGO_VIEWER_PROFILING
+                    if (m_Diagnostics && profile && !m_Settling && !m_Output.IsPending())
+                    {
+                        Emit({{"event", "profile-idle"},
+                              {"pending", profile->Pending()},
+                              {"workPending", m_History.PendingCount()}});
+                    }
+#endif
                 }
                 if (minimized || pending.cancellationPending || m_Output.IsPending())
                 {
@@ -261,11 +338,39 @@ namespace origo::viewer
                     m_Output.OnRebuilt();
                 }
                 auto& queue = m_Device.GetGraphicsQueue();
-                if (m_FramePoints[m_FrameSlot] && Take(queue.Query(*m_FramePoints[m_FrameSlot])) !=
-                                                      rhi::CompletionStatus::Completed)
+                if (const auto& point = m_FramePoints[m_FrameSlot])
                 {
-                    return;
+                    const auto ready = [&]
+                    { return Take(queue.Query(*point)) == rhi::CompletionStatus::Completed; };
+#if ORIGO_VIEWER_PROFILING
+                    if (!m_Timing.FrameReady(ready))
+#else
+                    if (!ready())
+#endif
+                    {
+                        return;
+                    }
                 }
+                render::SceneExecution* execution = nullptr;
+                rendergraph::ExecutionObservation* outputExecution = nullptr;
+                rendergraph::TimingRequest* timing = nullptr;
+                bool recordScene = false, recordOutput = false;
+#if ORIGO_VIEWER_PROFILING
+                m_MeasurementSurface.generation = m_Swapchain.GetInfo().generation;
+                if (profile)
+                {
+                    profile->Begin(m_Timing.Start());
+                    execution = profile->Scene();
+                    outputExecution = profile->Output();
+                    timing = profile->Timing();
+                    if (execution)
+                    {
+                        const auto role = m_Profiler.BeginGraph();
+                        recordScene = role == devtools::GraphRole::Scene;
+                        recordOutput = role == devtools::GraphRole::Output;
+                    }
+                }
+#endif
                 ApplyEdit();
                 UpdateAnimation();
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
@@ -276,12 +381,24 @@ namespace origo::viewer
                     view.directionalLight = kCourtyardLight;
                 }
                 const auto request = m_WorkEnabled ? m_Work : std::nullopt;
-                auto result = m_Session->SubmitView({.view = view,
-                                                     .probes = probes,
-                                                     .includeGraphDiagnostics = m_Inspect,
-                                                     .geometryWork = request});
+                auto result = [&]
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->SceneScope());
+#endif
+                    return m_Session->SubmitView(
+                        {.view = view,
+                         .probes = probes,
+                         .includeGraphDiagnostics = m_Inspect || recordScene,
+                         .geometryWork = request},
+                        execution);
+                }();
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {
+#if ORIGO_VIEWER_PROFILING
+                    m_Profiler.FinishAttempt(profiling::Presentation::NoOutput);
+#endif
                     using Kind = render::SceneSessionErrorKind;
                     if (error->kind == Kind::Retry || error->kind == Kind::CancellationPending)
                     {
@@ -297,6 +414,12 @@ namespace origo::viewer
                 }
                 m_PublishError.reset();
                 auto frame = Take(std::move(result));
+#if ORIGO_VIEWER_PROFILING
+                if (profile)
+                {
+                    profile->Submitted(frame, view, request);
+                }
+#endif
                 m_Latest = frame.publication;
                 m_WorkStatus = frame.geometryWorkStatus;
                 auto* work = m_History.Track(frame, view, request);
@@ -319,11 +442,30 @@ namespace origo::viewer
                 {
                     ReportPublication(view);
                 }
-                const auto* draws = m_Shot ? nullptr : &Draw(view.extent);
-                m_Output.Render(*m_Session, std::move(frame), m_Inspect,
-                                m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work);
+                const ImDrawData* draws = nullptr;
+                if (!m_Shot)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->UiScope());
+#endif
+                    draws = &Draw(view.extent);
+                }
+                {
+#if ORIGO_VIEWER_PROFILING
+                    ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
+                                        profile->OutputScope());
+#endif
+                    m_Output.Render(*m_Session, std::move(frame), m_Inspect || recordOutput,
+                                    m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work,
+                                    outputExecution, timing);
+                }
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
+#if ORIGO_VIEWER_PROFILING
+                m_Profiler.FinishOutput(m_Output, submittedOutput ? output : nullptr, *m_Latest,
+                                        draws);
+#endif
                 if (submittedOutput)
                 {
                     core::Require(output->scene == m_Latest->sceneId &&
@@ -428,31 +570,38 @@ namespace origo::viewer
             render::SceneSettlement Poll()
             {
                 m_SubmissionsSincePoll = 0;
-                return DispatchObservations(
-                    m_Session->Poll(), &m_History,
-                    [this](auto&& probe)
+                const auto receive = [this](auto&& probe)
+                {
+                    if (m_Diagnostics)
                     {
-                        if (m_Diagnostics)
+                        ReportProbe(probe);
+                    }
+                    if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
+                    {
+                        if (!m_EditProbes.empty() &&
+                            m_EditProbes.front().publication.sequence != probe.publication.sequence)
                         {
-                            ReportProbe(probe);
+                            m_EditProbes.clear();
                         }
-                        if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
-                        {
-                            if (!m_EditProbes.empty() &&
-                                m_EditProbes.front().publication.sequence !=
-                                    probe.publication.sequence)
-                            {
-                                m_EditProbes.clear();
-                            }
-                            m_EditProbes.push_back(probe);
-                        }
-                        if (!m_Probes.empty() &&
-                            m_Probes.front().publication.sequence != probe.publication.sequence)
-                        {
-                            m_Probes.clear();
-                        }
-                        m_Probes.push_back(std::move(probe));
-                    });
+                        m_EditProbes.push_back(probe);
+                    }
+                    if (!m_Probes.empty() &&
+                        m_Probes.front().publication.sequence != probe.publication.sequence)
+                    {
+                        m_Probes.clear();
+                    }
+                    m_Probes.push_back(std::move(probe));
+                };
+                const auto observe = [this]([[maybe_unused]] const render::ScenePollResult& batch)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    if (auto* recorder = m_Profiler.Recorder())
+                    {
+                        recorder->Collect(batch, m_Timing.ProfileDelivery());
+                    }
+#endif
+                };
+                return PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
             }
 
             void Close(std::exception_ptr& failure)
@@ -485,7 +634,17 @@ namespace origo::viewer
                             auto closed = m_Session->Close();
                             pendingScenePoint = closed.settlement.pendingPoint;
                             static_cast<void>(Poll());
-                            if (closed.canDestroy)
+                            bool ready = closed.canDestroy;
+#if ORIGO_VIEWER_PROFILING
+                            // The output graph can outlive the last scene use. Keep driving
+                            // Poll at the normal close cadence until both have settled.
+                            if (ready && closed.status != render::SceneCloseStatus::Faulted &&
+                                m_Profiler.Pending())
+                            {
+                                ready = false;
+                            }
+#endif
+                            if (ready)
                             {
                                 if (!failure && closed.status == render::SceneCloseStatus::Faulted)
                                 {
@@ -511,6 +670,9 @@ namespace origo::viewer
                                     failure = std::make_exception_ptr(
                                         std::runtime_error("Work delivery lost on close"));
                                 }
+#if ORIGO_VIEWER_PROFILING
+                                m_Profiler.Close();
+#endif
                                 m_Session.reset();
                                 return;
                             }
@@ -531,7 +693,7 @@ namespace origo::viewer
                                       << pendingScenePoint->GetValue() << '\n';
                         }
                         if (const auto& output = m_Output.GetLastSubmission();
-                            output && !output->presentation)
+                            output && !output->presentation && !output->presentationFailed)
                         {
                             std::cerr
                                 << "Pending presentation for output submission graphics point "
@@ -543,27 +705,24 @@ namespace origo::viewer
                 }
             }
 
-            void Control(const char* name)
-            {
-                if (m_Diagnostics && ImGui::IsItemVisible())
-                {
-                    const auto low = ImGui::GetItemRectMin();
-                    const auto high = ImGui::GetItemRectMax();
-                    Emit({{"event", "control"},
-                          {"name", name},
-                          {"rect", {low.x, low.y, high.x, high.y}}});
-                }
-            }
-
             const ImDrawData& Draw(rhi::Extent2D extent)
             {
                 m_InputExtent = extent;
                 m_Ui->BeginFrame(extent);
                 const auto& io = ImGui::GetIO();
+                float toolsHeight = io.DisplaySize.y - 24;
+#if ORIGO_VIEWER_PROFILING
+                m_Profiler.Draw(m_Latest->sequence, m_WorkEnabled);
+                toolsHeight -= m_Profiler.Panel().BottomHeight();
+                if (m_Profiler.MeasuringDisplay())
+                {
+                    toolsHeight = DisplayMeasurement::kToolHeight;
+                }
+#endif
                 ImGui::SetNextWindowPos({12, 12});
                 ImGui::SetNextWindowSize(
                     {std::min(376.0f, std::max(1.0f, io.DisplaySize.x * 0.43f)),
-                     std::max(1.0f, io.DisplaySize.y - 24)});
+                     std::max(1.0f, toolsHeight)});
                 if (ImGui::Begin("Origo Viewer", nullptr,
                                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
                                      ImGuiWindowFlags_NoResize))
@@ -589,23 +748,34 @@ namespace origo::viewer
                 const auto state = m_Session->GetState();
                 ImGui::Text("%s | Scene %llu", m_Scene.GetName(),
                             static_cast<unsigned long long>(state.sceneId));
+#if ORIGO_VIEWER_PROFILING
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Profiler"))
+                {
+                    auto& panel = m_Profiler.Panel();
+                    panel.Show(panel.Display() == devtools::ProfilerDisplay::Hidden
+                                   ? devtools::ProfilerDisplay::Compact
+                                   : devtools::ProfilerDisplay::Hidden);
+                }
+                ReportControl(m_Diagnostics, "Profiler");
+#endif
                 ImGui::TextWrapped(
                     "Viewport: left drag orbits, middle/right drag pans, wheel zooms.");
                 if (ImGui::Button("Reset camera"))
                 {
                     m_Camera.Reset();
                 }
-                Control("Reset camera");
+                ReportControl(m_Diagnostics, "Reset camera");
                 if (!m_Scene.IsFixture())
                 {
                     ImGui::SameLine();
                     ImGui::Checkbox("Directional light", &m_DirectionalLight);
-                    Control("Directional light");
+                    ReportControl(m_Diagnostics, "Directional light");
                     if (ImGui::Checkbox("Animate sculpture", &m_PlayAnimation))
                     {
                         m_LastAnimationTick.reset();
                     }
-                    Control("Animate sculpture");
+                    ReportControl(m_Diagnostics, "Animate sculpture");
                     if (m_PlayAnimation && m_Scene.IsAnimationSelectionPaused())
                     {
                         ImGui::SameLine();
@@ -643,20 +813,20 @@ namespace origo::viewer
                     ImGui::SetNextItemWidth(65);
                     ImGui::InputFloat(axes[axis], &m_Draft[axis], 0, 0, "%.3f",
                                       ImGuiInputTextFlags_AutoSelectAll);
-                    Control(axes[axis]);
+                    ReportControl(m_Diagnostics, axes[axis]);
                     ImGui::SameLine();
                 }
                 if (ImGui::Button("Apply"))
                 {
                     m_Edit.emplace(selected.id, m_Draft);
                 }
-                Control("Apply");
+                ReportControl(m_Diagnostics, "Apply");
                 auto enabled = selected.rasterEnabled;
                 if (ImGui::Checkbox("Raster enabled", &enabled))
                 {
                     m_Edit.emplace(selected.id, enabled);
                 }
-                Control("Raster enabled");
+                ReportControl(m_Diagnostics, "Raster enabled");
                 for (uint32_t section = 0; section < selected.overrides.size(); ++section)
                 {
                     DrawMaterial(selected, section);
@@ -669,13 +839,13 @@ namespace origo::viewer
                 {
                     m_RequestProbe = true;
                 }
-                Control("Read GPU");
+                ReportControl(m_Diagnostics, "Read GPU");
                 ImGui::SameLine();
                 if (ImGui::Checkbox("Inspect graphs", &m_Inspect) && m_Inspect)
                 {
                     m_RequestProbe = true;
                 }
-                Control("Inspect graphs");
+                ReportControl(m_Diagnostics, "Inspect graphs");
             }
 
             void DrawInstanceChoice(const SceneInstance& instance, ImVec2 size)
@@ -693,7 +863,7 @@ namespace origo::viewer
                         m_RequestProbe = true;
                     }
                 }
-                Control(instance.label);
+                ReportControl(m_Diagnostics, instance.label);
             }
 
             void DrawMaterial(const SceneInstance& selected, uint32_t section)
@@ -739,7 +909,8 @@ namespace origo::viewer
                     }
                     if (m_Diagnostics)
                     {
-                        Control(std::format("Section {} {}", section, labels[i]).c_str());
+                        ReportControl(m_Diagnostics,
+                                      std::format("Section {} {}", section, labels[i]).c_str());
                     }
                 }
                 ImGui::PopID();
@@ -814,7 +985,7 @@ namespace origo::viewer
                     ImGui::Text("%u x %u | generation %llu | %s", output->target.extent.width,
                                 output->target.extent.height,
                                 static_cast<unsigned long long>(output->target.generation),
-                                PresentName(output->presentation));
+                                PresentName(*output));
                 }
             }
 
@@ -829,7 +1000,7 @@ namespace origo::viewer
                 {
                     const auto* label = InspectionName(m_Work->inspection);
                     ImGui::Checkbox(label, &m_WorkEnabled);
-                    Control(label);
+                    ReportControl(m_Diagnostics, label);
                     ImGui::SameLine();
                 }
                 ImGui::Text("Scene #%llu: %s", static_cast<unsigned long long>(m_Latest->sequence),
@@ -854,7 +1025,7 @@ namespace origo::viewer
                             m_Followed.reset();
                         }
                     }
-                    Control("Follow item");
+                    ReportControl(m_Diagnostics, "Follow item");
                 }
                 if (m_WorkStatus == render::GeometryWorkObservationStatus::BudgetFull)
                 {
@@ -1042,8 +1213,10 @@ namespace origo::viewer
                                                            publication->sequence},
                             devtools::GraphSubmissionLabel{"Scene submission point",
                                                            publication->point.GetValue()}};
+                        const auto& base = (*graph)->baseBarriers;
                         devtools::DrawGraphInspector(devtools::GraphInspection{
-                            "Scene", m_Scene.GetName(), labels, (*graph)->graph, &(*graph)->run});
+                            "Scene", m_Scene.GetName(), labels, (*graph)->graph, &(*graph)->run,
+                            base ? &*base : nullptr});
                     }
                     else
                     {
@@ -1076,7 +1249,8 @@ namespace origo::viewer
                             devtools::GraphSubmissionLabel{"Output submission point",
                                                            output->point.GetValue()}};
                         devtools::DrawGraphInspector(devtools::GraphInspection{
-                            "Output", "Swapchain", labels, *output->graph, &output->run});
+                            "Output", "Swapchain", labels, *output->graph, &output->run,
+                            &output->graph->synchronization.barriers});
                     }
                     else
                     {
@@ -1165,45 +1339,16 @@ namespace origo::viewer
 
             void ReportOutput(const OutputSubmission& output)
             {
-                if (!m_Diagnostics)
+#if ORIGO_VIEWER_PROFILING
+                if (auto* recorder = m_Profiler.Recorder())
                 {
-                    return;
+                    output.ReportPresentation(*recorder);
                 }
-                std::vector<std::string> passes;
-                if (output.graph)
+#endif
+                if (m_Diagnostics)
                 {
-                    for (const auto pass : output.run.passes)
-                    {
-                        passes.push_back(output.graph->passes[pass].name);
-                    }
+                    ReportWindowOutput(output, m_Shot.has_value());
                 }
-                const bool presentExport = std::ranges::any_of(
-                    output.run.barriers,
-                    [](const rg::RecordedBarrier& barrier)
-                    {
-                        return !barrier.barrier.beforePass && barrier.barrier.texture &&
-                               barrier.barrier.texture->after == rhi::ImageLayout::Present;
-                    });
-                Json record{{"event", "window-output"},
-                            {"scene", output.scene},
-                            {"sceneRevision", output.revision},
-                            {"sceneSubmissionSequence", output.sceneSequence},
-                            {"sceneSubmissionPoint", output.scenePoint.GetValue()},
-                            {"colorRevision", output.colorRevision},
-                            {"outputSubmissionPoint", output.point.GetValue()},
-                            {"generation", output.target.generation},
-                            {"extent", {output.target.extent.width, output.target.extent.height}},
-                            {"draws", output.drawCount},
-                            {"graph", output.graph.has_value()},
-                            {"passes", passes},
-                            {"presentExport", presentExport},
-                            {"status", PresentName(output.presentation)}};
-                if (m_Shot && output.graph)
-                {
-                    record["graphSnapshot"] = DescribeGraph(*output.graph, output.run);
-                    record["targetFormat"] = output.target.format;
-                }
-                Emit(record);
             }
 
             struct SectionMaterial
@@ -1225,6 +1370,12 @@ namespace origo::viewer
             OrbitCamera m_Camera;
             glm::vec3 m_Draft;
             std::unique_ptr<render::SceneSession> m_Session;
+            render::ScenePollResult m_Observations = m_Session->CreatePollBuffer();
+#if ORIGO_VIEWER_PROFILING
+            WindowProfile m_Profiler;
+            MeasurementSurface m_MeasurementSurface;
+            WindowTiming m_Timing;
+#endif
             std::optional<render::GeometryWorkRequest> m_Work;
             bool m_WorkEnabled;
             render::GeometryWorkObservationStatus m_WorkStatus =
@@ -1255,7 +1406,7 @@ namespace origo::viewer
             std::optional<uint64_t> m_RequestedSequence;
             std::vector<render::SceneProbeResult> m_Probes;
             std::vector<render::SceneProbeResult> m_EditProbes;
-            std::array<std::optional<rhi::SyncPoint>, 2> m_FramePoints;
+            std::array<std::optional<rhi::SyncPoint>, kFrameSlots> m_FramePoints;
             size_t m_FrameSlot = 0;
             int m_GraphSelection = 1;
             bool m_RequestProbe = true;
@@ -1269,18 +1420,19 @@ namespace origo::viewer
         };
     }
 
-    app::WindowDesc DescribeViewerWindow(const WindowOptions& options)
+    app::WindowDesc DescribeViewerWindow(const ViewOptions& options)
     {
         const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
                                                                   kCourtyardShotExtent.height}
                                          : kInitialExtent;
-        return {L"OrigoViewerWindow", L"Origo Viewer", extent, options.diagnostics};
+        return {L"OrigoViewerWindow", L"Origo Viewer", extent,
+                options.diagnostics || !options.displayMeasurement.empty()};
     }
 
     void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,
                    const render::SceneShaderArtifacts& sceneShaders,
-                   const std::filesystem::path& imguiShader, const WindowOptions& options,
-                   app::RunResult& result)
+                   const std::filesystem::path& imguiShader, const ViewOptions& options,
+                   const Json& deviceInfo, app::RunResult& result)
     {
         result.stage = "swapchain";
         const auto extent = window.GetClientExtent();
@@ -1291,7 +1443,7 @@ namespace origo::viewer
             result.stage = "window";
             const auto imgui = options.shot ? std::vector<std::byte>{}
                                             : app::ReadImGuiShader(imguiShader, "Viewer");
-            Host(window, device, swapchain, sceneShaders, imgui, options).Run();
+            Host(window, device, swapchain, sceneShaders, imgui, options, deviceInfo).Run();
         }
         catch (...)
         {

@@ -28,6 +28,7 @@ namespace origo::sandbox
         bool background = false;
         bool drawTriangle = false;
         bool graphOverlay = false;
+        bool profileDiagnostics = false;
     };
 
     struct CaptureOptions
@@ -38,6 +39,7 @@ namespace origo::sandbox
         uint32_t readbackRowAlignment = 1;
         bool drawTriangle = false;
         CaptureExecution execution = CaptureExecution::Manual;
+        TriangleTiming timing = TriangleTiming::Off;
     };
 
     struct CommandLineError

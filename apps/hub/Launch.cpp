@@ -129,6 +129,12 @@ namespace origo::hub
             break;
         case Choice::Menu:
             args.emplace_back("--graph-overlay");
+#if ORIGO_HUB_MENU_PROFILING
+            if (background)
+            {
+                args.emplace_back("--profile-diagnostics");
+            }
+#endif
             break;
         }
         if (viewer && request.work != WorkMode::None)

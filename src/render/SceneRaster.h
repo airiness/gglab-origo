@@ -42,7 +42,7 @@ namespace origo::render::detail
         AddPass(Frame& frame, rendergraph::Graph& graph,
                 std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
                 const PreparedSceneView& prepared, std::span<const RasterInstance> instances,
-                const std::optional<GeometrySource>& geometry);
+                const std::optional<GeometrySource>& geometry, uint64_t* sectionVisits);
 
         [[nodiscard]] std::variant<SceneCompositeResult, SceneError>
         AddCompositePass(rendergraph::Graph& graph,

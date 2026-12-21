@@ -44,7 +44,11 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Shutdown() &&;
 
         [[nodiscard]] const AdapterInfo& GetAdapterInfo() const;
+        // Allocation-independent terminal state, even when diagnostic transport failed.
+        [[nodiscard]] std::optional<RhiErrorKind> GetFaultKind() const noexcept;
         [[nodiscard]] Queue& GetGraphicsQueue();
+        [[nodiscard]] std::variant<TimestampPage, RhiError> CreateTimestampPage(Queue& queue,
+                                                                                uint32_t capacity);
         // Single-buffer byte limit, not a guarantee of available memory.
         [[nodiscard]] uint64_t GetMaxBufferSize() const;
         [[nodiscard]] std::array<uint32_t, 3> GetMaxDispatchGroups() const;

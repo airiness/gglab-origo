@@ -1,0 +1,64 @@
+#pragma once
+
+#include "DisplayMeasurement.h"
+#include "ViewOptions.h"
+#include "ViewerMeasurement.h"
+
+struct ImDrawData;
+
+namespace origo::viewer
+{
+    class WindowOutput;
+    struct OutputSubmission;
+
+    // The host drives polling and presentation. This adapter applies the previous UI
+    // intents before polling and publishes both graphs at the end of one operation.
+    class WindowProfile
+    {
+    public:
+        WindowProfile(rhi::Device& device, render::RenderScene& scene, const ViewOptions& options,
+                      const nlohmann::json& deviceInfo);
+        [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
+        [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
+        void Prepare(rhi::Extent2D extent, bool workEnabled, bool changed);
+        [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
+        void Advance(bool rebuild) { m_Measurement.Advance(*m_Profile, rebuild); }
+        [[nodiscard]] std::optional<devtools::GraphRole> BeginGraph();
+        void FinishAttempt(profiling::Presentation status);
+        void FinishOutput(const WindowOutput& output, const OutputSubmission* submitted,
+                          const render::ScenePublishReceipt& scene, const ImDrawData* draws);
+        void Close();
+
+        void Draw(uint64_t sequence, bool workEnabled);
+        [[nodiscard]] devtools::ProfilerPanel& Panel() { return m_Profiler; }
+        [[nodiscard]] const devtools::ProfilerPanel& Panel() const { return m_Profiler; }
+        [[nodiscard]] bool MeasuringDisplay() const { return m_DisplayMeasurement.has_value(); }
+        [[nodiscard]] bool DisplayDone() const
+        {
+            return m_DisplayMeasurement && m_DisplayMeasurement->Done();
+        }
+        void ReportDisplay() const;
+
+    private:
+        void CreateProfile(std::string_view mode);
+        void DrawRecording(bool workEnabled);
+        void ApplyAction(const devtools::ProfilerAction& action);
+        void ReportUi() const;
+        void ReportHistory() const;
+
+        rhi::Device& m_Device;
+        render::RenderScene& m_Scene;
+        bool m_Diagnostics;
+        bool m_FixedShot;
+        std::unique_ptr<ViewerProfile> m_Profile;
+        std::optional<devtools::ProfileInspection> m_Inspection;
+        std::optional<devtools::GraphRole> m_RecordingGraph;
+        ViewerMeasurement m_Measurement;
+        std::optional<DisplayMeasurement> m_DisplayMeasurement;
+        devtools::ProfilerPanel m_Profiler;
+        ViewerRecording m_DraftRecording;
+        std::optional<ViewerRecording> m_PendingRecording;
+        bool m_ShowMeasure = false;
+        bool m_OpenMeasure = false;
+    };
+}

@@ -256,6 +256,10 @@ namespace origo::sandbox::tests
                               host.lastSubmission->outputPoint.GetValue() == outputPoint,
                           "closing must finish the original graph presentation");
 
+#if ORIGO_SANDBOX_PROFILING
+            host.profile = std::make_unique<SandboxProfile>(host.device, false);
+            host.profile->ToggleRecording();
+#endif
             fixture.RejectSubmitAfter(1);
             bool outputRejected = false;
             try
@@ -271,6 +275,14 @@ namespace origo::sandbox::tests
                               host.lastSubmission->outputPoint.GetValue() == outputPoint,
                           "failed graph submission must retain its batch and overlay vertex lease");
             const auto scenePoint = fixture.GetLastSubmittedValue();
+#if ORIGO_SANDBOX_PROFILING
+            const auto* failed = host.profile->LastOperation();
+            core::Require(failed && !failed->valid && failed->sceneGraph.id.point == scenePoint &&
+                              !failed->outputGraph.id.point && !failed->producerPoint &&
+                              failed->presentation == profiling::Presentation::NoOutput &&
+                              host.profile->Pending(),
+                          "Rejected output lost the independent graph or invented a submission");
+#endif
             fixture.RejectNextSubmit();
             core::Require(!overlay.SettleWindow(swapchain) && host.windowBatch &&
                               host.windowVertices && fixture.GetLastSubmittedValue() == scenePoint,
@@ -288,12 +300,138 @@ namespace origo::sandbox::tests
                               fixture.GetLastSubmittedValue() == scenePoint + 1 &&
                               host.lastSubmission->outputPoint.GetValue() == outputPoint,
                           "cleanup presentation must keep the previous successful output record");
+#if ORIGO_SANDBOX_PROFILING
+            fixture.Complete(*host.lastWindowUse);
+            host.profile->Close();
+            core::Require(!host.profile->Pending() && !failed->Pending() &&
+                              failed->sceneGraph.state == profiling::Availability::Available &&
+                              !failed->outputGraph.id.point,
+                          "Cleanup did not settle only the independent admission");
+            host.profile.reset();
+#endif
         }
+
+#if ORIGO_SANDBOX_PROFILING
+        static void CheckProfileAbort(GraphOverlay& overlay, rhi::Swapchain& swapchain,
+                                      rhi::test::TestDevice& fixture)
+        {
+            auto& host = *overlay.m_Impl;
+            host.profile = std::make_unique<SandboxProfile>(host.device, false);
+            auto& profile = *host.profile;
+            profile.ToggleRecording();
+            for (bool acquired : {false, true})
+            {
+                if (acquired)
+                {
+                    fixture.FailNextBegin(1); // Only the output list, after the independent graph.
+                }
+                else
+                {
+                    fixture.FailNextAcquire();
+                }
+                const auto expected = fixture.GetLastSubmittedValue() + 1;
+                bool failed = false;
+                try
+                {
+                    static_cast<void>(overlay.RenderWindow(swapchain));
+                }
+                catch (const std::runtime_error& error)
+                {
+                    failed = std::string_view(error.what())
+                                 .find(acquired ? "fake begin" : "fake acquire") !=
+                             std::string_view::npos;
+                }
+                const auto* row = profile.LastOperation();
+                core::Require(failed && row && !row->valid && row->scopeCount &&
+                                  row->sceneGraph.id.point == expected &&
+                                  !row->outputGraph.id.point && row->Pending() &&
+                                  overlay.HasPendingWindowWork() == acquired,
+                              "Aborted frame did not close the original independent operation");
+                for (int i = 0; i < 2 && overlay.HasPendingWindowWork(); ++i)
+                {
+                    static_cast<void>(overlay.SettleWindow(swapchain));
+                }
+                fixture.Complete(*host.lastWindowUse);
+                profile.Boundary();
+                core::Require(!overlay.HasPendingWindowWork() && !profile.Pending() &&
+                                  !row->Pending() &&
+                                  row->sceneGraph.state == profiling::Availability::Available &&
+                                  row->presentation == profiling::Presentation::NoOutput,
+                              "Window cleanup stranded or reassigned the failed attempt");
+            }
+            profile.Close();
+            host.profile.reset();
+        }
+
+        static void CheckProfileSettlement(GraphOverlay& overlay, rhi::Swapchain& swapchain,
+                                           rhi::test::TestDevice& fixture, bool diagnostics)
+        {
+            auto& host = *overlay.m_Impl;
+            host.profile = std::make_unique<SandboxProfile>(host.device, diagnostics);
+            auto& profile = *host.profile;
+            profile.ToggleRecording();
+            fixture.RejectNextPresent();
+            rhi::test::AllocationCounts counts;
+            const auto outputValue = fixture.GetLastSubmittedValue() + 2;
+            {
+                rhi::test::AllocationCounter counter(fixture, outputValue, counts);
+                core::Require(!overlay.RenderWindow(swapchain), "Expected a presentation retry");
+            }
+            const auto* row = profile.LastOperation();
+            core::Require(row && row->presentation == profiling::Presentation::Pending &&
+                              row->outputGraph.id.point == outputValue && counts.beforeEnqueue &&
+                              !counts.afterEnqueue,
+                          "Profiling allocated between output submission and Present");
+            core::Require(row->counterCount == 2 &&
+                              row->counters[0].definition != row->counters[1].definition &&
+                              row->counters[0].scope == profiling::kNoScope &&
+                              row->counters[1].scope == profiling::kNoScope &&
+                              std::get<uint64_t>(row->counters[0].value) == row->draws &&
+                              std::get<uint64_t>(row->counters[1].value) > 0,
+                          "Draw totals must be unique operation counters for pinning");
+            fixture.FailNextPresent();
+            bool failed = false;
+            try
+            {
+                static_cast<void>(overlay.SettleWindow(swapchain));
+            }
+            catch (const std::runtime_error& error)
+            {
+                failed =
+                    std::string_view(error.what()).find("fake present") != std::string_view::npos;
+            }
+            core::Require(
+                failed && !overlay.HasPendingWindowWork() && row == profile.LastOperation() &&
+                    row->presentation == profiling::Presentation::Failed && !row->Eligible(),
+                "Present failure did not settle the original Sandbox output");
+            fixture.Complete(host.lastSubmission->outputPoint);
+            const auto start = host.startNs;
+            profile.ToggleRecording();
+            for (int i = 0; i < 2; ++i)
+            {
+                core::Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                                  !profile.Pending() && !row->Pending() &&
+                                  profile.LastOperation() == row && host.startNs == start,
+                              "Stopping must drain existing work without starting a new clock");
+            }
+            profile.ToggleRecording();
+            core::Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
+                              profile.LastOperation() != row &&
+                              profile.LastOperation()->host->startNs > start &&
+                              !profile.LastOperation()->host->intervalNs,
+                          "Resumed recording inherited the stopped interval");
+            fixture.Complete(host.lastSubmission->outputPoint);
+            profile.Close();
+            host.profile.reset();
+        }
+#endif
 
         static int MenuContracts()
         {
             constexpr rhi::Extent2D extent{544, 336};
-            rhi::test::TestDevice fixture(kGraphOverlayBindings, true);
+            // Include the compact profiler's history geometry in the overlay vertex stream.
+            constexpr uint64_t kOverlayStorageBytes = 1024 * 1024;
+            rhi::test::TestDevice fixture(kGraphOverlayBindings, true, kOverlayStorageBytes);
             auto& device = fixture.GetDevice();
             const auto optional = CheckCaseBindings("Triangle", kDrawTriangleBindings, {1, 1},
                                                     device.GetBindlessInfo());
@@ -321,6 +459,11 @@ namespace origo::sandbox::tests
                                   overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented,
                               "first menu output was not submitted");
                 const auto previous = *host.lastSubmission;
+#if ORIGO_SANDBOX_PROFILING
+                host.profile = std::make_unique<SandboxProfile>(device, false);
+                host.profile->Toggle();
+                host.profile->ToggleRecording();
+#endif
                 host.menu.requested = SandboxCase::Clear;
                 for (const auto status :
                      {rhi::AcquireStatus::Timeout, rhi::AcquireStatus::OutOfDate})
@@ -341,6 +484,21 @@ namespace origo::sandbox::tests
                             std::string_view(record.caseName) == "Graph diagnostics",
                         "a skipped acquisition must keep the prior output submission record "
                         "and only advance scene submission");
+#if ORIGO_SANDBOX_PROFILING
+                    const auto* row = host.profile->LastOperation();
+                    core::Require(row && row->valid && row->Workload().starts_with("Clear") &&
+                                      !row->scene && !row->sequence && row->color &&
+                                      row->sceneGraph.id.point == fixture.GetLastSubmittedValue() &&
+                                      !row->outputGraph.id.point && !row->producerPoint &&
+                                      row->acquireSkip == (status == rhi::AcquireStatus::Timeout
+                                                               ? profiling::AcquireSkip::Timeout
+                                                               : profiling::AcquireSkip::OutOfDate),
+                                  "Skipped acquire lost the independent graph or reused an output");
+                    core::Require(row->counterCount == 1 &&
+                                      row->counters[0].scope == profiling::kNoScope &&
+                                      std::get<uint64_t>(row->counters[0].value) == 0,
+                                  "Clear must publish zero independent draws and no output count");
+#endif
                 }
                 const auto skipped = fixture.GetLastSubmittedValue();
                 fixture.InvalidateNextPresent();
@@ -360,6 +518,15 @@ namespace origo::sandbox::tests
                         !record.graph.synchronization.barriers.empty() && !host.menu.firstRed,
                     "present failure must retain the new output record without starting the "
                     "red timer");
+#if ORIGO_SANDBOX_PROFILING
+                const auto* failed = host.profile->LastOperation();
+                core::Require(failed &&
+                                  failed->presentation == profiling::Presentation::OutOfDate &&
+                                  failed->producerPoint == record.scenePoint.GetValue() &&
+                                  failed->producerColor == failed->color &&
+                                  failed->outputGraph.id.point == record.outputPoint.GetValue(),
+                              "Out-of-date present lost its real producer or output");
+#endif
                 core::Require(overlay.RenderWindow(swapchain) == rhi::PresentStatus::Presented &&
                                   host.menu.firstRed.has_value(),
                               "first presented red frame must start the timer");
@@ -376,6 +543,29 @@ namespace origo::sandbox::tests
                                   std::string_view(host.lastSubmission->caseName) == "Clear" &&
                                   host.menu.firstRed == start,
                               "pipeline failure must preserve the current case and timer");
+#if ORIGO_SANDBOX_PROFILING
+                fixture.RejectNextPresent();
+                core::Require(!overlay.RenderWindow(swapchain), "Expected a presentation retry");
+                const auto* pending = host.profile->LastOperation();
+                core::Require(
+                    pending && pending->presentation == profiling::Presentation::Pending &&
+                        overlay.SettleWindow(swapchain) == rhi::PresentStatus::Presented &&
+                        host.profile->LastOperation() == pending &&
+                        pending->presentation == profiling::Presentation::Presented,
+                    "Retry did not settle the original operation");
+                core::Require(host.profile->Pending(), "Expected in-flight GPU timestamps");
+                fixture.Complete(host.lastSubmission->outputPoint);
+                host.profile->Close();
+                const auto* settled = host.profile->LastOperation();
+                core::Require(!host.profile->Pending() && settled &&
+                                  settled->sceneGraph.state == profiling::Availability::Available &&
+                                  settled->outputGraph.state == profiling::Availability::Available,
+                              "Last graph timings were not collected at shutdown");
+                host.profile.reset();
+                CheckProfileSettlement(overlay, swapchain, fixture, true);
+                CheckProfileSettlement(overlay, swapchain, fixture, false);
+                CheckProfileAbort(overlay, swapchain, fixture);
+#endif
                 host.menu.requested = SandboxCase::Diagnostics;
                 host.menu.quadrants = true;
                 CheckCaseDrawExtent(overlay, swapchain, fixture);

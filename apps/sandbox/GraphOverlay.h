@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/rhi/Bindless.h>
+#include <origo/platform/WindowEvent.h>
 #include <origo/rhi/Swapchain.h>
 
 #include <memory>
@@ -17,13 +18,13 @@ namespace origo::sandbox
     class GraphOverlay
     {
     public:
-        explicit GraphOverlay(rhi::Device& device);
+        explicit GraphOverlay(rhi::Device& device, bool profileDiagnostics = false);
         ~GraphOverlay();
 
-        void MousePosition(float x, float y);
-        void MouseWheel(float deltaX, float deltaY);
-        void MouseButton(bool down);
-        void Focus(bool focused);
+        [[nodiscard]] bool ConsumesEscape() const;
+        void Input(const platform::WindowEvent& event);
+        [[nodiscard]] bool SuspendProfile();
+        void CloseProfile();
 
         [[nodiscard]] bool HasPendingWindowWork() const;
         std::optional<rhi::PresentStatus> SettleWindow(rhi::Swapchain& swapchain);

@@ -2,6 +2,12 @@
 
 #include <origo/app/WindowSubmission.h>
 #include <origo/render/SceneSession.h>
+#ifndef ORIGO_VIEWER_PROFILING
+#error "Use the Viewer runtime profiling definitions when including private Viewer headers."
+#endif
+#if ORIGO_VIEWER_PROFILING
+#include <origo/devtools/ProfileInspection.h>
+#endif
 
 #include <functional>
 #include <memory>
@@ -9,6 +15,9 @@
 namespace origo::viewer
 {
     struct WorkOutput;
+#if ORIGO_VIEWER_PROFILING
+    class ViewerProfile;
+#endif
 
     struct OutputSubmission
     {
@@ -23,12 +32,17 @@ namespace origo::viewer
         size_t drawCount;
         std::optional<rendergraph::GraphSnapshot> graph;
         rendergraph::GraphRunRecord run;
+        bool presentationFailed = false;
+#if ORIGO_VIEWER_PROFILING
+        void ReportPresentation(ViewerProfile& profile) const;
+#endif
     };
 
     // Owns outstanding image credentials independently of the already published scene.
     class WindowOutput
     {
     public:
+        // One notification per settled business output, including a failed Present.
         using Report = std::function<void(const OutputSubmission&)>;
         WindowOutput(rhi::Device& device, rhi::Swapchain& swapchain, Report report = {})
             : m_Swapchain(swapchain), m_Submission(device, swapchain, "Viewer"),
@@ -38,8 +52,15 @@ namespace origo::viewer
 
         void Render(render::SceneSession& session, render::SceneViewReceipt view, bool inspect,
                     devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr,
-                    WorkOutput* work = nullptr);
+                    WorkOutput* work = nullptr,
+                    rendergraph::ExecutionObservation* execution = nullptr,
+                    rendergraph::TimingRequest* timing = nullptr);
         void Settle();
+#if ORIGO_VIEWER_PROFILING
+        void PublishGraphs(devtools::ProfileInspection& inspection, profiling::Handle handle,
+                           const render::ScenePublishReceipt& scene,
+                           const rhi::Queue& queue) const noexcept;
+#endif
         [[nodiscard]] bool IsPending() const { return m_Submission.IsPending(); }
         [[nodiscard]] bool NeedsRebuild() const { return m_Submission.NeedsRebuild(); }
         void RequestRebuild() { m_Submission.RequestRebuild(); }
@@ -56,7 +77,7 @@ namespace origo::viewer
         app::WindowSubmission m_Submission;
         Report m_Report;
         std::optional<render::SceneColor> m_Color;
-        std::unique_ptr<OutputSubmission> m_Last;
+        std::shared_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;
         std::optional<rhi::AcquireStatus> m_AcquireStatus;
     };

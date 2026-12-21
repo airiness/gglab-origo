@@ -1,3 +1,5 @@
+add_compile_definitions(ORIGO_EXPECT_SCENE_COUNTS=$<BOOL:${ORIGO_ENABLE_PROFILING}>)
+
 add_executable(render-consumer consumer/Main.cpp)
 target_link_libraries(render-consumer PRIVATE origo::render)
 origo_set_msvc_options(render-consumer)
@@ -241,6 +243,10 @@ if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
         target_include_directories(render-scene-session-allocation PRIVATE ..)
         target_link_libraries(render-scene-session-allocation PRIVATE origo_render_work_test_support
             origo::shader origo_rhi_test_support)
+        if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+            target_link_libraries(render-scene-session-allocation PRIVATE origo::profiling)
+            target_compile_definitions(render-scene-session-allocation PRIVATE ORIGO_TEST_PROFILING)
+        endif()
         add_dependencies(render-scene-session-allocation origo_render-deploy)
         origo_set_msvc_options(render-scene-session-allocation)
         set_property(TARGET render-scene-session-allocation PROPERTY FOLDER "Tests/Render")

@@ -39,6 +39,8 @@ namespace origo::rhi::d3d12
         void RetainNativeUntilExit() override { retainNative = true; }
         [[nodiscard]] RhiError Error(const char* operation, const char* context, HRESULT result,
                                      bool executionMayHaveStarted = false) const;
+        [[nodiscard]] RhiError ReadError(const char* operation, const char* context, HRESULT result,
+                                         RhiErrorKind& failureKind) const;
 
         Instance& instance;
         ComPtr<ID3D12Device10> device;

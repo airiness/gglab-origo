@@ -93,10 +93,15 @@ namespace origo::sandbox
                       "target.\n";
         }
 #if ORIGO_SANDBOX_HAS_RENDERGRAPH
-        output << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n";
+        output
+            << "  --execution <manual|graph> Choose the offscreen triangle execution path.\n"
+               "  --gpu-timing <graph|draw|all>  Time the graph and optionally its pass bodies.\n";
 #endif
 #if ORIGO_SANDBOX_HAS_OVERLAY
         output << "  --graph-overlay            Open the RenderGraph debug overlay in a window.\n";
+#if ORIGO_SANDBOX_PROFILING
+        output << "  --profile-diagnostics      Log profiler events for --graph-overlay.\n";
+#endif
 #endif
         output << "\nBackends in this build: " << availableBackends
                << " (default: " << defaultBackend << ")\n";
@@ -129,9 +134,11 @@ namespace origo::sandbox
         ClearPair colors{};
         uint32_t readbackRowAlignment = 1;
         bool background = false;
+        bool profileDiagnostics = false;
         bool rowAlignmentSet = false;
         bool backendSet = false;
         std::optional<CaptureExecution> execution;
+        TriangleTiming timing = TriangleTiming::Off;
         for (int i = 1; i < argc; ++i)
         {
             const std::string_view arg = argv[i];
@@ -162,6 +169,34 @@ namespace origo::sandbox
             else if (arg == "--graph-overlay" && !action)
             {
                 action = Action::WindowOverlay;
+            }
+#if ORIGO_SANDBOX_PROFILING
+            else if (arg == "--profile-diagnostics" && !profileDiagnostics)
+            {
+                profileDiagnostics = true;
+            }
+#endif
+#endif
+#if ORIGO_SANDBOX_HAS_RENDERGRAPH
+            else if (arg == "--gpu-timing" && timing == TriangleTiming::Off && i + 1 < argc)
+            {
+                const std::string_view value = argv[++i];
+                if (value == "graph")
+                {
+                    timing = TriangleTiming::Graph;
+                }
+                else if (value == "draw")
+                {
+                    timing = TriangleTiming::Draw;
+                }
+                else if (value == "all")
+                {
+                    timing = TriangleTiming::All;
+                }
+                else
+                {
+                    return CommandLineError{"Expected --gpu-timing graph, draw or all."};
+                }
             }
 #endif
             else if (arg == "--execution" && !execution && i + 1 < argc)
@@ -231,12 +266,20 @@ namespace origo::sandbox
                 return CommandLineError{kUsage};
             }
         }
+        if (profileDiagnostics && action != Action::WindowOverlay)
+        {
+            return CommandLineError{"--profile-diagnostics requires --graph-overlay."};
+        }
         if (action == Action::WindowTriangle || action == Action::CaptureTriangle)
         {
             if (const auto error = GetTriangleBackendError(backend); !error.empty())
             {
                 return CommandLineError{error};
             }
+        }
+        if (timing != TriangleTiming::Off && execution != CaptureExecution::Graph)
+        {
+            return CommandLineError{"--gpu-timing requires --execution graph."};
         }
         if (execution && action != Action::CaptureTriangle)
         {
@@ -253,7 +296,8 @@ namespace origo::sandbox
                                   colors,
                                   readbackRowAlignment,
                                   action == Action::CaptureTriangle,
-                                  execution.value_or(CaptureExecution::Manual)};
+                                  execution.value_or(CaptureExecution::Manual),
+                                  timing};
         }
         if (rowAlignmentSet)
         {
@@ -267,7 +311,11 @@ namespace origo::sandbox
             }
             return ListAdaptersCommand{backend};
         }
-        return WindowOptions{backend, requestedAdapter, background,
-                             action == Action::WindowTriangle, action == Action::WindowOverlay};
+        return WindowOptions{backend,
+                             requestedAdapter,
+                             background,
+                             action == Action::WindowTriangle,
+                             action == Action::WindowOverlay,
+                             profileDiagnostics};
     }
 }

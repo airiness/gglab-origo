@@ -24,7 +24,9 @@ namespace origo::app
                std::span<const rendergraph::PassCallback> callbacks,
                std::optional<devtools::ImGuiDrawPass> overlay,
                rendergraph::GraphRunRecord* run = nullptr,
-               rendergraph::SynchronizationPlan* synchronization = nullptr);
+               rendergraph::SynchronizationPlan* synchronization = nullptr,
+               rendergraph::ExecutionObservation* execution = nullptr,
+               rendergraph::TimingRequest* timing = nullptr);
         // Retry while pending. Only a submitted frame produces a presentation status.
         std::optional<rhi::PresentStatus> Settle();
         [[nodiscard]] bool IsPending() const;

@@ -42,8 +42,8 @@ namespace origo::rhi::vulkan
         explicit Buffer(Device& owner) : owner(owner) {}
         ~Buffer() override;
 
-        std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset,
-                                                               size_t size) override;
+        std::variant<std::span<const std::byte>, RhiError> Map(uint64_t offset, size_t size,
+                                                               RhiErrorKind& failureKind) override;
         void Unmap() override;
 
         Device& owner;

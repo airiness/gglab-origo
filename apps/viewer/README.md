@@ -69,6 +69,12 @@ Shader containers in `shaders/SceneShaders/` and `shaders/DevtoolsOverlay/` are 
 relative to the executable. Keep both directories next to the executable along with the
 `D3D12/` deployment when that backend is built.
 
+For an offscreen-only Viewer, use the same standalone configure command in a fresh
+directory with `-DORIGO_BUILD_VIEWER_WINDOW=OFF`. Keep Hub and Sandbox disabled.
+Build the same `origo-viewer` target and pass an explicit action such as
+`--list-adapters` or `--measure-offscreen`. This build only needs the scene shaders
+and the selected backend. It omits the window host, ImGui and Graph Inspector.
+
 ## Verification
 
 See [Running Origo checks](../../TESTING.md) for Core and Extended selections and a
@@ -172,6 +178,315 @@ The window/offscreen comparison allows differences from window composition.
 Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 `--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.
 
+### Offscreen CPU profiling
+
+Build the Viewer with `ORIGO_BUILD_PROFILING=ON` and `ORIGO_ENABLE_PROFILING=ON`.
+Use `--profile-offscreen both` to print one JSON event per attempt. The run publishes
+a scene, draws two quads, moves one, repeats without edits and changes the view
+without compositing. These are the five attempts in every Viewer mode.
+Compare the move and repeat events for the same traversal counts and 112 versus
+zero bytes of instance uploads. The scopes report host ticks, including any explicit
+wait. The two recording and submission pairs belong to the scene and output scopes.
+
+Use `off` for the fixture alone, `reader` for execution keys alone, `cpu` for scopes,
+`counters` for counts without clock reads, or `profile` for both kinds of measurements.
+In `both` mode the host also gives a snapshot of the same result to the reader. Each process
+owns one run with one graphics queue. Keep IDs local to that run. An absent point
+means that the graph has no confirmed business submission.
+
+```powershell
+python -B apps/viewer/tests/run_cpu_profile.py --viewer $viewer --backend vulkan `
+    --adapter $adapter --strict-validation --output $evidence `
+    --scenarios "$build/Develop/origo-viewer-profile-tests.exe"
+```
+
+Use a fresh output directory. `--scenarios` runs the rejected edit, graph cancellation
+and independent submission in a separate test executable built with `BUILD_TESTING=ON`.
+Omit it to check only the shipping Viewer. For D3D12 strict checks, build with
+`ORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON`. With profiling compiled out, pass `--removed`
+to check the two non-measuring modes and rejection of CPU profiling.
+
+### Continuous offscreen courtyard
+
+Use `--courtyard-shot overview --benchmark-offscreen 240 1000 1080` for 240 warm-up
+units and 1,000 measured units at 1920 × 1080. The last argument can also be `1440`
+for 2560 × 1440. A unit submits the fixed scene and then composites its color to one
+of two rotating targets. The host checks completion before reusing a target and polls
+the scene once per unit. It drains the queue and collects outstanding work between
+batches. No screenshots, graph snapshots, per-frame logs or presentation are involved.
+Optional `--geometry-work` uses the normal two-group budget and must deliver every
+observation for the paired comparison.
+
+```powershell
+$device = @("--viewer", "build/windows-vs2026-x64/Release/origo-viewer.exe",
+            "--backend", "vulkan", "--adapter", $adapter) # UUID or luid:<hex> from --list-adapters
+python -B apps/viewer/tests/run_courtyard_benchmark.py @device --validate `
+    --warmup 5 --frames 11 --output build/courtyard-check
+python -B apps/viewer/tests/run_courtyard_benchmark.py @device --output build/courtyard-noise
+```
+
+Use a fresh directory per run. Run validation separately from timing. The second command
+runs six pairs of independent processes using the same optimized binary, alternating
+AB and BA order. Keep other GPU work idle. The manifest records raw logs, device and
+artifact identities, the input digest and batch totals. `submittedNs`, `completedNs`
+and `collectedNs` are cumulative host times from the start of the measured batch to
+the last output submission, confirmed completion, and final collection. Divide
+`completedNs` by `frames` for amortized host time per unit, not GPU time or a frame
+percentile. Estimate repeatability from the paired differences before comparing changes.
+
+### Checking recording overhead
+
+In a profiling-enabled build, replace `--benchmark-offscreen` with
+`--benchmark-profile <mode>`. Use `counters` or `scopes` to enable one CPU channel,
+`both` to enable the two together, and `graph`, `selected` or `all` to add GPU times.
+The fixed subset selects Geometry Pass and Composite scene color. Each run reports
+aggregate coverage on the benchmark event. There is no measurement window or
+per-operation JSON export. Compare batch clocks only when the work matches.
+
+The host audits the last 1,024 operations after the batch clock stops. Longer
+runs also check the older half of the history before reuse. Use them for bounded
+storage and delivery tests. To exercise backpressure, use
+`--geometry-work detailed:auto --work-budget 3248 --work-poll-interval 2`.
+This defers work collection while keeping GPU timing delivery active. It changes
+the workload and must be excluded from throughput comparisons.
+
+Run the following from the repository root with the same device arguments as
+above. Use `--baseline` and `--removed` together to include a pre-instrumentation
+Viewer and a matching build with instrumentation compiled out.
+
+```powershell
+python -B apps/viewer/tests/run_profile_qualification.py @device --suite check `
+    --warmup 4 --frames 16 --output build/profile-check
+python -B apps/viewer/tests/run_profile_qualification.py @device --suite compare `
+    --work full --blocks 5 --frames 900 --output build/profile-pairs
+python -B apps/viewer/tests/run_profile_qualification.py @device --suite soak `
+    --frames 32768 --output build/profile-soak
+```
+
+The check requires strict validation. The comparison runs five Off pairs, then
+two opposite orders per block. Inspect `plan.json`, `noise.json`, `result.json`
+and the numbered logs together. Each interval resamples entire blocks, preserving
+the paired order. An optional `--no-copy` executable must be an isolated control
+that denies all readback reservations while preserving the full Detailed computation.
+Its comparison includes changes to synchronization, copies and host processing.
+
+### Measuring a fixed set of submissions
+
+Build with `ORIGO_BUILD_PROFILING=ON` and `ORIGO_ENABLE_PROFILING=ON`. Select `cpu`
+for CPU scopes and counters, `graph` to add both GPU graphs, or `all` to include each
+pass body. The normal `--benchmark-offscreen` command keeps measurement disabled.
+Use a new `.json` filename in an existing directory for each report.
+
+```powershell
+$viewer = "build/windows-vs2026-x64/Develop/origo-viewer.exe"
+& $viewer --backend vulkan --courtyard-shot overview --geometry-work detailed:auto `
+    --measure-offscreen all 2 300 1080 build/courtyard.json
+python -B apps/viewer/tests/run_measurement.py --report build/courtyard.json
+```
+
+The `--report` command only needs the script, the JSON file and Python's standard
+library. It can run on a machine without a graphics device or an Origo build.
+
+The example drains two warm-up submissions, then measures the next 300 scene
+submissions and their composites. Selected GPU timings and requested geometry work
+are required. A missing result stays with its original submission. `--profile-budget`
+sets the history and snapshot budget in bytes (64 MiB by default, divided equally).
+`--profile-deadline-ms` sets an elapsed host deadline including warm-up. The host
+checks it at operation and collection boundaries. It still drains submitted work
+after sealing the report. A deadline, missing required result, validation failure or
+export error produces a nonzero exit code. A `.partial` file is never a published report.
+
+The Viewer writes `origo.measurement/3`. The standalone reader also accepts v2
+reports and v1 courtyard files. The header identifies the host, membership
+anchor, warm-up and attempt limits, and separate requirements for primary graph time,
+output time and work. Each definition includes its kind, value type and aggregation.
+Read 64-bit member IDs, ticks and integer counter values as decimal strings. Floating
+point and boolean counters use JSON numbers and booleans. An unavailable counter
+has `unavailable` (`missing` or `overflow`) in place of `value`.
+
+Members retain CPU sampling and loss diagnostics, acquisition and presentation,
+work settings, reuse waits and barrier counts. `collectedNs` uses the CPU steady
+clock. GPU `issue` records admission; `failure` identifies a later read or decode
+error. A reserved page keeps its domain and generation even at cutoff. Check GPU
+markers in recording order relative to the graph start, using the valid bit width.
+`all-commands` uses `nanosecondsPerTick`; `end-of-pipe` uses `ticksPerSecond`.
+For legacy native reports the reader derives the stage from the backend. It cannot
+recover counter values or reasons omitted by old writers. The `measurement-export`
+event reports export time separately.
+
+Each distribution in `summary` has its own count. For example, `sceneNs.p95Operation`
+identifies the member behind `sceneNs.p95` within the header's run and dictionary
+generation. Sort by value, breaking ties by increasing operation ID, and use the
+nearest rank. The maximum refers to the last member in that order. Empty distributions
+only have a count. Per-item costs require both measurements and exclude zero work.
+Reordering the JSON members preserves all five distributions and their operation IDs.
+
+### Interactive profiler
+
+In a profiling-enabled build, use **Profiler** beside the scene name to open or hide
+the summary. Recording starts off unless you pass `--profile-window cpu|graph|all`.
+**Recording** applies CPU scopes, counters and GPU settings on the next operation.
+**Selected** accepts one exact pass name per graph, including all occurrences.
+Leave a graph blank to skip it. Hover over the configuration version to compare
+the request with the last published operation. **Stop** keeps the history readable.
+The separate **Inspect graphs** control enables continuous graph inspection and
+requests a GPU probe. The profiler can retain a single graph independently.
+
+Each summary row shows its source operation and age in operations. Left-click a row
+to hold its source. Right-click to expand the history and hold the highest available
+value on that track. The tooltip identifies the peak operation. **Expand** opens
+up to 1024 recent operations. The range shows the actual time covered.
+Toggle **Submission** / **Host Time** to
+see stalls. Hover to preview, release a left drag to hold, then step with the
+arrow keys. Zoom with the wheel, pan with the middle button and double-click to
+enlarge one track. Drag the top edge to resize. **Freeze** keeps the selected
+cutoff, **Hold** returns to the original and **Live** follows new operations.
+The viewport and summary stay live throughout.
+
+The identity line below the tracks belongs to the selected operation. **Focus details**
+hides the tracks to give the tabs more space. Use it on short windows, where the
+history and details share the same area. **Show history** restores the tracks.
+
+- **CPU** shows elapsed time and self time. Expand a scope to see its direct children.
+  Hover for raw ticks. Incomplete scopes keep their measured span where possible.
+  **Observation** breaks down the host interval; decode and delivery are part of Poll.
+- **Scene GPU** and **Output GPU** show measured pass bodies. Select a pass to hold
+  its execution. Sorting and switching to **Timeline** keep the same pass selected.
+  **Clock and submission** shows the graph ticks, clock, collection time and actual
+  timing mode. Uncovered ticks include work outside the measured bodies.
+- **Counters** lets you pin up to three unique operation counters to the expanded
+  history. Hover a track for its full value and unit. **Unpin** and **Clear pins**
+  only change the display.
+- **Work** shows the request, capacity, observed counts and eligibility for statistics.
+  A zero effective count is valid but has no per-item cost. **BudgetFull** leaves
+  the counts unknown. A failed validation keeps diagnostic counts out of statistics.
+- **Identity** links the scene view and color to the output and presentation result.
+  A skipped acquisition leaves the scene available without an output submission.
+
+#### From a pass time to its commands
+
+Open **Scene GPU** or **Output GPU**. The inspector appears on the right. In a
+narrow window, use **Inspect graph** and **GPU times** to switch panes. Try the
+courtyard with `--geometry-work detailed:8 --profile-window all --animation-time 0`:
+
+1. Hold a scene sample and choose **Focus details**. If the graph is unavailable,
+   the inspector explains why. Any available barrier counts are graph totals.
+2. With recording on, choose **Record next graph**. The next eligible execution of
+   that role gets a separate identity. **Jump** selects it; **Release** drops the
+   extra reference. A skipped acquisition leaves an output request pending. The
+   original selection stays in place until you jump. This action leaves probe,
+   geometry work and timing settings unchanged.
+3. Select **Consume work**. **Recorded** shows its dispatch, access indices, resource
+   ranges and synchronization. Click a node label to locate its interval, or the
+   arrow to expand it. **Plan** shows resource lifetimes and access versions.
+   **Compare** separates the base plan, resolved plan and recorded transitions,
+   including extra capture work. Scroll to the top of the inspector to switch modes.
+4. Use **Color output** and **Scene source** to follow a verified Scene Color
+   between the two submissions. Each graph keeps its own selected pass.
+5. **Track pass** adds one history track. Matching uses the scene, graph role,
+   name, kind and zero-based occurrence. Missing, ambiguous and untimed instances
+   leave gaps. Use **Show history** to see them. **Time selected** explicitly
+   changes the next operation's GPU recording to just that occurrence on that
+   graph. CPU recording stays unchanged.
+
+#### Measure a window
+
+Open **Profiler** and choose **Measure**. Configure the anchor, warm-up count,
+member count (up to 300), attempt limit, deadline in milliseconds and required
+channels. The panel checks pin and snapshot space before starting. **Selected**
+uses targets set in **Recording**. To include geometry work, launch with
+`--geometry-work auto` for statistics or `--geometry-work detailed:8` for details
+and leave observation enabled in the scene controls.
+
+**Start measurement** takes effect on the next complete operation. With zero
+warm-up, the next matching operation becomes the first member. The Viewer
+temporarily enables CPU scopes and counters with the chosen timing mode. It
+keeps collecting while the panel is hidden. **History** returns to investigation.
+Changing the recording configuration, switching work observation, resizing,
+minimizing or rebuilding the swapchain ends the current window. The previous
+recording settings return after collection unless replaced by a new request.
+
+In **Review**, click **P50**, **P95** or **Max** to inspect the actual member at
+that rank. **Missing & excluded** selects the first gap and filters the member
+list. Zero effective items stay in the item distribution and drop out of the
+per-item cost. **Identity and view** shows submission keys and the camera.
+**Export JSON** saves the sealed report, including partial results from a stop
+or deadline. Enter a new `.json` path or leave it blank for a generated name
+in the working directory. An existing file blocks the write. The snapshot
+remains available for retry until you choose **New measurement** or exit.
+
+Run the panel, profiler details, profile inspection and graph inspector tests with
+CTest. For the actual window, use
+`python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
+--profiler --geometry-work 3 --window-pixels --output <new-directory>`.
+Use `--profiler-graphs` in place of `--profiler --geometry-work 3 --window-pixels`
+to exercise the linked courtyard views and single-graph requests.
+Use `--profiler-measure` instead to check Start, hidden collection, ranked
+member lookup, partial results, write failures and a CPU-only output window.
+This check also runs the independent reader with reversed member order.
+
+For a live window, add
+`--window-diagnostics` to inspect the retained submissions and final pending count on
+close. The window reserves space for 300 measurement members and one independent
+selection. Each `window-profile` row timestamps the start immediately after the
+frame slot is ready. `hostIntervalNs` measures elapsed time since the previous
+start, including pauses and retries. The first interval is null. Poll, presentation
+retries, frame slot queries and explicit event waits accumulate separately until
+the next start. A busy slot increments `frameNotReady` without starting an operation.
+In the report, `hostTiming.profileDelivery` is part of `hostTiming.poll`. With
+counters enabled, the next operation includes reference releases, reclamation and
+merges from these polls. Changing the recording configuration discards unassigned
+counts. Compare `work.releaseReferenceVisits`, `work.reclaimedEntries` and
+`work.mergeVisits` only within the same definition version (now 2).
+
+The window keeps up to eight existing graph records within an independent 8 MiB
+payload budget. `sceneGraphRetained` and `outputGraphRetained` indicate which plans
+and recordings remain available at shutdown. The corresponding `*GraphBytes` fields
+give the admission charge. Reading history never requests diagnostics or issues a
+probe. A missing graph leaves its original timing and submission identity available.
+The UI-independent selection test is `origo-devtools-profile-inspection`.
+
+The following check compares the four offscreen modes, exercises deadline,
+budget and file errors, then minimizes, restores and closes a fixed-shot window.
+Omit `--window` on a headless runner.
+
+```powershell
+python -B apps/viewer/tests/run_measurement.py --viewer $viewer --backend vulkan `
+    --adapter $adapter --strict-validation --frames 300 --limits --window `
+    --output build/measurement-check
+```
+
+### Profiler display comparison and report review
+
+With profiling and window support enabled, `--measure-display hidden|compact|expanded`
+runs the 1000 by 780 courtyard paused at time zero. Each process uses all-pass
+recording, the same scene tools area and the same held sample (the 60th operation).
+Leave the window untouched. The host records 120 warmup operations and 300 measured
+operations, then drains outstanding results before writing the samples. Graph
+retention, extra work observation and interactive diagnostics stay off.
+
+Use an idle Windows desktop, an explicit adapter and a fresh output directory.
+The comparison starts with five hidden pairs, then runs two balanced blocks.
+It checks scene inputs and submission coverage across processes. Inspect the raw
+logs, `noise.json` and `comparison.json` together. The intervals describe these
+blocks only.
+
+```powershell
+python -B apps/viewer/tests/run_display_comparison.py --viewer $viewer --backend vulkan `
+    --adapter $adapter --output build/display-vulkan
+```
+
+To review a real headless report, build `origo-viewer` with
+`ORIGO_BUILD_VIEWER_WINDOW=OFF` in a separate tree. Build `origo-measurement-review`
+in the window tree with testing enabled. The script validates a complete courtyard
+report with work, reverses its members and drives all 15 rank buttons in a test
+ImGui context. This test projects just the fields the shared review panel needs.
+
+```powershell
+python -B apps/viewer/tests/run_report_review.py --headless $headlessViewer `
+    --review $review --backend vulkan --adapter $adapter --output build/review-vulkan
+```
+
 ### Offscreen courtyard regression
 
 CTest runs all three shots for direct rendering (`origo-viewer-courtyard-capture-*`) and full
@@ -179,7 +494,9 @@ consumption (`origo-viewer-detailed-auto-*`). These compare the two cameras and 
 edit. The other modes use `--offscreen-only --check-shot`: `overview` for both zero capacities,
 `reverse` for Detailed 8, and `reverse-edited` for deferred collection. Each still checks the
 first frame and its unchanged repeat, scene and output graphs, image and work delivery.
-Single-shot checks cannot write or compare baseline manifests.
+Single-shot checks cannot write or compare baseline manifests. For a window check,
+add `--profile-window` to record all passes while keeping the overlay hidden.
+Use `--reference` with the unprofiled manifest to compare exact RGB on each path.
 
 Before merging changes to the courtyard, cameras, work generation or delivery, rendering,
 or capture tools, rerun the affected modes across all three shots. The full offscreen matrix

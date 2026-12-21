@@ -75,7 +75,17 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
         shaders/GraphCompositeAbi.h)
     origo_set_msvc_options(origo-sandbox-overlay)
     target_link_libraries(origo-sandbox-overlay PUBLIC
-        origo::imgui_renderer origo::graph_inspector origo-sandbox-cases)
+        origo::imgui_renderer origo::graph_inspector origo-sandbox-cases origo::app_input)
+    if(TARGET origo_profiler_panel)
+        target_sources(origo-sandbox-overlay PRIVATE SandboxProfile.cpp SandboxProfile.h
+            SandboxMeasurement.cpp SandboxMeasurement.h ProfileDiagnostics.h)
+        target_link_libraries(origo-sandbox-overlay PRIVATE origo::app_entry origo::profiler_panel
+            origo::graph_profile origo::measurement_report)
+        target_compile_definitions(origo-sandbox-overlay PUBLIC ORIGO_SANDBOX_PROFILING=1
+            PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+    else()
+        target_compile_definitions(origo-sandbox-overlay PUBLIC ORIGO_SANDBOX_PROFILING=0)
+    endif()
     target_link_libraries(origo-sandbox-runtime PRIVATE origo-sandbox-overlay)
     origo_add_shaders(origo-sandbox-overlay MANIFEST shaders/programs.json
         DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/overlay/$<CONFIG>")
@@ -94,6 +104,10 @@ if(ORIGO_BUILD_SANDBOX_OVERLAY)
 else()
     origo_exclude_sources(SandboxMenu.cpp SandboxMenu.h GraphOverlay.cpp GraphOverlay.h
         GraphOverlayImpl.h shaders/GraphCompositeAbi.h)
+endif()
+if(NOT (ORIGO_BUILD_SANDBOX_OVERLAY AND TARGET origo_profiler_panel))
+    origo_exclude_sources(SandboxProfile.cpp SandboxProfile.h SandboxMeasurement.cpp
+        SandboxMeasurement.h ProfileDiagnostics.h)
 endif()
 target_compile_definitions(origo-sandbox-runtime PRIVATE
     ORIGO_SANDBOX_HAS_OVERLAY=$<BOOL:${ORIGO_BUILD_SANDBOX_OVERLAY}>)
@@ -131,9 +145,12 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO_BUILD_SANDBOX_OVERLAY)
     add_executable(origo-sandbox-overlay-tests)
     target_sources(origo-sandbox-overlay-tests PRIVATE
-        tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake)
+        tests/GraphOverlayTests.cpp tests/CheckOffscreenCancelTimeout.cmake tests/run_profile_window.py)
     target_include_directories(origo-sandbox-overlay-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo-sandbox-overlay origo_rhi_test_support)
+    if(TARGET origo_profiler_panel)
+        target_link_libraries(origo-sandbox-overlay-tests PRIVATE origo::profile_inspection)
+    endif()
     if("spirv_1_6" IN_LIST triangleProfiles)
         add_test(NAME origo-sandbox-menu-submissions COMMAND origo-sandbox-overlay-tests --menu-contracts)
         set_tests_properties(origo-sandbox-menu-submissions PROPERTIES LABELS core)
@@ -162,10 +179,25 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
     if(triangleBackends)
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     endif()
+    if(triangleBackends AND TARGET origo_rendergraph)
+        add_custom_target(origo-sandbox-timing-tests
+            COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
+                -R "^origo-sandbox-gpu-timing-"
+            DEPENDS origo-sandbox
+            SOURCES tests/run_gpu_timing.py
+            VERBATIM)
+        set_property(TARGET origo-sandbox-timing-tests PROPERTY FOLDER "Tests/Sandbox")
+        origo_source_tree(origo-sandbox-timing-tests .)
+    endif()
     foreach(backend IN LISTS triangleBackends)
         if(TARGET origo_rendergraph)
             set(testName "origo-sandbox-triangle-graph-${backend}")
             set(triangleArgs --compare-graph)
+            set(timingTest "origo-sandbox-gpu-timing-${backend}")
+            add_test(NAME ${timingTest}
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gpu_timing.py"
+                    --sandbox "$<TARGET_FILE:origo-sandbox>" --backend "${backend}")
+            set_tests_properties(${timingTest} PROPERTIES LABELS "extended;gpu;sandbox" SKIP_RETURN_CODE 77 TIMEOUT 130)
         else()
             set(testName "origo-sandbox-triangle-${backend}")
             set(triangleArgs)

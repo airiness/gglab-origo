@@ -18,15 +18,20 @@ target_sources(origo_rendergraph PUBLIC
         include/origo/rendergraph/Synchronization.h
 )
 if(TARGET origo_rhi)
-    target_sources(origo_rendergraph PRIVATE CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp TransientPool.cpp)
+    target_sources(origo_rendergraph PRIVATE CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp GpuTimings.cpp TimingSlot.h TransientPool.cpp)
     target_sources(origo_rendergraph PUBLIC FILE_SET HEADERS FILES
-        include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
-    target_link_libraries(origo_rendergraph PUBLIC origo::rhi)
+        include/origo/rendergraph/Execution.h include/origo/rendergraph/ExecutionObservation.h
+        include/origo/rendergraph/GpuTimings.h include/origo/rendergraph/TransientPool.h)
+    target_link_libraries(origo_rendergraph PUBLIC origo::rhi origo::profiling_api)
+    if(NOT ORIGO_ENABLE_PROFILING)
+        target_compile_definitions(origo_rendergraph PRIVATE ORIGO_DISABLE_PROFILING)
+    endif()
 else()
     # The compiler uses public RHI value types without a backend library.
     target_include_directories(origo_rendergraph PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/rhi/include>")
-    origo_exclude_sources(CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp TransientPool.cpp
-        include/origo/rendergraph/Execution.h include/origo/rendergraph/TransientPool.h)
+    origo_exclude_sources(CaptureReadback.cpp Execution.cpp ExecutionBatch.cpp GpuTimings.cpp TimingSlot.h TransientPool.cpp
+        include/origo/rendergraph/Execution.h include/origo/rendergraph/ExecutionObservation.h
+        include/origo/rendergraph/GpuTimings.h include/origo/rendergraph/TransientPool.h)
 endif()
 origo_source_tree(origo_rendergraph .)
 
@@ -44,15 +49,25 @@ else()
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support)
+    add_executable(origo-rendergraph-timing-tests tests/GpuTimingTests.cpp)
+    target_link_libraries(origo-rendergraph-timing-tests PRIVATE origo::rendergraph origo_rhi_test_support)
+    origo_set_msvc_options(origo-rendergraph-timing-tests)
+    set_property(TARGET origo-rendergraph-timing-tests PROPERTY FOLDER "Tests/RenderGraph")
+    origo_source_tree(origo-rendergraph-timing-tests .)
+    add_test(NAME origo-rendergraph-timing COMMAND origo-rendergraph-timing-tests)
+    set_tests_properties(origo-rendergraph-timing PROPERTIES LABELS core)
+
     add_executable(origo-rendergraph-execution-tests tests/ExecutionTests.cpp)
     target_link_libraries(origo-rendergraph-execution-tests PRIVATE origo::rendergraph origo_rhi_test_support)
+    target_compile_definitions(origo-rendergraph-execution-tests PRIVATE
+        ORIGO_EXPECT_COMMAND_COUNTS=$<BOOL:${ORIGO_ENABLE_PROFILING}>)
     origo_set_msvc_options(origo-rendergraph-execution-tests)
     set_property(TARGET origo-rendergraph-execution-tests PROPERTY FOLDER "Tests/RenderGraph")
     origo_source_tree(origo-rendergraph-execution-tests .)
     add_test(NAME origo-rendergraph-execution COMMAND origo-rendergraph-execution-tests)
     set_tests_properties(origo-rendergraph-execution PROPERTIES LABELS core)
 else()
-    origo_exclude_sources(tests/ExecutionTests.cpp)
+    origo_exclude_sources(tests/ExecutionTests.cpp tests/GpuTimingTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND WIN32 AND BUILD_TESTING AND TARGET origo-rhi-bindless-shaders)

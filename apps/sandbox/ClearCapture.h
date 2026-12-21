@@ -20,6 +20,14 @@ namespace origo::sandbox
         Graph
     };
 
+    enum class TriangleTiming
+    {
+        Off,
+        Graph,
+        Draw,
+        All
+    };
+
     struct ColorDraw
     {
         rhi::GraphicsPipelineHandle pipeline;
@@ -36,5 +44,6 @@ namespace origo::sandbox
     ExitCode CaptureFrames(const rhi::Instance& instance, rhi::Device& device,
                            std::span<const ClearColor> colors, uint32_t rowAlignment,
                            std::optional<rhi::GraphicsPipelineHandle> pipeline = {},
-                           CaptureExecution execution = CaptureExecution::Manual);
+                           CaptureExecution execution = CaptureExecution::Manual,
+                           TriangleTiming timing = TriangleTiming::Off);
 }
