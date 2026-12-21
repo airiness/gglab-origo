@@ -31,6 +31,9 @@ for the build, Core and Extended selections and acceptance recipes.
   frames. Extended adds `origo-rhi-adapters-<backend>` and
   `origo-rhi-clear-padded-<backend>` with 256-byte row alignment. The padded
   D3D12 test requires Debug Layer evidence when that layer is deployed.
+- **DrawTriangle.** With the shader sample enabled, Core checks the manual path
+  or compares both paths in `origo-rendergraph-triangle-<backend>`. Extended
+  covers isolated deployments and GPU timing. See [DrawTriangle and graph timing](#drawtriangle-and-graph-timing).
 - **Timestamps.** `ctest -R '^origo-rhi-timestamp-'` checks clock arithmetic,
   unsupported queues, page lifetime, submission and read failures with the fake
   backend. The native tests reuse two pages, check adjacent intervals and verify
@@ -117,9 +120,69 @@ python -B $runner --verify "$archive/triangle" `
     --recipe src/rhi/tests/recipes/draw-triangle.json --execution graph
 ```
 
-Use `--execution manual` for a handwritten triangle. Only the green channel
-has a tolerance of one. The RHI runner captures clears; the existing Sandbox
-triangle producer remains available for comparison.
+Use `--execution manual` for a handwritten triangle.
+
+### DrawTriangle and graph timing
+
+Enable `BUILD_TESTING` and `ORIGO_BUILD_SHADER_SAMPLE`. Supply a compatible
+`ORIGO_SHADERC_EXECUTABLE` or use the in-tree Windows x64 compiler. These tests
+work with `ORIGO_BUILD_SANDBOX=OFF`. Each backend needs its matching profile:
+`spirv_1_6` for Vulkan on Windows or Linux, `sm_6_6` for D3D12 on Windows.
+
+Build `origo-rhi-triangle-tests` for the handwritten submission. With
+`ORIGO_BUILD_RENDERGRAPH=ON`, also build `origo-rendergraph-triangle-tests`.
+The two executables use the same deployed `shaders/ToolchainSample/DrawTriangle.orsc`.
+Build `origo-rhi-readback-tests` for the independent clear in deployment checks.
+
+```powershell
+ctest @tests -R '^origo-(rhi-triangle-|rendergraph-(triangle-|gpu-timing-))'
+ctest @tests -R '^origo-rendergraph-gpu-timing-vulkan$'
+```
+
+With the graph disabled, Core registers `origo-rhi-triangle-<backend>`.
+With it enabled, one combined check runs both programs through PATH from
+separate working directories. Each process draws three vertices over a black
+7×5 RGBA8 target. Its first graphics submission must complete at value 1.
+All 35 pixels must match `[0, 128, 255, 255]` with tolerance 1 on green only.
+After checking the backend, device identity and copy footprint, the runner
+compares every channel exactly and reports the first differing coordinate.
+The recorded graph must transition the color target from Undefined to
+ColorAttachment to CopySource and make the copied buffer visible to HostRead.
+
+To keep evidence, use fresh output directories. Set `$gpu` as in
+[Offscreen recipes](#offscreen-recipes). Omit `--graph` on the first capture
+for a manual-only run. Check its `manual` subdirectory with
+`run_clear_recipe.py --verify` and the triangle recipe as shown above.
+
+```powershell
+$triangle = "src/rhi/tests/run_triangle.py"
+$manual = "$build/$config/origo-rhi-triangle-tests.exe"
+$graph = "$build/$config/origo-rendergraph-triangle-tests.exe"
+foreach ($api in "vulkan", "d3d12") {
+    $capture = @("--backend", $api, "--adapter", $gpu, "--strict-validation")
+    $pair = "$build/triangle-$api"
+    python -B $triangle @capture --manual $manual --graph $graph --output $pair
+    python -B $triangle --verify $pair --strict-validation
+    python -B $triangle @capture --graph $graph --timing --output "$pair-timing"
+    python -B $triangle --verify "$pair-timing" --timing --strict-validation
+}
+```
+
+`--verify` reopens `manual` and `graph`, or `off`, `graph`, `draw` and `all`
+with `--timing`. Keep each directory's manifest, NPY and native log together.
+Timing adds zero, two, four or six markers: none, the graph, then DrawTriangle,
+then ReadColor. The runner compares the device, graph, barriers, submission,
+layout and pixels across modes. It checks the queue clock and recomputes
+each interval from raw ticks, including valid-bit wrap and the recorded upper
+bound. Durations can differ across runs. Repeat with `ORIGO_ENABLE_PROFILING=OFF`
+to exercise GPU timing independently of CPU instrumentation.
+
+`origo-rhi-triangle-deployment-<backend>` moves the valid shader into the
+working directory as a decoy. It checks missing and truncated files for each
+executable and runs a clear without a shader. When both profiles are configured,
+it also builds a valid container containing only the other profile. A build
+with one usable backend must reject the other backend before opening the file.
+`origo-rhi-triangle-reader` exercises the pixel and timing failure cases on the CPU.
 
 ### Timestamp checks
 

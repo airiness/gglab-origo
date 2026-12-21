@@ -7,21 +7,26 @@ target_sources(origo_rhi_result_test_support INTERFACE FILE_SET HEADERS
 target_link_libraries(origo_rhi_result_test_support INTERFACE origo::rhi)
 origo_source_tree(origo_rhi_result_test_support .)
 
+add_library(origo_rhi_readback_support STATIC EXCLUDE_FROM_ALL ReadbackDiagnostics.cpp ReadbackDiagnostics.h)
+origo_set_msvc_options(origo_rhi_readback_support)
+target_compile_definitions(origo_rhi_readback_support PRIVATE
+    ORIGO_BUILD_CONFIGURATION="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")
+target_link_libraries(origo_rhi_readback_support PUBLIC origo::rhi)
+set_property(TARGET origo_rhi_readback_support PROPERTY FOLDER "Tests/RHI")
+origo_source_tree(origo_rhi_readback_support .)
+
 add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL
-    ReadbackDiagnostics.cpp
-    ReadbackDiagnostics.h
     ReadbackTests.cpp
     TestExitCode.h
     offscreen_recipe.py
+    readback.py
     recipes/draw-triangle.json
     recipes/red-cyan.json
     run_clear_recipe.py
     test_run_clear_recipe.py
 )
 origo_set_msvc_options(origo-rhi-readback-tests)
-target_compile_definitions(origo-rhi-readback-tests PRIVATE
-    ORIGO_BUILD_CONFIGURATION="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")
-target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi origo_rhi_result_test_support)
+target_link_libraries(origo-rhi-readback-tests PRIVATE origo_rhi_readback_support origo_rhi_result_test_support)
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-rhi-readback-tests)
 endif()

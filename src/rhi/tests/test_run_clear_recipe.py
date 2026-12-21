@@ -61,7 +61,7 @@ class RecipeTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, code)
 
         output = io.StringIO()
-        with mock.patch.object(runner.subprocess, "run", side_effect=run), \
+        with mock.patch.object(subprocess, "run", side_effect=run), \
                 redirect_stdout(output), redirect_stderr(output):
             status = runner.main(args)
         self.assertEqual(status, expected, output.getvalue())
@@ -197,6 +197,18 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(report["stage"], "cyan: compare")
         self.assertEqual(report["validation"]["status"], "passed")
         self.assertEqual(report["frames"][1]["comparison"]["firstMismatch"]["actualRGBA8"], [255, 0, 0, 255])
+
+    def test_khronos_feature_status_requires_active_layer_and_explicit_enable(self):
+        status = ("vkCreateInstance(): Khronos Validation Layer Active:\n"
+                  "    Current Enables: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT.\n")
+        text = status + SYNC.splitlines()[0] + "\n"
+        self.launch(records() + text, "--strict-validation")
+        recipe.verify(self.run_dir, CLEAR, strict=True)
+        for valid in (text, SYNC):
+            self.assertEqual(recipe.validation_evidence("vulkan", valid.replace("\n", "\r\n"))["status"], "passed")
+        for invalid in (status, text.replace("Enables", "Disables"), text.replace("Active", "Requested"),
+                        text.replace("SYNCHRONIZATION_VALIDATION", "GPU_ASSISTED"), text + "SYNC-HAZARD test"):
+            self.assertEqual(recipe.validation_evidence("vulkan", invalid)["status"], "failed")
 
     def test_strict_verify_rechecks_each_queue_and_warning(self):
         self.launch(records("d3d12", offset=512, pitch=256) + DEBUG, "--strict-validation", backend="d3d12")

@@ -11,6 +11,22 @@ origo_add_shaders(origo-toolchain-sample-shaders MANIFEST shaders/programs.json
 origo_source_tree(origo-toolchain-sample-shaders .)
 set_property(TARGET origo-toolchain-sample-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
 
+# Consumers share the project runtime directory. Keep one writer for the deployed container.
+function(origo_deploy_sample_triangle target)
+    if(NOT TARGET origo-triangle-runtime-shader)
+        get_target_property(sampleShaders origo-toolchain-sample-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+        add_custom_target(origo-triangle-runtime-shader
+            COMMAND "${CMAKE_COMMAND}"
+                "-DINPUT=${sampleShaders}/ToolchainSample/DrawTriangle.orsc"
+                "-DOUTPUT=$<TARGET_FILE_DIR:${target}>/shaders/ToolchainSample/DrawTriangle.orsc"
+                -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
+            VERBATIM)
+        set_property(TARGET origo-triangle-runtime-shader PROPERTY FOLDER "Build Infrastructure/Shaders")
+        add_dependencies(origo-triangle-runtime-shader origo-toolchain-sample-shaders)
+    endif()
+    add_dependencies(${target} origo-triangle-runtime-shader)
+endfunction()
+
 add_executable(origo-shader-sample Main.cpp)
 target_compile_features(origo-shader-sample PRIVATE cxx_std_20)
 get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)

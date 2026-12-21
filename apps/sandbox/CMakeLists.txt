@@ -47,16 +47,7 @@ set_property(TARGET origo-sandbox-cases PROPERTY FOLDER "Apps/Sandbox")
 set(triangleProfiles "")
 if(TARGET origo-toolchain-sample-shaders)
     get_property(triangleProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
-    get_target_property(sampleShaders origo-toolchain-sample-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
-    add_custom_target(origo-sandbox-triangle-deploy
-        COMMAND "${CMAKE_COMMAND}"
-            "-DINPUT=${sampleShaders}/ToolchainSample/DrawTriangle.orsc"
-            "-DOUTPUT=$<TARGET_FILE_DIR:origo-sandbox>/shaders/ToolchainSample/DrawTriangle.orsc"
-            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
-        VERBATIM)
-    set_property(TARGET origo-sandbox-triangle-deploy PROPERTY FOLDER "Build Infrastructure/Shaders")
-    add_dependencies(origo-sandbox-triangle-deploy origo-toolchain-sample-shaders)
-    add_dependencies(origo-sandbox origo-sandbox-triangle-deploy)
+    origo_deploy_sample_triangle(origo-sandbox)
     target_compile_definitions(origo-sandbox-cases PUBLIC ORIGO_SANDBOX_HAS_TRIANGLE=1)
     target_link_libraries(origo-sandbox-cases PUBLIC origo::shader PRIVATE origo-toolchain-sample-shaders)
 else()
@@ -166,7 +157,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND ORIGO
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-sandbox-overlay-tests)
     endif()
-    add_dependencies(origo-sandbox-overlay-tests origo-sandbox-overlay-runtime origo-sandbox-triangle-deploy)
+    add_dependencies(origo-sandbox-overlay-tests origo-sandbox-overlay-runtime)
+    origo_deploy_sample_triangle(origo-sandbox-overlay-tests)
     set_property(TARGET origo-sandbox-overlay-tests PROPERTY FOLDER "Tests/Sandbox")
     origo_source_tree(origo-sandbox-overlay-tests .)
 else()

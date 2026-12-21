@@ -98,6 +98,8 @@ if(PROJECT_IS_TOP_LEVEL)
     if(ORIGO_BUILD_SHADER_SAMPLE)
         add_subdirectory(apps/shader-sample)
     endif()
+    # Compose the offscreen tests only after both the RHI and the sample profiles are known.
+    add_subdirectory(src/rhi/tests/triangle)
 endif()
 
 set(origoSandboxDefault OFF)
