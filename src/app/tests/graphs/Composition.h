@@ -25,6 +25,7 @@ namespace origo::checks
                     rhi::SyncPoint point, size_t draws);
     };
 #if ORIGO_PLATFORM(WINDOWS)
+    void CheckWindowSettlement(std::span<const std::byte> shader, std::span<const std::byte> imgui);
     int RunWindow(const Options& options, std::span<const std::byte> shader,
                   std::span<const std::byte> imgui);
 #endif

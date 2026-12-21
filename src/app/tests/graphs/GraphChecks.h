@@ -5,6 +5,7 @@
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 
+#include <chrono>
 #include <filesystem>
 
 namespace origo::checks
@@ -20,6 +21,16 @@ namespace origo::checks
     inline constexpr auto kFormat = rhi::TextureFormat::Rgba8Unorm;
     inline constexpr int kNoAdapter = 77;
     inline constexpr uint64_t kWaitNs = 5'000'000'000;
+    inline constexpr auto kRetryDelay = std::chrono::milliseconds(5);
+
+    // A rejected return can require both another cancellation and another present.
+    struct SettlementDeadline
+    {
+        const rhi::RhiError* cause = nullptr;
+        std::chrono::steady_clock::time_point end =
+            std::chrono::steady_clock::now() + std::chrono::nanoseconds(kWaitNs);
+        void Retry(std::string_view operation, const rhi::RhiError& error) const;
+    };
 
     template <typename Fn> void MustReject(std::string_view reason, Fn check)
     {
@@ -91,6 +102,7 @@ namespace origo::checks
     };
     void VerifyOutput(rhi::Device& device, const Snapshot& snapshot, Source producer,
                       rhi::SyncPoint output);
+    [[noreturn]] void CancelOffscreen(rg::ExecutionBatch& batch, const rhi::RhiError& cause);
     rg::SubmittedGraph Submit(rg::ExecutionBatch& batch,
                               rg::ExecutionObservation* observation = nullptr);
     std::vector<std::byte> ReadPixels(rhi::Device& device, rg::SubmittedGraph& submitted,

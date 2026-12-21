@@ -6,8 +6,10 @@
 #include <origo/shader/ShaderContainer.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <format>
 #include <iostream>
+#include <thread>
 
 namespace origo::checks
 {
@@ -260,16 +262,48 @@ namespace origo::checks
                         producer.revision,
                 "stale sampled color");
     }
+    void SettlementDeadline::Retry(std::string_view operation, const rhi::RhiError& error) const
+    {
+        if (std::chrono::steady_clock::now() >= end)
+        {
+            // Unwinding would destroy a pending command list or swapchain token.
+            if (cause)
+            {
+                std::cerr << rhi::FormatError(*cause) << '\n';
+            }
+            std::cerr << "Timeout " << operation << ": " << rhi::FormatError(error) << std::endl;
+            std::_Exit(EXIT_FAILURE);
+        }
+        std::this_thread::sleep_for(kRetryDelay);
+    }
+    [[noreturn]] void CancelOffscreen(rg::ExecutionBatch& batch, const rhi::RhiError& cause)
+    {
+        const SettlementDeadline deadline{&cause};
+        while (batch.HasPendingList())
+        {
+            const auto error = batch.Cancel();
+            if (!batch.HasPendingList())
+            {
+                Check(error);
+                break;
+            }
+            deadline.Retry("cancelling offscreen graph", *error);
+        }
+        rhi::tests::CheckError(cause);
+    }
     rg::SubmittedGraph Submit(rg::ExecutionBatch& batch, rg::ExecutionObservation* observation)
     {
-        Check(batch.GetRecordingError());
-        auto result = batch.Submit(observation);
-        if (const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&result))
+        if (const auto& error = batch.GetRecordingError())
         {
-            Check(batch.Cancel());
-            rhi::tests::CheckError(rejected->error);
+            CancelOffscreen(batch, *error);
         }
-        return Take(std::move(result));
+        auto result = batch.Submit(observation);
+        if (auto* submitted = std::get_if<rg::SubmittedGraph>(&result))
+        {
+            return std::move(*submitted);
+        }
+        const auto* rejected = std::get_if<rg::SubmitNotEnqueued>(&result);
+        CancelOffscreen(batch, rejected ? rejected->error : std::get<rhi::RhiError>(result));
     }
     std::vector<std::byte> ReadPixels(rhi::Device& device, rg::SubmittedGraph& submitted,
                                       rhi::Extent2D extent)

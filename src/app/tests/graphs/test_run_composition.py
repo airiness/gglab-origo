@@ -7,8 +7,8 @@ from src.app.tests.graphs.run_composition import TEXT_POINTS, check_pixels, chec
 
 class CompositionShutdown(unittest.TestCase):
     def test_final_release_must_follow_the_last_frame(self):
-        first = "Composed 640x360 generation=1 inspector=0 producer=2 output=3\n"
-        second = "Composed 768x448 generation=2 inspector=1 producer=4 output=5\n"
+        first = "Composition swapchain generation 1\nComposed 640x360 generation=1 inspector=0 producer=2 output=3\n"
+        second = "Composition swapchain generation 2\nComposed 768x448 generation=2 inspector=1 producer=4 output=5\n"
         old = "Released swapchain generation 1: DXGI queue tail\n"
         final = "Released swapchain generation 2: shutdown\n"
         check_shutdown(first + old + second + final)
@@ -20,6 +20,32 @@ class CompositionShutdown(unittest.TestCase):
             check_shutdown(first + old + final + second)
         with self.assertRaisesRegex(ValueError, "at shutdown"):
             check_shutdown(first + old + second + final.replace("shutdown", "DXGI queue tail"))
+
+    def test_expired_generation_still_needs_a_release(self):
+        unused = "Composition swapchain generation 1\nComposition expired generation 1\n"
+        released = "Released swapchain generation 1: no queued present\n"
+        current = "Composition swapchain generation 2\n"
+        frame = "Composed 640x360 generation=2 inspector=0 producer=3 output=4\n"
+        final = "Released swapchain generation 2: shutdown\n"
+        check_shutdown(unused + released + current + frame + final)
+        with self.assertRaisesRegex(ValueError, "exactly once"):
+            check_shutdown(unused + current + frame + final)
+        with self.assertRaisesRegex(ValueError, "exactly once"):
+            check_shutdown(released + current + frame + final)
+        with self.assertRaisesRegex(ValueError, "wrong generation"):
+            check_shutdown(unused + released + current + frame.replace("=2 ", "=1 ") + frame + final)
+        with self.assertRaisesRegex(ValueError, "final generation"):
+            check_shutdown(unused + released + current + final)
+
+    def test_successful_release_cannot_hide_diagnostics(self):
+        log = ("Composition swapchain generation 1\n"
+               "Composed 640x360 generation=1 inspector=0 producer=2 output=3\n"
+               "Released swapchain generation 1: shutdown\n")
+        check_shutdown(log)
+        for warning in ("device teardown: completion unconfirmed", "Validation Warning: VUID-test",
+                        "SYNC-HAZARD-READ-AFTER-WRITE"):
+            with self.subTest(warning=warning), self.assertRaisesRegex(ValueError, warning):
+                check_shutdown(log + warning + "\n")
 
 
 class CompositionPixels(unittest.TestCase):

@@ -174,7 +174,23 @@ namespace origo::checks
             rg::TransientPool pool(device);
             const auto before = fixture.GetRecordedDraws().size();
             auto batch = frame.Record(device, output, {.transients = &pool});
-            Check(batch.GetRecordingError());
+            if (const auto& error = batch.GetRecordingError())
+            {
+                CancelOffscreen(batch, *error);
+            }
+            fixture.RejectNextSubmit();
+            const auto attempt = batch.Submit();
+            if (const auto* error = std::get_if<rhi::RhiError>(&attempt))
+            {
+                CancelOffscreen(batch, *error);
+            }
+            Require(std::holds_alternative<rg::SubmitNotEnqueued>(attempt),
+                    "expected the first submission to be rejected");
+            // Observe the lease while pending, but only throw after settling the batch.
+            const bool held = batch.HasPendingList() && !batch.GetRunRecord().point &&
+                              fixture.GetObservationCounts().liveBuffers > buffers;
+            const auto submitted = Submit(batch);
+            Require(held, "vertex lease lost before settlement");
             const auto& draws = fixture.GetRecordedDraws();
             Require(draws.size() == before + 3, "replacement draw stream leaked into recording");
             // Subtract (10,20), scale by (2,4), then intersect [0,480) x [0,320).
@@ -183,12 +199,6 @@ namespace origo::checks
             Require(a.x == 0 && a.y == 0 && a.width == 16 && a.height == 24 && b.x == 450 &&
                         b.y == 272 && b.width == 30 && b.height == 48,
                     "incorrect framebuffer scissors");
-            fixture.RejectNextSubmit();
-            Require(std::holds_alternative<rg::SubmitNotEnqueued>(batch.Submit()) &&
-                        batch.HasPendingList() && !batch.GetRunRecord().point &&
-                        fixture.GetObservationCounts().liveBuffers > buffers,
-                    "vertex lease lost before settlement");
-            const auto submitted = Submit(batch);
             ui.Retain(device, std::move(snap), batch, source, submitted.point, overlay->drawCount);
             overlay.reset();
             Require(fixture.GetObservationCounts().liveBuffers > buffers,
@@ -297,6 +307,9 @@ int main(int argc, char** argv)
         if (argc == 4 && std::string_view(argv[3]) == "--contracts")
         {
             Contracts(shader, imgui);
+#if ORIGO_PLATFORM(WINDOWS)
+            CheckWindowSettlement(shader, imgui);
+#endif
             return 0;
         }
         const auto options = Parse(std::span(argv + 3, static_cast<size_t>(argc - 3)));

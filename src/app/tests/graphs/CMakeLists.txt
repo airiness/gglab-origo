@@ -65,14 +65,18 @@ if(WIN32)
     target_sources(origo-devtools-composition-tests PRIVATE
         CompositionWindow.cpp run_composition.py test_run_composition.py)
     target_link_libraries(origo-devtools-composition-tests PRIVATE origo_rhi_window_test_support)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME origo-devtools-composition-logs COMMAND "${Python3_EXECUTABLE}" -B -E -S
+        -m unittest src.app.tests.graphs.test_run_composition)
+    set_tests_properties(origo-devtools-composition-logs PROPERTIES
+        LABELS core WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
     foreach(backend IN LISTS origoGraphChecks)
         set(caseName "origo-devtools-composition-window-${backend}")
         add_test(NAME ${caseName} COMMAND "${Python3_EXECUTABLE}" -B -E -S
             "${CMAKE_CURRENT_SOURCE_DIR}/run_composition.py" "$<TARGET_FILE:origo-devtools-composition-tests>"
             "${composite}" "${fontShader}" --backend ${backend})
         set_tests_properties(${caseName} PROPERTIES LABELS "extended;gpu;window"
-            SKIP_RETURN_CODE 77 TIMEOUT 55)
+            RESOURCE_LOCK origo_window SKIP_RETURN_CODE 77 TIMEOUT 55)
     endforeach()
 else()
     origo_exclude_sources(CompositionWindow.cpp)

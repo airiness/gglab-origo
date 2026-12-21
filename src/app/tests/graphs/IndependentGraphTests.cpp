@@ -481,8 +481,39 @@ namespace origo::checks
             fixture.Complete(submitted.point);
         }
 
+        void CheckOffscreenSettlement(std::span<const std::byte> shader)
+        {
+            Fixture fixture(kBindings);
+            auto& device = fixture.GetDevice();
+            Background bg(device, kExtent, shader);
+            Frame frame;
+            bg.Produce(frame, true);
+            const auto plan = frame.Compile();
+            const auto check = [&](rg::ExecutionBatch batch, std::string_view error)
+            {
+                MustReject(error, [&] { Submit(batch); });
+                Require(!batch.HasPendingList() && !batch.GetRunRecord().point &&
+                            !bg.state.GetLastUse() && !fixture.GetLastSubmittedValue(),
+                        "failed offscreen submission left a pending or published graph");
+            };
+            check(frame.Record(
+                      device, plan,
+                      {.preamble = [] { return rhi::RhiError{"test", "recording failed"}; }}),
+                  "test: recording failed");
+            fixture.FailNextEnd();
+            check(frame.Record(device, plan), "fake end: recording could not be finalized");
+            fixture.RejectNextSubmit();
+            check(frame.Record(device, plan), "fake submit: not enqueued");
+            auto next = frame.Record(device, plan);
+            fixture.Complete(Submit(next).point);
+            Require(fixture.GetLastSubmittedValue() == 1 && fixture.GetSubmitAttempts() == 2 &&
+                        !fixture.HasBackendViolations(),
+                    "failed cancellation blocked reuse");
+        }
+
         void Contracts(std::span<const std::byte> shader)
         {
+            CheckOffscreenSettlement(shader);
             using enum Case;
             for (auto mode : {NotReady, Timeout, OutOfDate, AcquireError, RecordError, Reject,
                               Retry, Expired, Failed})

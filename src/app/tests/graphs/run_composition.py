@@ -11,10 +11,13 @@ import time
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+from tools.rhi_diagnostics import check_teardown
+from tools.vulkan_layers import check_diagnostics
 from tools.win32_window import Win32Window, private_desktop
 from tools.window_checks import read_releases
 
 
+GENERATION = re.compile(r"^Composition swapchain generation (\d+)$", re.MULTILINE)
 FRAME = re.compile(r"Composed (\d+)x(\d+) generation=(\d+) inspector=([01]) producer=(\d+) output=(\d+)")
 QUADRANTS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
 TEXT_POINTS = [(x, y) for y in range(41, 54, 2) for x in range(40, 154, 2)]
@@ -37,14 +40,32 @@ def check_pixels(samples, inspector):
 
 
 def check_shutdown(text):
-    frames = FRAME.findall(text)
-    generations = {int(frame[2]) for frame in frames}
+    check_teardown(text)
+    check_diagnostics(text)
+    # A newly created generation may expire before its first successful frame.
+    created = list(GENERATION.finditer(text))
+    generations = [int(match[1]) for match in created]
     released = read_releases(text)
-    if not frames or generations != released.keys():
-        raise ValueError("Each composed generation must be released exactly once")
-    current = released[int(frames[-1][2])]
-    if current["reason"] != "shutdown" or current.start() < text.rfind("Composed "):
+    if not generations or generations != sorted(set(generations)) or set(generations) != released.keys():
+        raise ValueError("Each created generation must be released exactly once")
+    frames = list(FRAME.finditer(text))
+    if not frames or int(frames[-1][3]) != generations[-1]:
+        raise ValueError("Missing frame on the final generation")
+    current = released[generations[-1]]
+    if current["reason"] != "shutdown" or current.start() < frames[-1].start():
         raise ValueError("Final generation must be released at shutdown after the last frame")
+    lifetimes = {}
+    for index, (generation, start) in enumerate(zip(generations, created)):
+        end = released[generation].start()
+        if end < start.start():
+            raise ValueError("Swapchain released before creation")
+        if index + 1 < len(created):
+            end = min(end, created[index + 1].start())
+        lifetimes[generation] = start.start(), end
+    for frame in frames:
+        begin, end = lifetimes.get(int(frame[3]), (0, 0))
+        if not begin < frame.start() < end:
+            raise ValueError("Frame on the wrong generation")
 
 
 def drive(child, log, sample):
@@ -80,13 +101,15 @@ def drive(child, log, sample):
         nonlocal generation, output
 
         def ready():
-            matches = FRAME.findall(read())
+            text = read()
+            matches = FRAME.findall(text)
             if not matches or window.client_extent() != size:
                 return False
             w, h, current, shown, producer, point = map(int, matches[-1])
             if (w, h) != size or shown != inspector or producer <= output or point != producer + 1:
                 return False
-            if not (current > generation if rebuild else current == generation):
+            expired = f"Composition expired generation {generation}\n" in text
+            if not (current > generation if rebuild or expired else current == generation):
                 return False
             if sample:
                 corners = [(12, 12), (w - 12, 12), (12, h - 12), (w - 12, h - 12)]

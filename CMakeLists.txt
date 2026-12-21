@@ -140,6 +140,11 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND TARGE
     origo_get_shader_backends(origoGraphChecks "${graphCheckProfiles}")
 endif()
 option(ORIGO_BUILD_COMPOSITION_TESTS "Build ImGui composition tests without a windowed application" OFF)
+if(ORIGO_BUILD_COMPOSITION_TESTS AND NOT origoGraphChecks)
+    message(WARNING "ORIGO_BUILD_COMPOSITION_TESTS is ON but no composition tests will be built. "
+        "Use a native top-level build with BUILD_TESTING, ORIGO_BUILD_RENDERGRAPH, an enabled RHI "
+        "backend with a matching shader profile, and ORIGO_BUILD_SHADERC or ORIGO_SHADERC_EXECUTABLE.")
+endif()
 if(ORIGO_BUILD_VIEWER OR origoGraphChecks)
     add_subdirectory(src/app)
 endif()
@@ -172,7 +177,7 @@ if(ORIGO_BUILD_VIEWER)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
-    AND ORIGO_BUILD_VIEWER_WINDOW)
+    AND (ORIGO_BUILD_VIEWER_WINDOW OR TARGET origo_rhi_window_test_support))
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     add_test(NAME origo-win32-window-tools
         COMMAND "${Python3_EXECUTABLE}" -B -E -S -m unittest tools.tests.test_win32_window
@@ -185,6 +190,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
         VERBATIM)
     set_property(TARGET origo-win32-window-tests PROPERTY FOLDER "Tests/Tools")
     origo_source_tree(origo-win32-window-tests tools/tests)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
+    AND ORIGO_BUILD_VIEWER_WINDOW)
     add_subdirectory(src/app/tests)
 else()
     origo_exclude_sources(src/app/tests/RunTests.cpp)
