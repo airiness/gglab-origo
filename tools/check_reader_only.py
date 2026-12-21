@@ -76,7 +76,7 @@ def run_check(source, build, provider, executable, test, option):
          f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={provider.as_posix()}",
          "-DORIGO_ENABLE_VULKAN=OFF", "-DORIGO_ENABLE_D3D12=OFF",
          "-DORIGO_BUILD_SHADERC=OFF",
-         "-DORIGO_BUILD_SHADER_SAMPLE=OFF", "-DORIGO_SHADER_PROFILES=",
+         "-DORIGO_SHADER_PROFILES=",
          "-DORIGO_SHADERC_EXECUTABLE=", option],
         check=True,
     )
@@ -95,7 +95,7 @@ def main():
     print(f"Reader-only builds: {work}", flush=True)
     provider = work / "RejectDependencies.cmake"
     provider.write_text(REJECT_DEPENDENCIES, encoding="utf-8")
-    run_check(ROOT / "apps/shader-sample/tests/consumer", work / "consumer", provider,
+    run_check(ROOT / "src/shader/tests/consumer", work / "consumer", provider,
               "consumer", "use-container-reader", "-Dconsumer=reader")
     run_check(ROOT, work / "container-tests", provider,
               "origo-shader-container-tests", "origo-shader-container", "-DBUILD_TESTING=ON")

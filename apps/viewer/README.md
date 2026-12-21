@@ -51,7 +51,6 @@ From the repository root on Windows, with the VS 2026 toolchain:
 ```powershell
 cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
     -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF `
-    -DORIGO_BUILD_SHADER_SAMPLE=OFF `
     -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe

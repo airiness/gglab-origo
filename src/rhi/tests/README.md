@@ -31,7 +31,7 @@ for the build, Core and Extended selections and acceptance recipes.
   frames. Extended adds `origo-rhi-adapters-<backend>` and
   `origo-rhi-clear-padded-<backend>` with 256-byte row alignment. The padded
   D3D12 test requires Debug Layer evidence when that layer is deployed.
-- **DrawTriangle.** With the shader sample enabled, Core checks the manual path
+- **DrawTriangle.** With matching shader profiles, Core checks the manual path
   or compares both paths in `origo-rendergraph-triangle-<backend>`. Extended
   covers isolated deployments and GPU timing. See [DrawTriangle and graph timing](#drawtriangle-and-graph-timing).
 - **Timestamps.** `ctest -R '^origo-rhi-timestamp-'` checks clock arithmetic,
@@ -129,8 +129,11 @@ Use `--execution manual` for a handwritten triangle.
 
 ### DrawTriangle and graph timing
 
-Enable `BUILD_TESTING` and `ORIGO_BUILD_SHADER_SAMPLE`. Supply a compatible
-`ORIGO_SHADERC_EXECUTABLE` or use the in-tree Windows x64 compiler.
+Enable `BUILD_TESTING`. Supply a compatible `ORIGO_SHADERC_EXECUTABLE` or set
+`ORIGO_BUILD_SHADERC=ON` on Windows x64. The CPU recipe reader is registered
+even without a compiler in native RHI test builds. The program manifest lives in
+`src/rhi/tests/triangle/shaders/programs.json`. For standalone deployment
+checks with `--shaderc`, pass this path as `--manifest` as well.
 Each backend needs its matching profile:
 `spirv_1_6` for Vulkan on Windows or Linux, `sm_6_6` for D3D12 on Windows.
 
@@ -249,7 +252,7 @@ descriptor capacity. The small-capacity run checks creation rollback once
 and tests retirement with both aligned and one-byte-offset shader views.
 It holds submitted work behind a queue gate, rejects new work using retired
 handles and verifies one native destruction per pipeline after completion.
-The shader sample's `WriteBuffer` cases separately check compute readback for
+The Shader module's `WriteBuffer` cases separately check compute readback for
 both variants without a queue gate.
 
 `origo-rhi-bindless-artifact` checks the container keys and compiler rejections.

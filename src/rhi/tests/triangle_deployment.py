@@ -18,7 +18,7 @@ SHADER = Path("shaders/ToolchainSample/DrawTriangle.orsc")
 def other_profile(args, root):
     output = root / "other-profile"
     command = [args.shaderc.resolve(), "--dxil" if args.backend == "vulkan" else "--spirv",
-               "--manifest", ROOT / "apps/shader-sample/shaders/programs.json",
+               "--manifest", args.manifest.resolve(),
                "--include-directory", ROOT / "src/shader/include", "--program", "ToolchainSample::DrawTriangle",
                "--output-directory", output, "--stamp", output / "DrawTriangle.stamp",
                "--configuration", args.configuration]

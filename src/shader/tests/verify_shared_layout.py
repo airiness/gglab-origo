@@ -255,18 +255,21 @@ target_include_directories(check_layout PRIVATE
 
 
 def check_container_mismatch(args, scratch):
-    container = bytearray((args.deployment / "WriteBuffer.orsc").read_bytes())
-    # Version 1 stores the little-endian layout signature at byte offset 24.
+    programs = [args.deployment / name for name in ("WriteBuffer.orsc", "DrawTriangle.orsc")]
     layout_signature_offset_v1 = 24
-    container[layout_signature_offset_v1] ^= 1
-    bad = scratch / "WriteBuffer.orsc"
-    bad.write_bytes(container)
-    run([str(args.sample), str(bad)], "shared data layout signature does not match")
+    for index, path in enumerate(programs):
+        container = bytearray(path.read_bytes())
+        container[layout_signature_offset_v1] ^= 1
+        bad = scratch / path.name
+        bad.write_bytes(container)
+        inputs = programs.copy()
+        inputs[index] = bad
+        run([args.host, *inputs], "shared data layout signature does not match")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("shaderc", "sample", "source", "generated", "deployment", "shader-include",
+    for name in ("shaderc", "host", "source", "generated", "deployment", "shader-include",
                  "cmake", "scratch"):
         parser.add_argument("--" + name, required=True, type=Path)
     for name in ("generator", "platform", "toolset", "configuration"):

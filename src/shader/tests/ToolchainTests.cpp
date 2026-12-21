@@ -4,10 +4,14 @@
 #include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
 
-#include <cstdio>
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
-#include <string>
+#include <span>
+#include <string_view>
+#include <variant>
+#include <vector>
 
 namespace
 {
@@ -40,15 +44,15 @@ namespace
         const auto parsed = ShaderContainer::Open(std::get<std::vector<std::byte>>(loaded));
         if (const auto* error = std::get_if<ContainerError>(&parsed))
         {
-            std::cerr << DescribeContainerError(*error) << '\n';
+            std::cerr << path << ": " << DescribeContainerError(*error) << '\n';
             return false;
         }
         const auto& container = std::get<ShaderContainer>(parsed);
         constexpr TargetProfile profiles[]{
-#if ORIGO_SHADER_SAMPLE_SPIRV
+#if ORIGO_TOOLCHAIN_SPIRV
             TargetProfile::VulkanSpirv16,
 #endif
-#if ORIGO_SHADER_SAMPLE_DXIL
+#if ORIGO_TOOLCHAIN_DXIL
             TargetProfile::D3d12Sm66,
 #endif
         };
@@ -62,13 +66,14 @@ namespace
                      item.variantId, item.stage});
                 if (const auto* error = std::get_if<ContainerError>(&result))
                 {
-                    std::cerr << DescribeContainerError(*error) << '\n';
+                    std::cerr << path << ": " << DescribeContainerError(*error) << '\n';
                     return false;
                 }
                 const auto& entry = std::get<ShaderEntry>(result);
                 if (entry.entryPoint != item.name || entry.threadGroupSize != item.groupSize)
                 {
-                    std::cerr << "Unexpected shader entry metadata\n";
+                    std::cerr << path << ": unexpected shader entry metadata for " << item.name
+                              << '\n';
                     return false;
                 }
             }
@@ -79,9 +84,11 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-    const auto compute = argc > 1 ? fs::path(argv[1])
-                                  : fs::absolute(argv[0]).parent_path() / "shaders" /
-                                        "ToolchainSample" / "WriteBuffer.orsc";
+    if (argc != 3)
+    {
+        std::cerr << "Expected paths to WriteBuffer.orsc and DrawTriangle.orsc\n";
+        return 2;
+    }
     constexpr ExpectedEntry computeEntries[]{
         {Buffer::kDefaultVariantId, ShaderStage::Compute, "writeBuffer", {4, 2, 1}},
         {Buffer::kBoostedVariantId, ShaderStage::Compute, "writeBuffer", {4, 2, 1}},
@@ -90,14 +97,12 @@ int wmain(int argc, wchar_t** argv)
         {Triangle::kDefaultVariantId, ShaderStage::Vertex, "drawTriangle"},
         {Triangle::kDefaultVariantId, ShaderStage::Fragment, "shadeTriangle"},
     };
-    if (!CheckProgram(compute, {Buffer::kProgramId, Buffer::kLayoutSignature}, computeEntries,
+    if (!CheckProgram(argv[1], {Buffer::kProgramId, Buffer::kLayoutSignature}, computeEntries,
                       BindingStrategy::VulkanMutableV1, BindingStrategy::D3d12DirectV1) ||
-        !CheckProgram(compute.parent_path() / "DrawTriangle.orsc",
-                      {Triangle::kProgramId, Triangle::kLayoutSignature}, graphicsEntries,
+        !CheckProgram(argv[2], {Triangle::kProgramId, Triangle::kLayoutSignature}, graphicsEntries,
                       BindingStrategy::VulkanMutableV1, BindingStrategy::D3d12DirectV1))
     {
         return 1;
     }
-    std::puts("writeBuffer (4, 2, 1): default, Boosted");
-    std::puts("DrawTriangle: drawTriangle (vertex), shadeTriangle (fragment)");
+    return 0;
 }

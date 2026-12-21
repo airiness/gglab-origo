@@ -146,7 +146,7 @@ class TestHeaderBoundaries(unittest.TestCase):
         render = Path("src/render")
         viewer = Path("apps/viewer")
         rhi = Path("src/rhi")
-        sample = Path("apps/shader-sample")
+        shader = Path("src/shader")
         test_device = rhi / "tests/support/include/origo/rhi/test/TestDevice.h"
         shader_abi = rhi / "tests/bindless/shaders/BindlessProbeShared.h"
         private_test = rhi / "tests/bindless/DrawProbeSupport.h"
@@ -162,7 +162,9 @@ class TestHeaderBoundaries(unittest.TestCase):
              "../rhi/tests/support/include/origo/rhi/test/TestDevice.h", "test-only"),
             (rhi, "Device.cpp", "tests/support/include/origo/rhi/test/TestDevice.h", "test-only"),
             (graph, "nested/tests/Execution.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
-            (sample, "Main.cpp", "BindlessProbeShared.h", "test-only"),
+            (shader, "ShaderContainer.cpp", "BindlessProbeShared.h", "test-only"),
+            (shader, "ShaderContainer.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
+            (shader, "tests/WriteBufferReadback.cpp", "origo/rhi/test/TestDevice.h", None),
             (graph, "tests/ExecutionTests.cpp", "origo/rhi/test/TestDevice.h", None),
             (graph, "tests/GraphPasses.cpp", "BindlessProbeShared.h", None),
             (graph, "tests/GraphPasses.cpp", "DrawProbeSupport.h", "private"),

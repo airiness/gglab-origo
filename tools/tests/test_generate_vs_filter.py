@@ -32,7 +32,7 @@ MANUAL = "src/rhi/tests/triangle/origo-rhi-triangle-tests.vcxproj"
 RECORDED = "src/rhi/tests/triangle/origo-rendergraph-triangle-tests.vcxproj"
 SUPPORT = "src/rhi/tests/triangle/origo_triangle_test_support.vcxproj"
 DEPLOY = "src/rhi/tests/triangle/origo-triangle-runtime-shader.vcxproj"
-SHADERS = "apps/shader-sample/origo-toolchain-sample-shaders-deploy.vcxproj"
+SHADERS = "src/rhi/tests/triangle/shaders/origo-triangle-shaders-deploy.vcxproj"
 TIMING = "src/rendergraph/origo-rendergraph-timing-tests.vcxproj"
 EXECUTION = "src/rendergraph/origo-rendergraph-execution-tests.vcxproj"
 

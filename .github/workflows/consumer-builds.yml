@@ -38,6 +38,29 @@ jobs:
           ctest --test-dir build/profiling -C ${{ matrix.config }}
           -R "^origo-profiling-" --no-tests=error --output-on-failure
 
+  shader-toolchain:
+    name: Offline shader toolchain
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure without graphics backends
+        run: >-
+          cmake -S . -B build/toolchain -G "Visual Studio 17 2022" -A x64
+          -DBUILD_TESTING=ON -DORIGO_BUILD_SHADERC=ON
+          -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
+          "-DORIGO_SHADER_PROFILES=spirv_1_6;sm_6_6"
+
+      - name: Build and verify deployed shader programs
+        run: cmake --build build/toolchain --config Debug --target origo-shader-toolchain-tests --parallel
+
+      - name: Run offline, layout and debug information checks
+        run: >-
+          ctest --test-dir build/toolchain -C Debug --no-tests=error --output-on-failure
+          -R '^origo-shader-(toolchain|shared-layout|spirv-debug-info)$'
+
   shader-reader:
     name: Shader reader-only
     runs-on: ubuntu-24.04

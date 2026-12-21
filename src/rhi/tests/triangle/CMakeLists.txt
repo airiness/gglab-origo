@@ -2,7 +2,7 @@ set(supportHeader ../support/include/origo/rhi/test/TriangleCapture.h)
 set(graphSource "${PROJECT_SOURCE_DIR}/src/rendergraph/tests/TriangleTests.cpp")
 set(backends)
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-   AND TARGET origo_rhi AND TARGET origo-toolchain-sample-shaders)
+   AND TARGET origo_rhi AND TARGET origo-triangle-shaders)
     get_property(profiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
     origo_get_shader_backends(backends "${profiles}")
 endif()
@@ -17,7 +17,7 @@ add_library(origo_triangle_test_support STATIC TriangleCapture.cpp)
 target_sources(origo_triangle_test_support PUBLIC FILE_SET HEADERS
     BASE_DIRS ../support/include FILES "${supportHeader}")
 target_link_libraries(origo_triangle_test_support PUBLIC origo_rhi_result_test_support
-    PRIVATE origo_rhi_readback_support origo::platform_process origo::shader origo-toolchain-sample-shaders)
+    PRIVATE origo_rhi_readback_support origo::platform_process origo::shader origo-triangle-shaders)
 target_compile_definitions(origo_triangle_test_support PRIVATE
     "ORIGO_TRIANGLE_HAS_SPIRV=$<IN_LIST:vulkan,${backends}>"
     "ORIGO_TRIANGLE_HAS_DXIL=$<IN_LIST:d3d12,${backends}>")
@@ -25,12 +25,28 @@ origo_set_msvc_options(origo_triangle_test_support)
 set_property(TARGET origo_triangle_test_support PROPERTY FOLDER "Tests/RHI")
 origo_source_tree(origo_triangle_test_support ..)
 
+# Consumers share the project runtime directory. Keep one writer for the deployed container.
+function(origo_deploy_triangle target)
+    if(NOT TARGET origo-triangle-runtime-shader)
+        get_target_property(triangleShaders origo-triangle-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
+        add_custom_target(origo-triangle-runtime-shader
+            COMMAND "${CMAKE_COMMAND}"
+                "-DINPUT=${triangleShaders}/ToolchainSample/DrawTriangle.orsc"
+                "-DOUTPUT=$<TARGET_FILE_DIR:${target}>/shaders/ToolchainSample/DrawTriangle.orsc"
+                -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
+            VERBATIM)
+        set_property(TARGET origo-triangle-runtime-shader PROPERTY FOLDER "Build Infrastructure/Shaders")
+        add_dependencies(origo-triangle-runtime-shader origo-triangle-shaders)
+    endif()
+    add_dependencies(${target} origo-triangle-runtime-shader)
+endfunction()
+
 function(origo_triangle_test target folder root)
     target_link_libraries(${target} PRIVATE origo_triangle_test_support)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(${target})
     endif()
-    origo_deploy_sample_triangle(${target})
+    origo_deploy_triangle(${target})
     origo_set_msvc_options(${target})
     set_property(TARGET ${target} PROPERTY FOLDER "Tests/${folder}")
     origo_source_tree(${target} "${root}")
@@ -55,11 +71,8 @@ else()
     origo_exclude_sources("${graphSource}")
 endif()
 
-add_test(NAME origo-rhi-triangle-reader
-    COMMAND "${Python3_EXECUTABLE}" -B -E -S -m unittest src.rhi.tests.test_run_triangle)
-set_tests_properties(origo-rhi-triangle-reader PROPERTIES LABELS core WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 set(runner "${Python3_EXECUTABLE}" -B -E -S "${CMAKE_CURRENT_SOURCE_DIR}/../run_triangle.py" --ctest)
-get_property(shaderc TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADERC_COMMAND)
+get_property(shaderc TARGET origo-triangle-shaders PROPERTY ORIGO_SHADERC_COMMAND)
 foreach(backend IN LISTS backends)
     if(WIN32)
         set(validation)
@@ -85,7 +98,8 @@ foreach(backend IN LISTS backends)
     set_tests_properties(${smoke} PROPERTIES LABELS "core;gpu" SKIP_RETURN_CODE 77 TIMEOUT 90)
     set(otherProfile)
     if("spirv_1_6" IN_LIST profiles AND "sm_6_6" IN_LIST profiles)
-        set(otherProfile --shaderc "${shaderc}" --configuration "$<CONFIG>")
+        set(otherProfile --shaderc "${shaderc}" --configuration "$<CONFIG>"
+            --manifest "${CMAKE_CURRENT_SOURCE_DIR}/shaders/programs.json")
     endif()
     if(NOT ("vulkan" IN_LIST backends AND "d3d12" IN_LIST backends))
         list(APPEND otherProfile --check-unavailable)

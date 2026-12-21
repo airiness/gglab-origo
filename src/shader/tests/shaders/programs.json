@@ -12,11 +12,6 @@
           "ORIGO_SAMPLE_BOOSTED": "1"
         }
       }
-    },
-    {
-      "name": "DrawTriangle",
-      "source": "DrawTriangle.slang",
-      "binding": "bindless"
     }
   ]
 }

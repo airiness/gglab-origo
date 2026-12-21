@@ -177,6 +177,7 @@ def main(argv=None):
     action.add_argument("--deployment", action="store_true", help="exercise isolated shader failures")
     parser.add_argument("--clear", type=Path, help="origo-rhi-readback-tests for deployment checks")
     parser.add_argument("--shaderc", type=Path, help="build a container with only the opposite profile")
+    parser.add_argument("--manifest", type=Path, help="triangle manifest for the opposite profile")
     parser.add_argument("--configuration", default="Release")
     parser.add_argument("--check-unavailable", action="store_true", help="expect the other backend to be absent")
     args = parser.parse_args(argv)
@@ -187,6 +188,8 @@ def main(argv=None):
         parser.error("capture requires --backend and --manual, or --backend --timing --graph")
     elif args.timing and (not args.graph or args.manual):
         parser.error("--timing requires only the --graph executable")
+    if bool(args.shaderc) != bool(args.manifest):
+        parser.error("--shaderc and --manifest must be provided together")
     if args.deployment and not args.clear:
         parser.error("--deployment requires --clear")
     if not args.deployment and (args.clear or args.shaderc or args.check_unavailable):

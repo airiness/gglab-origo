@@ -12,37 +12,33 @@ if(consumer STREQUAL "fixture-tool")
     return()
 endif()
 
-set(sample "${origoRoot}/apps/shader-sample")
 if(consumer STREQUAL "math")
     set(ORIGO_BUILD_MATH ON)
 endif()
 add_subdirectory("${origoRoot}" origo)
 if(consumer STREQUAL "shaders")
-    add_executable(consumer "${sample}/Main.cpp")
-    target_link_libraries(consumer PRIVATE origo::shader)
+    add_executable(consumer ../ToolchainTests.cpp)
+    add_library(triangle-shaders INTERFACE)
+    target_link_libraries(consumer PRIVATE origo::core origo::shader triangle-shaders)
     get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
     target_compile_definitions(consumer PRIVATE
-        "ORIGO_SHADER_SAMPLE_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
-        "ORIGO_SHADER_SAMPLE_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
+        "ORIGO_TOOLCHAIN_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
+        "ORIGO_TOOLCHAIN_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
     )
     set_target_properties(consumer PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/custom runtime/$<CONFIG>"
     )
-    if(defaultDeployment)
-        origo_add_shaders(consumer MANIFEST "${sample}/shaders/programs.json")
-        set(deployment "${CMAKE_CURRENT_BINARY_DIR}")
-        get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-        if(multiConfig)
-            string(APPEND deployment "/$<CONFIG>")
-        endif()
-    else()
-        set(deployment "custom runtime/$<CONFIG>/shader payload")
-        origo_add_shaders(consumer MANIFEST "${sample}/shaders/programs.json"
-                          DEPLOY_DIRECTORY "${deployment}")
-        set(deployment "${CMAKE_CURRENT_BINARY_DIR}/${deployment}")
+    set(options)
+    if(NOT defaultDeployment)
+        set(options DEPLOY_DIRECTORY "custom runtime/$<CONFIG>/shader payload")
     endif()
+    origo_add_shaders(consumer MANIFEST ../shaders/programs.json ${options})
+    origo_add_shaders(triangle-shaders
+        MANIFEST "${origoRoot}/src/rhi/tests/triangle/shaders/programs.json" ${options})
+    get_property(deployment TARGET consumer PROPERTY ORIGO_SHADER_DEPLOY_DIRECTORY)
     add_test(NAME load-deployed-shaders COMMAND consumer
-             "${deployment}/ToolchainSample/WriteBuffer.orsc")
+        "${deployment}/ToolchainSample/WriteBuffer.orsc"
+        "${deployment}/ToolchainSample/DrawTriangle.orsc")
 elseif(consumer STREQUAL "reader")
     add_executable(consumer Reader.cpp)
     target_link_libraries(consumer PRIVATE origo::shader)

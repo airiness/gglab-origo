@@ -22,7 +22,9 @@ MODULE_CHECKS = {
         "origo-rendergraph-execution-tests",
     },
 }
-TRIANGLE_DEPENDENCIES = {"origo_triangle_test_support", "origo-triangle-runtime-shader"}
+TRIANGLE_DEPENDENCIES = {
+    "origo_triangle_test_support", "origo-triangle-runtime-shader", "origo-triangle-shaders-deploy",
+}
 
 
 def require(condition, message):
@@ -34,7 +36,7 @@ def check_applications(source, paths, expected):
     # Include runtime libraries and tests so a filter cannot pull in part of another app.
     directories = {path.parts[1].lower() for path in paths
                    if len(path.parts) >= 3 and path.parts[0].lower() == "apps"}
-    apps = directories & {"hub", "viewer", "sandbox"}
+    apps = directories
     require(apps == expected, f"{source}: expected app folders {sorted(expected)}, got {sorted(apps)}")
     for app in expected:
         exe = PureWindowsPath("apps", app, f"origo-{app}.vcxproj")

@@ -94,11 +94,19 @@ if(ORIGO_BUILD_SHADERC)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
-    option(ORIGO_BUILD_SHADER_SAMPLE "Build the offline shader toolchain sample" OFF)
-    if(ORIGO_BUILD_SHADER_SAMPLE)
-        add_subdirectory(apps/shader-sample)
+    # Compose the test assets after the host tool, profiles and optional backends are known.
+    # Windows also checks both programs without an RHI device.
+    if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
+       (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
+        set(origoTestShaderDirectory "${PROJECT_BINARY_DIR}/test-shaders/$<CONFIG>")
+        if(WIN32)
+            add_subdirectory(src/shader/tests/shaders)
+        endif()
+        if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ORIGO_ENABLE_VULKAN))
+            add_subdirectory(src/rhi/tests/triangle/shaders)
+        endif()
     endif()
-    # Compose the triangle tests only after both the RHI and the sample profiles are known.
+    add_subdirectory(src/shader/tests)
     add_subdirectory(src/rhi/tests/triangle)
 endif()
 
