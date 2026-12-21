@@ -48,7 +48,7 @@ jobs:
 
       - name: Configure without graphics backends
         run: >-
-          cmake -S . -B build/toolchain -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build/toolchain -A x64
           -DBUILD_TESTING=ON -DORIGO_BUILD_SHADERC=ON
           -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
           "-DORIGO_SHADER_PROFILES=spirv_1_6;sm_6_6"
