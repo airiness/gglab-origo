@@ -1,9 +1,10 @@
 """Exercise in-process window handoff on an interactive Windows desktop."""
 
 import argparse
-import json
+from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
+import json
 from pathlib import Path
 import re
 import shutil
@@ -19,9 +20,10 @@ from courtyard_reference import verify_courtyard_data
 from run_courtyard_capture import VIEW_FIELDS, adapter_id, verify_view
 from run_window_check import Driver
 from viewer_test_support import PREFIX, validation_evidence, verify_work
-from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
-from tools.vulkan_layers import check_layers, layer_environment, layer_settings
-from tools.win32_window import WM_QUIT, Win32Window, bind, check
+from tools.d3d12_diagnostics import D3D12_DEBUG_ENV
+from tools.vulkan_layers import layer_environment, layer_settings
+from tools.win32_window import MK_LBUTTON, WM_QUIT, Win32Window, bind, check
+from tools.window_checks import read_releases
 
 USER32 = c.WinDLL("user32", use_last_error=True)
 is_window = bind(USER32, "IsWindow", w.BOOL, w.HWND)
@@ -43,9 +45,17 @@ def verify_runtime(run, root):
             f"Hub did not load the deployed D3D12Core.dll: {paths}")
 
 
-def work_arguments(backend):
-    return ["--backend", backend, "--courtyard-shot", "overview",
-            "--geometry-work", "detailed:auto", "--window-diagnostics"]
+def viewer_arguments(backend, mode, detailed):
+    args = ["--backend", backend]
+    if mode == "courtyard":
+        args.extend(("--courtyard", "--animation-time", "2"))
+    elif mode == "raster-fixture":
+        args.append("--raster-fixture")
+    else:
+        args.extend(("--courtyard-shot", mode))
+    if detailed:
+        args.extend(("--geometry-work", "detailed:auto"))
+    return [*args, "--window-diagnostics"]
 
 
 def verify_overview(records, backend):
@@ -100,11 +110,12 @@ def verify_overview(records, backend):
     return adapter_id(device), reference
 
 
-def standalone_overview(args, env):
+def standalone_overview(args, backend, env):
     viewer = args.hub.with_name("origo-viewer.exe").resolve()
     log = args.output / "work-cli.log"
     with log.open("wb") as stream, log.open("rb") as reader, subprocess.Popen(
-            [viewer, *work_arguments(args.backend)], stdout=stream, stderr=subprocess.STDOUT,
+            [viewer, *viewer_arguments(backend, "overview", True)],
+            stdout=stream, stderr=subprocess.STDOUT,
             env=env, cwd=args.output) as child:
         try:
             driver = Driver(child, reader, False)
@@ -116,82 +127,32 @@ def standalone_overview(args, env):
             if child.poll() is None:
                 child.kill()
     validation_evidence(log.read_text(encoding="utf-8", errors="replace"),
-                        args.backend, args.strict_validation)
-    return verify_overview(driver.records, args.backend)
+                        backend, args.strict_validation)
+    return verify_overview(driver.records, backend)
 
 
-def verify_log(text, case, backend, strict, cross, root):
-    apps = ["Hub", "Viewer"]
-    if case != "quit":
-        apps.extend(("Hub", "Viewer" if case == "work" else "Sandbox", "Hub"))
-    if case == "return":
-        apps.extend(("Sandbox", "Hub"))
-    if cross and case == "return":
-        apps.extend(("Viewer", "Hub"))
-        target = "D3D12" if backend == "vulkan" else "Vulkan"
-        require(text.count(f"end Viewer exit=0 threadQuit=0 cleanupFailed=0 backend={target}") == 2,
-                "Expected two Viewer runs on the opposite backend")
-        require(text.count("--courtyard-shot reverse-edited") == 2, "Lost the favorite camera")
-    expected = []
-    for number, app in enumerate(apps, 1):
-        expected.append((str(number), "begin", app))
-        if case != "missing" or number != 5:
-            expected.append((str(number), "end", app))
-    events = re.findall(r"^Hub run (\d+) (begin|end) (\w+)", text, re.M)
-    require(events == expected, f"Unexpected handoff order: {events}")
-    overviews = []
-    for number, app in enumerate(apps, 1):
-        run, _, result = text.split(f"Hub run {number} begin {app}", 1)[1].partition(
-            f"Hub run {number} end {app}")
-        if case == "missing" and app == "Viewer":
-            require("cannot open required scene shader" in run and "Geometry.orsc" in run,
-                    "Viewer did not report the missing scene shader")
-        else:
-            require(re.search(r"Released swapchain generation \d+: shutdown", run),
-                    f"Missing swapchain shutdown in run {number}")
-        if case == "work" and app == "Viewer":
-            name = "D3D12" if backend == "d3d12" else "Vulkan"
-            require(result.startswith(f" exit=0 threadQuit=0 cleanupFailed=0 backend={name} "),
-                    f"Viewer run {number} failed or used the wrong backend")
-            command = "Hub launch origo-viewer.exe " + " ".join(work_arguments(backend))
-            require(command in run.splitlines(), f"Wrong fixed-shot argv in run {number}")
-            records = [json.loads(line[len(PREFIX):]) for line in run.splitlines()
-                       if line.startswith(PREFIX)]
-            overviews.append(verify_overview(records, backend))
-        if app == "Hub" and backend == "d3d12":
-            verify_runtime(run, root)
-        if app == "Hub" and not (case == "missing" and number == 5):
-            name = "D3D12" if backend == "d3d12" else "Vulkan"
-            require(f"Origo Hub | {name} |" in run,
-                    "Wrong Hub backend")
-        if strict:
-            d3d12 = backend == "d3d12" if app == "Hub" else "backend=D3D12" in result.splitlines()[0]
-            if d3d12:
-                evidence = d3d12_evidence(run, allowed_warnings=())
-                require(evidence["status"] == "passed", str(evidence))
-            else:
-                check_layers(run, "sync")
-    if case == "missing":
-        require("Origo Hub (shader):" in text and "Hub closed" not in text, "Hub rebuild did not fail")
-    else:
-        require("Hub closed" in text, "Missing normal shutdown")
-    require(f"end Viewer exit={int(case == 'missing')} threadQuit={int(case == 'quit')} cleanupFailed=0"
-            in text, "Unexpected Viewer result")
-    if case != "quit":
-        require(text.count("end Sandbox exit=0 threadQuit=0 cleanupFailed=0") == apps.count("Sandbox"),
-                "Unexpected Sandbox result")
-    return overviews
+def read_tail(log, offset):
+    # Long measurements can precede the current Hub. Never rescan those exports per click.
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        return stream.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
-def click_control(window, log, name, wait=None, *, double=False):
+def hub_frame(window, text):
     # Only use complete frames from the current Hub window at its current client extent.
-    text = log.read_text(errors="replace")
     width, height = window.client_extent()
     frames = [line for line in text.rsplit(" begin Hub\n", 1)[-1].split("\n")[:-1]
               if line.startswith("Frame ") and f" extent {width}x{height} passes 2 " in line]
     require(frames, f"No presented Hub controls at {width}x{height}")
-    rect = re.search(rf" {re.escape(name)}=(-?\d+),(-?\d+),(-?\d+),(-?\d+)\b", frames[-1])
-    require(rect, f"Missing Hub control {name} in {frames[-1]}")
+    return frames[-1]
+
+
+def click_control(window, log, name, wait=None, *, double=False, offset=0):
+    text = read_tail(log, offset)
+    frame = hub_frame(window, text)
+    width, height = window.client_extent()
+    rect = re.search(rf" {re.escape(name)}=(-?\d+),(-?\d+),(-?\d+),(-?\d+)\b", frame)
+    require(rect, f"Missing Hub control {name} in {frame}")
     x0, y0, x1, y1 = map(int, rect.groups())
     require(0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height, f"Clipped {name}: {rect.group()}")
     for _ in range(2 if double else 1):
@@ -202,157 +163,534 @@ def click_control(window, log, name, wait=None, *, double=False):
         wait(lambda current: current.count("passes 2") >= count + 5, name)
 
 
-def drive(child, log, case, root, cross, backend):
-    previous = None
-    thread = None
+def backend_name(backend):
+    return "D3D12" if backend == "d3d12" else "Vulkan"
 
-    def wait(predicate, label):
+
+def check_releases(text, generation):
+    releases = read_releases(text)
+    last = max(releases, default=0)
+    require(last >= generation and sorted(releases) == list(range(1, last + 1))
+            and releases[last]["reason"] == "shutdown", f"Incomplete swapchain teardown: {releases}")
+    return [releases[n]["reason"] for n in range(1, last + 1)]
+
+
+def verify_log(log, runs, strict, root, case):
+    # JSON evidence was checked on the live, per-launch driver. Keep the native lines
+    # together for layer checks; a later run must not supply a missing signal.
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        text = "".join(line for line in stream if not line.startswith(PREFIX))
+    markers = list(re.finditer(r"^Hub run (\d+) (begin|end) (\w+)(.*)$", text, re.M))
+    expected = [(str(i), edge, run["app"]) for i, run in enumerate(runs, 1)
+                for edge in ("begin", "end")]
+    if case == "missing":
+        expected.pop()  # Returning to a Hub with its own missing shader aborts dispatch.
+    actual = [m.groups()[:3] for m in markers]
+    require(actual == expected, f"Unexpected handoff order: {actual}, expected {expected}")
+    require(text.count("Hub launch ") == sum(r["app"] != "Hub" for r in runs),
+            "Unexpected launch count")
+    require(("Hub closed" in text) == (case != "missing"), "Unexpected Hub shutdown")
+    for i, run in enumerate(runs):
+        app, backend = run["app"], run["backend"]
+        name = backend_name(backend)
+        first = markers[2 * i]
+        end = markers[2 * i + 1] if 2 * i + 1 < len(markers) else None
+        part = text[first.end():end.start() if end else None]
+        try:
+            if app == "Hub":
+                require(f"Hub request backend={name} adapter=auto" in part, "Wrong Hub request")
+                if backend == "d3d12":
+                    verify_runtime(part, root)
+                if end:
+                    require(f"Origo Hub | {name} |" in part, "Wrong Hub device")
+                    frames = re.findall(r"^Frame (\d+) generation (\d+) extent ", part, re.M)
+                    require(frames and frames[0][1] == "1", "Missing fresh Hub swapchain")
+                    run["firstPoint"] = int(frames[0][0])
+                    require(run["firstPoint"] == runs[0]["firstPoint"], "Hub reused a graphics timeline")
+                    run["generation"] = int(frames[-1][1])
+                else:
+                    require("Origo Hub (shader):" in part and "ImGui.orsc" in part,
+                            "Hub rebuild did not report the missing overlay")
+            else:
+                require("Hub launch " + run["command"] in part.splitlines(), "Wrong launch arguments")
+                failed = case == "missing" and i == 1
+                result = (f" exit={int(failed)} threadQuit={int(case == 'quit')} "
+                          f"cleanupFailed=0 backend={name} adapter=")
+                require(end[4] == result + run.get("adapter", ""), f"Wrong result: {end[4]}")
+                if app == "Console":
+                    require(f"{name} adapters: " in part, "Console favorite did not enumerate")
+                    continue
+                if failed:
+                    require("cannot open required scene shader" in part and "Geometry.orsc" in part,
+                            "Viewer did not report the missing scene shader")
+            if "generation" in run or end is None:
+                run["releases"] = check_releases(part, run.get("generation", 1))
+            run["validation"] = validation_evidence(part, backend, strict)
+        except (RuntimeError, ValueError) as error:
+            raise RuntimeError(f"{log}, run {i + 1} {app} ({backend}): {error}") from error
+
+
+class Handoff:
+    driver = Driver
+    detailed = False
+
+    def __init__(self, child, log, reader, root, backend):
+        self.child = child
+        self.log = log
+        self.reader = reader
+        self.settings = root / "origo-hub.json"
+        self.backend = backend
+        self.runs = []
+        self.offset = 0
+        self.previous = None
+        self.owner = None
+        self.saved = None
+        self.courtyard = None
+        self.open_hub()
+
+    def wait(self, predicate, label):
         end = time.monotonic() + 25
-        while not predicate(log.read_text(errors="replace")):
-            if child.poll() is not None or time.monotonic() >= end:
-                raise RuntimeError(f"Waiting for {label}, exit={child.poll()}, see {log}")
-            time.sleep(0.05)
+        while not predicate(read_tail(self.log, self.offset)):
+            if self.child.poll() is not None or time.monotonic() >= end:
+                raise RuntimeError(f"Run {len(self.runs)} waiting for {label}, "
+                                   f"exit={self.child.poll()}, see {self.log}")
+            time.sleep(.04)
 
-    def window(number, app, marker):
-        nonlocal previous, thread
-        current = Win32Window(child.pid, f"Origo{app}Window")
-        start = f"Hub run {number} begin {app}"
-        wait(lambda text: marker in text.partition(start)[2] and current.find(), start)
-        require(not previous or not is_window(previous), "Previous window survived the handoff")
-        previous = current.handle()
+    def window(self, current):
+        require(not self.previous or not is_window(self.previous),
+                f"Previous window survived into run {len(self.runs)}")
         owner = current.thread_id()
-        require(owner and (not thread or owner == thread), "Changed UI thread")
-        thread = owner
-        return current
+        require(owner and (not self.owner or owner == self.owner), "Changed Hub dispatch thread")
+        self.owner = owner
+        self.previous = current.handle()
+        self.runs[-1].update(hwnd=self.previous, thread=owner)
 
-    def placement(current):
-        rect = current.outer_rect()
-        return rect.left, rect.top, current.client_extent()
+    def frame(self):
+        return hub_frame(self.hub, read_tail(self.log, self.offset))
 
-    hub = window(1, "Hub", "passes 2")
-    hub.resize(808, 580)
-    wait(lambda text: "extent 808x580 passes 2" in text, "resized Hub")
-    saved = placement(hub)
-    if case == "work":
-        for name in ("fixed-shot", backend, "work-detailed", "favorite"):
-            click_control(hub, log, name, wait)
-        click_control(hub, log, "run")
-        window(2, "Viewer", '"status":"presented"').close()
-        hub = window(3, "Hub", "passes 2")
-        require(placement(hub) == saved, "Hub placement changed after Detailed Viewer")
-        setup = json.loads((root / "origo-hub.json").read_text(encoding="utf-8"))
+    def enter(self, *, repeat=False):
+        count = read_tail(self.log, self.offset).count("passes 2")
+        self.hub.enter(repeat=repeat)
+        self.wait(lambda s: s.count("passes 2") >= count + 5, "no launch after Enter")
+
+    def open_hub(self):
+        self.runs.append({"app": "Hub", "backend": self.backend})
+        self.hub = Win32Window(self.child.pid, "OrigoHubWindow")
+        marker = f"Hub run {len(self.runs)} begin Hub"
+        self.wait(lambda s: s.partition(marker)[2].count("passes 2") >= 5 and self.hub.find(), marker)
+        self.window(self.hub)
+        if not self.saved:
+            self.hub.resize(808, 580)
+            self.wait(lambda s: "extent 808x580 passes 2" in s, "resized Hub")
+        else:
+            # A held key must not launch the restored request on return.
+            self.enter(repeat=True)
+        rect = self.hub.outer_rect()
+        placement = (rect.left, rect.top, self.hub.client_extent())
+        require(not self.saved or self.saved == placement, f"Hub placement changed: {placement}")
+        self.runs[-1]["placement"] = self.saved = placement
+
+    def choose(self, *names, double=False):
+        for name in names:
+            click_control(self.hub, self.log, name, self.wait, double=double, offset=self.offset)
+
+    def launch(self, app, backend, command, trigger):
+        start = self.reader.seek(0, 2)
+        if trigger == "enter":
+            self.hub.enter()
+        else:
+            click_control(self.hub, self.log, trigger, double=trigger != "run", offset=self.offset)
+        self.runs.append({"app": app, "backend": backend, "command": command})
+        self.offset = start
+
+    def viewer(self, mode, backend, trigger="run", *, detailed=False):
+        command = " ".join(["origo-viewer.exe", *viewer_arguments(backend, mode, detailed)])
+        self.launch("Viewer", backend, command, trigger)
+        number = len(self.runs)
+        app = self.driver(self.child, self.reader, False)
+        marker = f"Hub run {number} begin Viewer"
+        app.wait(marker, lambda: marker in app.lines and app.window.find() and app.event(
+            "window-output", match=lambda e: e["status"] == "presented"), 25)
+        self.window(app.window)
+        initial = app.event("window-publication")
+        device = app.event("device")
+        require(device["backend"] == backend and initial["sequence"] == 1 and initial["scene"]
+                and not any(run.get("scene") == initial["scene"] for run in self.runs)
+                and app.event("window-output")["generation"] == 1,
+                f"Run {number}: stale scene, swapchain or wrong Viewer device")
+        self.runs[-1].update(mode=mode, scene=initial["scene"], device=device,
+                             adapter=device["adapter"]["name"], firstPoint=initial["point"])
+        if mode in ("courtyard", "raster-fixture"):
+            require(app.window.client_extent() == (1000, 780) and initial["extent"] == [1000, 780]
+                    and "shot" not in initial, "Interactive Viewer inherited a fixed shot or resize")
+            if mode == "courtyard":
+                require(initial["preset"] == "First World courtyard" and initial["directionalLight"]
+                        and initial["animationPhaseSeconds"] == 2 and not initial["animationPlaying"]
+                        and initial["rasterDraws"] == 25 and initial["geometryUploads"] == 5,
+                        "Wrong interactive courtyard")
+                state = (initial["worldToView"], initial["revision"], initial["point"])
+                require(self.courtyard is None or state == self.courtyard,
+                        f"Run {number}: previous camera, scene edits or device timeline survived reentry")
+                self.courtyard = state
+            else:
+                require(initial["preset"] == "First World fixture" and not initial["directionalLight"]
+                        and initial["rasterDraws"] == initial["triangles"] == 4
+                        and initial["geometryBytes"] == 72, "Wrong Raster Fixture")
+                app.probe_group(initial, 3)
+        else:
+            verify_view(initial, mode)
+        return app
+
+    def finish(self, app, *, quit=False, hub_failure=False):
+        run = self.runs[-1]
+        number = len(self.runs)
+        self.offset = self.reader.tell()
+        if quit:
+            check(post_thread(self.owner, WM_QUIT, 0, 0), "PostThreadMessageW (WM_QUIT)")
+        else:
+            app.window.close()
+        if quit or hub_failure:
+            require(self.child.wait(timeout=25) == int(hub_failure), "Unexpected terminal exit")
+            app.collect()
+        else:
+            app.wait(f"Viewer {number} complete", lambda: app.event("complete"), 25)
+        require(app.records[-1] == {"event": "complete", "status": "passed"}
+                and sum(e["event"] == "device" for e in app.records) == 1,
+                f"Run {number}: stale device or failed shutdown")
+        run["generation"] = check_publications(app.records, run["scene"])
+        if hub_failure:
+            self.runs.append({"app": "Hub", "backend": self.backend})
+        elif not quit:
+            self.open_hub()
+
+    def exercise(self, app, mode, returning):
+        if mode != "reverse-edited" and not returning:
+            # Abandon a real orbit at close. Motion in the next window has no matching press.
+            start = len(app.records)
+            before = app.event("window-publication")["worldToView"]
+            app.window.press(540, 230)
+            app.window.move_pointer(625, 270, MK_LBUTTON)
+            app.wait("orbit before close", lambda: app.event(
+                "window-publication", start, lambda e: e["worldToView"] != before))
+        self.finish(app)
+
+    def reenter(self, shot_backend):
+        self.choose("courtyard", self.backend, "pause")
+        if self.detailed:
+            self.choose("work-detailed")
+        self.choose("favorite")
+        for mode, backend, trigger in (("courtyard", self.backend, "run"),
+                                       ("raster-fixture", self.backend, "enter"),
+                                       ("reverse-edited", shot_backend, "favorite.1"),
+                                       ("courtyard", self.backend, "favorite.0")):
+            number = len(self.runs) + 1
+            try:
+                if mode == "raster-fixture":
+                    self.choose("fixture")
+                elif mode == "reverse-edited":
+                    self.choose("fixed-shot", backend, "camera", mode, "favorite")
+                app = self.viewer(mode, backend, trigger, detailed=self.detailed)
+                if trigger != "enter":
+                    saved = json.loads(self.settings.read_bytes())
+                    index = int(mode == "reverse-edited")
+                    require(saved["last"] == saved["favorites"][index]
+                            and saved["last"]["mode"] == mode
+                            and saved["last"]["backend"] == backend_name(backend),
+                            "Favorite not saved before entry")
+                current = self.runs[-1]
+                check_resize_and_input(app)
+                self.exercise(app, mode, trigger == "favorite.0")
+                check_settlement(app, current, self.detailed)
+                del app
+            except (RuntimeError, ValueError, KeyError, StopIteration, OSError) as error:
+                raise RuntimeError(f"{self.log}, run {number} {mode} ({backend}): {error}") from error
+        self.hub.close()
+
+
+def check_publications(records, scene):
+    pending = {}
+    generation = 0
+    for entry in records:
+        event = entry["event"]
+        if event == "window-publication":
+            require(entry["scene"] == scene, "Publication belongs to a previous scene")
+            pending[entry["sequence"]] = entry
+        elif event in ("window-output", "window-no-output"):
+            sequence = entry["sceneSubmissionSequence"]
+            frame = pending.pop(sequence, None)
+            require(frame and entry["scene"] == scene and frame["point"] == entry["sceneSubmissionPoint"]
+                    and entry["colorRevision"] == frame["colorRevision"],
+                    f"Output does not belong to scene {scene}, submission {sequence}")
+            if event == "window-output":
+                require(frame["point"] < entry["outputSubmissionPoint"] and entry["presentExport"]
+                        and frame["extent"] == entry["extent"] and entry["generation"] >= generation
+                        and entry["status"] in ("presented", "suboptimal", "out-of-date"),
+                        f"Bad presentation in scene {scene}, submission {sequence}")
+                generation = entry["generation"]
+    require(not pending, f"Unsettled scene {scene} publications: {list(pending)}")
+    return generation
+
+
+def check_resize_and_input(app):
+    initial = app.event("window-publication")
+    start = len(app.records)
+    app.window.move_pointer(720, 285, MK_LBUTTON)
+    app.window.release(720, 285)
+    app.wait_frames(start, "motion without a press")
+    generation = app.event("window-output")["generation"]
+    for extent in ([700, 420], initial["extent"]):
+        start = len(app.records)
+        app.window.resize(*extent)
+        output = app.wait(f"rebuilt Viewer at {extent}", lambda: app.event(
+            "window-output", start, lambda e: e["extent"] == extent and e["generation"] > generation
+            and e["status"] == "presented"))
+        generation = output["generation"]
+        require(app.window.client_extent() == tuple(extent), "Wrong Viewer client size")
+    require(all(e["worldToView"] == initial["worldToView"] for e in app.records
+                if e["event"] == "window-publication"), "Viewer retained pointer capture or camera input")
+    require(not any(e["event"].startswith(("profile-", "measurement-")) for e in app.records),
+            "Viewer inherited a Profiler selection or measurement")
+
+
+def check_settlement(app, run, detailed):
+    work = verify_work(app.records, "detailed:auto" if detailed else None)
+    if detailed:
+        settlement, = [e for e in app.records if e["event"] == "work-settlement"]
+        require(not settlement["pending"] and not settlement["terminal"] and settlement["canDestroy"]
+                and settlement["pendingAtClose"] <= len(work)
+                and not any(e["event"] in ("window-publication", "geometry-work", "window-output")
+                            for e in app.records[app.records.index(settlement) + 1:]),
+                f"Outstanding Viewer work: {settlement}")
+        run["work"] = settlement
+        if run["mode"] == "reverse-edited":
+            verify_courtyard_data(work[0], run["mode"])
+    if not detailed or run["mode"] == "reverse-edited":
+        require(not any(e["event"].startswith(("measurement-", "profile-", "window-profile"))
+                        for e in app.records), "Unexpected measurement or profile")
+    if run["mode"] == "reverse-edited":
+        require(not app.event("control") and all(e["draws"] == 0 for e in app.records
+                if e["event"] == "window-output"), "Fixed shot inherited interactive UI")
+
+
+def check_work(session, backend):
+    session.choose("fixed-shot", backend, "work-detailed", "favorite")
+    overviews = []
+    for trigger in ("run", "favorite.0"):
+        if overviews:
+            session.choose("work-none")
+        app = session.viewer("overview", backend, trigger, detailed=True)
+        session.finish(app)
+        overviews.append(verify_overview(app.records, backend))
+        setup = json.loads(session.settings.read_bytes())
         require(setup["last"] == setup["favorites"][0] and setup["last"]["mode"] == "overview"
                 and setup["last"]["geometryWork"] == "detailed"
                 and "workCapacity" not in setup["last"], "Detailed favorite not saved")
-        click_control(hub, log, "work-none", wait)
-        click_control(hub, log, "favorite.0", double=True)
-        window(4, "Viewer", '"status":"presented"').close()
-        hub = window(5, "Hub", "passes 2")
-        require(placement(hub) == saved, "Hub placement changed after Detailed relaunch")
-        hub.close()
-        return
-    if cross and case == "return":
-        # Launch a camera on the opposite backend and save the setup for a later double-click.
-        for name in ("fixed-shot", cross, "camera", "reverse-edited", "favorite"):
-            click_control(hub, log, name, wait)
-    click_control(hub, log, "run")
-    if case != "missing":
-        viewer = window(2, "Viewer", '"status":"presented"')
-        if cross and case == "return":
-            saved_request = json.loads((root / "origo-hub.json").read_text())
-            require(saved_request["last"] == saved_request["favorites"][0]
-                    and saved_request["last"]["mode"] == "reverse-edited"
-                    and saved_request["last"]["backend"].lower() == cross, "Setup not saved before entry")
-        if case == "quit":
-            check(post_thread(thread, WM_QUIT, 0, 0), "PostThreadMessageW (WM_QUIT)")
-            return
-        viewer.close()
-    hub = window(3, "Hub", "passes 2")
-    require(placement(hub) == saved, "Hub placement changed after Viewer")
-    if case == "missing":
-        current = log.read_text(errors="replace").partition("Hub run 3 begin Hub")[2]
-        require(any(" run-failure=" in line and " settings-warning=" in line
-                    for line in current.splitlines()), "Settings warning obscured the Viewer failure")
-        require((root / "origo-hub.json").read_text(encoding="utf-8") == "{",
-                "Hub replaced unreadable preferences")
-    if cross and case == "return":
-        click_control(hub, log, "vulkan" if cross == "d3d12" else "d3d12", wait)
-    click_control(hub, log, "clear", wait)
-    click_control(hub, log, "run")
-    sandbox = window(4, "Sandbox", "Swapchain generation 1:")
-    sandbox.resize(700, 420)
-    wait(lambda text: "Swapchain generation 2: 700x420" in text, "resized Sandbox")
-    if case == "missing":
-        # Only the temporary deployment is modified. The next Hub must stop on failure.
-        overlay = root / "shaders/DevtoolsOverlay/ImGui.orsc"
-        overlay.rename(overlay.with_suffix(".missing"))
-    sandbox.close()
-    if case != "missing":
-        hub = window(5, "Hub", "passes 2")
-        require(placement(hub) == saved, "Hub placement changed after Sandbox")
-        # A held key from the previous window cannot start a second run. A fresh Enter can.
-        frames = log.read_text(errors="replace").count("passes 2")
-        hub.enter(repeat=True)
-        wait(lambda text: text.count("passes 2") >= frames + 5,
-             "Hub frames after held Enter")
-        hub.enter()
-        window(6, "Sandbox", "Swapchain generation 1:").close()
-        hub = window(7, "Hub", "passes 2")
-        if cross:
-            click_control(hub, log, "favorite.0", double=True)
-            window(8, "Viewer", '"status":"presented"').close()
-            hub = window(9, "Hub", "passes 2")
-        hub.close()
+    session.hub.close()
+    return overviews
+
+
+def check_missing(session, root):
+    geometry = root / "shaders/SceneShaders/Geometry.orsc"
+    hidden = geometry.with_suffix(".missing")
+    geometry.rename(hidden)
+    session.choose("courtyard", session.backend, "pause")
+    session.launch("Viewer", session.backend, " ".join(
+        ["origo-viewer.exe", *viewer_arguments(session.backend, "courtyard", False)]), "run")
+    app = Driver(session.child, session.reader, False)
+    app.wait("failed Viewer", lambda: any("Hub run 2 end Viewer" in s for s in app.lines), 25)
+    device, = app.records
+    require(device["event"] == "device" and device["backend"] == session.backend,
+            "Failed Viewer used the wrong device")
+    session.runs[-1]["adapter"] = device["adapter"]["name"]
+    session.open_hub()
+    frame = session.frame()
+    require(" run-failure=" in frame and " settings-warning=" in frame,
+            "Settings warning obscured the Viewer failure")
+    require(session.settings.read_bytes() == b"{", "Hub replaced unreadable preferences")
+    hidden.rename(geometry)
+    session.choose("fixture")
+    recovered = session.viewer("raster-fixture", session.backend)
+    check_resize_and_input(recovered)
+    # The Viewer has loaded its shaders. Only the next Hub should fail.
+    overlay = root / "shaders/DevtoolsOverlay/ImGui.orsc"
+    overlay.rename(overlay.with_suffix(".missing"))
+    session.finish(recovered, hub_failure=True)
+    require(session.settings.read_bytes() == b"{", "Recovery replaced unreadable preferences")
+
+
+def settings_inputs(backend):
+    def request(mode):
+        return {"mode": mode, "backend": backend_name(backend), "adapter": "auto"}
+
+    def encode(last, favorites, version=1):
+        settings = {"version": version, "last": request(last), "otherAdapter": "luid:0123456789abcdef",
+                    "favorites": [request(mode) for mode in favorites]}
+        return json.dumps(settings, indent=3).encode() + b"\r\n"
+
+    viewer, console = "raster-fixture", "console-list"
+    retired = ("clear", "triangle", "menu")
+    for mode in retired:
+        yield mode, encode(mode, (viewer, console))
+    yield "mixed", encode(console, (viewer, *retired, console))
+    yield "broken", b'{"version":1,'
+    yield "unknown", encode(viewer, (console,), version=2)
+    yield "valid", encode(console, (viewer,))
+    yield "reopen", None
+
+
+def check_settings(session, case, original):
+    writable = case in ("valid", "reopen")
+    retired = not writable and case not in ("broken", "unknown")
+
+    def check_file():
+        require((" settings-warning=" in session.frame()) != writable, "Wrong settings warning")
+        if not writable:
+            require(session.settings.read_bytes() == original, "Read-only settings changed")
+
+    def blocked():
+        frame = session.frame()
+        require(" retired=" in frame and " preview=" not in frame, "Retired request was remapped")
+        session.enter()
+        session.choose("run")
+        require(" retired=" in session.frame(),
+                "Retired request launched or changed selection")
+        check_file()
+
+    def console(trigger):
+        session.launch("Console", session.backend,
+                       f"origo-hub.exe --backend {session.backend} --console list", trigger)
+        session.open_hub()
+        check_file()
+
+    check_file()
+    require(("retired" in read_tail(session.log, 0).partition("Hub run 1 begin")[0].lower()) == retired,
+            "Wrong retirement diagnostic")
+    if case in ("broken", "unknown"):
+        session.choose("console", session.backend, "list", "favorite")
+        console("run")
+    else:
+        if case == "mixed":
+            require(" preview=" in session.frame(), "Legal last request was suppressed")
+            for index in (1, 2, 3):
+                session.choose(f"favorite.{index}", double=True)
+                blocked()
+        elif retired:
+            blocked()
+        elif case == "valid":
+            session.choose("favorite")
+            console("enter")
+        app = session.viewer("raster-fixture", session.backend,
+                             "enter" if case == "reopen" else "favorite.0")
+        session.finish(app)
+        check_file()
+        if case == "mixed":
+            console("favorite.4")
+        elif case == "reopen":
+            console("favorite.1")
+        if writable:
+            saved = json.loads(session.settings.read_bytes())
+            require([r["mode"] for r in saved["favorites"]] == ["raster-fixture", "console-list"]
+                    and saved["last"] == saved["favorites"][int(case == "reopen")]
+                    and saved["otherAdapter"] == "luid:0123456789abcdef",
+                    "Viewer/Console settings did not persist")
+    session.hub.close()
+
+
+def deploy(hub, root, *, viewer=True):
+    exe = shutil.copy2(hub.resolve(), root)
+    folders = ["shaders/DevtoolsOverlay"]
+    if viewer:
+        folders.append("shaders/SceneShaders")
+    if (hub.parent / "D3D12").exists():
+        folders.append("D3D12")
+    for folder in folders:
+        shutil.copytree(hub.parent / folder, root / folder)
+    return exe
+
+
+@contextmanager
+def launch_hub(args, root, log, env, case, session_type=Handoff):
+    command = [root / args.hub.name, "--backend", args.backend, "--window-diagnostics"]
+    with log.open("wb") as output, log.open("rb") as reader, subprocess.Popen(
+            command, stdout=output, stderr=subprocess.STDOUT, env=env, cwd=args.output) as child:
+        try:
+            session = session_type(child, log, reader, root, args.backend)
+            yield session
+            code = child.wait(timeout=25)
+            require(code == int(case == "missing"), f"Unexpected exit {code}, see {log}")
+        finally:
+            if child.poll() is None:
+                child.kill()
+    verify_log(log, session.runs, args.strict_validation, root, case)
+
+
+def validation_env(strict):
+    if strict:
+        env = layer_environment(layer_settings("sync"))
+        env[D3D12_DEBUG_ENV] = "1"
+        return env
+
+
+def shot_backend(args):
+    if not args.cross_backend:
+        return args.backend
+    return "d3d12" if args.backend == "vulkan" else "vulkan"
 
 
 def run(args, case):
-    cross = ("d3d12" if args.backend == "vulkan" else "vulkan") if args.cross_backend else None
-    source = args.hub.parent
-    log = args.output / f"{case}.log"
-    env = None
-    if args.strict_validation:
-        env = layer_environment(layer_settings("sync"))
-        env[D3D12_DEBUG_ENV] = "1"
+    env = validation_env(args.strict_validation)
     with tempfile.TemporaryDirectory(dir=args.output) as temp:
-        # The Hub must work with no standalone executables and a different working directory.
+        # No standalone executables, user settings or current-directory assets.
         root = Path(temp)
-        exe = shutil.copy2(args.hub, root)
-        if (source / "D3D12").exists():
-            shutil.copytree(source / "D3D12", root / "D3D12")
-        ignore = shutil.ignore_patterns("Geometry.orsc") if case == "missing" else None
-        shutil.copytree(source / "shaders", root / "shaders", ignore=ignore)
+        deploy(args.hub, root)
+        settings = root / "origo-hub.json"
+        if case == "settings":
+            for name, original in settings_inputs(args.backend):
+                if original is not None:
+                    settings.write_bytes(original)
+                log = args.output / f"settings-{name}.log"
+                with launch_hub(args, root, log, env, name) as session:
+                    check_settings(session, name, original)
+                if original is not None and name != "valid":
+                    require(settings.read_bytes() == original, f"Overwrote {name} settings on exit")
+                print(f"Passed settings-{name} ({args.backend}), PID {session.child.pid}, {log}")
+            return
         if case == "missing":
-            # A persistent preferences warning must coexist with the Viewer error.
-            (root / "origo-hub.json").write_text("{", encoding="utf-8")
-        command = [exe, "--backend", args.backend, "--window-diagnostics"]
-        with log.open("wb") as stream, subprocess.Popen(
-                command, stdout=stream, stderr=subprocess.STDOUT, env=env, cwd=args.output) as child:
-            try:
-                drive(child, log, case, root, cross, args.backend)
-                code = child.wait(timeout=25)
-                require(code == int(case == "missing"), f"Unexpected exit {code}, see {log}")
-            finally:
-                if child.poll() is None:
-                    child.kill()
-        overviews = verify_log(log.read_text(encoding="utf-8", errors="replace"), case,
-                               args.backend, args.strict_validation, cross, root)
+            settings.write_bytes(b"{")
+        backend = shot_backend(args)
+        with launch_hub(args, root, args.output / f"{case}.log", env, case) as session:
+            if case == "return":
+                session.reenter(backend)
+            elif case == "work":
+                overviews = check_work(session, backend)
+            elif case == "missing":
+                check_missing(session, root)
+            elif case == "quit":
+                session.choose("courtyard", args.backend, "pause")
+                session.finish(session.viewer("courtyard", args.backend), quit=True)
         if case == "work":
-            standalone = standalone_overview(args, env)
+            standalone = standalone_overview(args, backend, env)
             require(overviews == [standalone, standalone],
                     "Hub and standalone Viewer differ in adapter, view or detailed GPU results")
-        print(f"Passed {case} ({args.backend}), PID {child.pid}, {log}")
+        print(f"Passed {case} ({args.backend}), PID {session.child.pid}, {session.log}")
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_options(parser):
     parser.add_argument("--hub", type=Path, required=True)
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--strict-validation", action="store_true")
     parser.add_argument("--cross-backend", action="store_true",
-                        help="also run a fixed camera and a favorite on the other backend")
+                        help="use the other backend for fixed shots, then return to the original")
+
+
+if __name__ == "__main__":
+    cases = ("return", "missing", "quit", "work", "settings")
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_options(parser)
+    parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--case", choices=cases, action="append", help="repeat to select cases (default: all)")
     options = parser.parse_args()
     options.output = options.output.resolve()
     options.output.mkdir(parents=True, exist_ok=True)
-    for scenario in ("return", "missing", "quit", "work"):
+    for scenario in options.case or cases:
         run(options, scenario)

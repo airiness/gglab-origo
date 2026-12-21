@@ -32,9 +32,9 @@ namespace origo::hub
 
     private:
         void RecordControl(const char* name);
-        void Select(const Request& request);
+        void Select(const SavedRequest& selection);
         void ChangeBackend(rhi::BackendKind backend);
-        Request Current() const;
+        SavedRequest Current() const;
         bool Navigation(float width, float height);
         float DeviceFields(float x, float width);
         float ViewerFields(float x, float width, float top);
@@ -44,6 +44,7 @@ namespace origo::hub
         bool m_Background;
         std::vector<HubControl> m_Controls;
         Request m_Draft;
+        std::string m_RetiredMode;
         std::optional<rhi::AdapterRequest> m_OtherAdapter;
         Choice m_Shot = Choice::Overview;
         Choice m_Console = Choice::List;

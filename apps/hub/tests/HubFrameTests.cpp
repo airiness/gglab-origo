@@ -91,9 +91,10 @@ namespace origo::hub
             app::ImGuiSession ui(fixture.GetDevice(), shader);
             ui.UploadFont();
             Preferences preferences;
-            preferences.saved.last.choice = Choice::Clear;
+            const Request restored{Choice::Fixture};
+            preferences.saved.last = restored;
             HubUi panel(preferences, false);
-            const LastRun last{preferences.saved.last, {.exitCode = 0}};
+            const LastRun last{restored, {.exitCode = 0}};
             const auto draw = [&]
             {
                 ui.BeginFrame({864, 584});
@@ -103,105 +104,223 @@ namespace origo::hub
             };
             Require(!draw() && !draw(), "returning to Hub must wait for input");
             ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
-            Require(draw() == preferences.saved.last, "Enter must activate the restored selection");
+            Require(draw() == restored, "Enter must activate the restored selection");
         }
 
-        void CheckCopy(const std::vector<std::byte>& shader)
+        struct PanelInput
         {
             std::string clipboard;
-            rhi::test::TestDevice fixture(kUiBindings, true);
-            app::ImGuiSession ui(fixture.GetDevice(), shader);
-            ui.UploadFont();
-            // Keep the test independent of the desktop and its clipboard contents.
-            auto& platform = ImGui::GetPlatformIO();
-            platform.Platform_ClipboardUserData = &clipboard;
-            platform.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text)
+            rhi::test::TestDevice fixture{kUiBindings, true};
+            app::ImGuiSession ui;
+            HubUi panel;
+            std::optional<LastRun> last;
+            std::vector<Request> launches;
+
+            PanelInput(const std::vector<std::byte>& shader, Preferences& preferences)
+                : ui(fixture.GetDevice(), shader), panel(preferences, true)
             {
-                *static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData) =
-                    text;
-            };
-            platform.Platform_GetClipboardTextFn = [](ImGuiContext*)
+                ui.UploadFont();
+                // Keep the test independent of the desktop and its clipboard contents.
+                auto& platform = ImGui::GetPlatformIO();
+                platform.Platform_ClipboardUserData = &clipboard;
+                platform.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text)
+                {
+                    *static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData) =
+                        text;
+                };
+                platform.Platform_GetClipboardTextFn = [](ImGuiContext*)
+                {
+                    return static_cast<std::string*>(
+                               ImGui::GetPlatformIO().Platform_ClipboardUserData)
+                        ->c_str();
+                };
+                // Paired clicks on the same row must not depend on machine speed.
+                ImGui::GetIO().MouseDoubleClickTime = 60;
+            }
+
+            bool Visible(const char* name) const
             {
-                return static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData)
-                    ->c_str();
-            };
-            Preferences preferences;
-            preferences.directory = "C:/Origo's lab/Debug";
-            preferences.saved.last.choice = Choice::ReverseEdited;
-            preferences.saved.last.diagnostics = true;
-            preferences.warning = "Settings are read-only";
-            const LastRun last{preferences.saved.last,
-                               {.exitCode = 1, .stage = "shader", .error = "Missing shader"}};
-            HubUi panel(preferences, true);
-            const auto control = [&](const char* name)
+                const auto controls = panel.GetControls();
+                return std::ranges::find(controls, name, &HubControl::name) != controls.end();
+            }
+
+            HubControl Control(const char* name) const
             {
                 const auto controls = panel.GetControls();
                 const auto found = std::ranges::find(controls, name, &HubControl::name);
-                Require(found != controls.end(), "Expected a visible Hub control");
+                Require(found != controls.end(), std::string("Missing Hub control: ") + name);
                 return *found;
-            };
-            const auto draw = [&]
+            }
+
+            void Draw()
             {
                 ui.BeginFrame({864, 584});
-                Require(!panel.Draw("Vulkan", "Test adapter", last),
-                        "Copy must not launch a window");
+                const auto request = panel.Draw("Vulkan", "Test adapter", last);
                 ImGui::Render();
-            };
-            const auto checkHiddenCapacity = [&]
+                if (request)
+                {
+                    launches.push_back(*request);
+                }
+            }
+
+            void Click(const char* name)
             {
-                const auto isCapacityControl = [](const HubControl& item)
-                { return item.name == "work-auto" || item.name == "work-capacity"; };
-                Require(std::ranges::none_of(panel.GetControls(), isCapacityControl),
-                        "capacity controls must be hidden when geometry work is disabled");
-            };
-            draw();
-            checkHiddenCapacity();
-            auto& io = ImGui::GetIO();
-            const auto click = [&](const char* name)
-            {
-                const auto item = control(name);
+                auto& io = ImGui::GetIO();
+                const auto item = Control(name);
                 io.AddMousePosEvent((item.left + item.right) * 0.5f,
                                     (item.top + item.bottom) * 0.5f);
                 io.AddMouseButtonEvent(0, true);
-                draw();
+                Draw();
                 io.AddMouseButtonEvent(0, false);
-                draw();
+                Draw();
+            }
+
+            void Enter()
+            {
+                ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+                Draw();
+                ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+                Draw();
+            }
+        };
+
+        void CheckCopy(const std::vector<std::byte>& shader)
+        {
+            Preferences preferences;
+            preferences.directory = "C:/Origo's lab/Debug";
+            const Request shot{.choice = Choice::ReverseEdited, .diagnostics = true};
+            preferences.saved.last = shot;
+            preferences.warning = "Settings are read-only";
+            PanelInput input(shader, preferences);
+            input.last =
+                LastRun{shot, {.exitCode = 1, .stage = "shader", .error = "Missing shader"}};
+            const auto checkHiddenCapacity = [&]
+            {
+                Require(!input.Visible("work-auto") && !input.Visible("work-capacity"),
+                        "capacity controls must be hidden when geometry work is disabled");
             };
-            click("copy");
-            const auto failure = control("run-failure");
-            const auto notice = control("copy-notice");
-            const auto warning = control("settings-warning");
+            input.Draw();
+            checkHiddenCapacity();
+            input.Click("copy");
+            const auto failure = input.Control("run-failure");
+            const auto notice = input.Control("copy-notice");
+            const auto warning = input.Control("settings-warning");
             Require(failure.left < failure.right && failure.right < notice.left &&
                         notice.right < warning.left,
                     "status messages overlap");
-            Require(clipboard ==
-                        MakeCommand(preferences.saved.last).CopyText(preferences.directory),
+            const auto expected = MakeCommand(shot).CopyText(preferences.directory);
+            Require(input.clipboard == expected,
                     "Copy did not receive the standalone launch command");
-            click("work-statistics");
-            click("work-auto");
-            click("copy");
-            Require(clipboard.find("'--geometry-work' '0'") != std::string::npos,
+            input.Click("work-statistics");
+            input.Click("work-auto");
+            input.Click("copy");
+            Require(input.clipboard.find("'--geometry-work' '0'") != std::string::npos,
                     "explicit zero capacity was not copied");
-            click("work-detailed");
-            click("copy");
-            Require(clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
+            input.Click("work-detailed");
+            input.Click("copy");
+            Require(input.clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
                     "switching inspection lost the explicit capacity");
-            click("clear");
-            click("copy");
-            Require(clipboard.find("--geometry-work") == std::string::npos,
-                    "Viewer options leaked into Sandbox");
-            click("fixed-shot");
-            click("work-none");
+            input.Click("console");
+            input.Click("watch");
+            input.Click("copy");
+            Require(input.clipboard == MakeCommand({Choice::Watch}).CopyText(preferences.directory),
+                    "Viewer options leaked into Console");
+            input.Click("fixed-shot");
+            input.Click("work-none");
             checkHiddenCapacity();
-            click("copy");
-            Require(clipboard ==
-                        MakeCommand(preferences.saved.last).CopyText(preferences.directory),
+            input.Click("copy");
+            Require(input.clipboard == expected,
                     "disabling inspection changed the original launch command");
-            click("work-detailed");
-            control("work-capacity");
-            click("copy");
-            Require(clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
+            input.Click("work-detailed");
+            input.Click("work-capacity");
+            input.Enter();
+            input.Click("copy");
+            Require(input.clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
                     "re-enabling inspection lost the explicit capacity");
+            Require(input.launches.empty(), "editing or copying launched a window");
+        }
+
+        void CheckUnavailable(const std::vector<std::byte>& shader)
+        {
+            Preferences preferences;
+            preferences.saved.last =
+                Request{.choice = Choice::Fixture, .work = WorkMode::Detailed, .workCapacity = 8};
+            PanelInput input(shader, preferences);
+            input.Draw();
+            input.Draw();
+            input.Enter();
+            input.Click("run");
+            input.Click("copy");
+            Require(input.Visible("unavailable") && !input.Visible("preview") &&
+                        input.launches.empty() && input.clipboard.empty(),
+                    "invalid work capacity was exported or launched");
+            input.Click("fixed-shot");
+            input.Click("copy");
+            input.Click("run");
+            const Request shot{
+                .choice = Choice::Overview, .work = WorkMode::Detailed, .workCapacity = 8};
+            Require(input.Visible("preview") && input.launches == std::vector<Request>{shot} &&
+                        input.clipboard == MakeCommand(shot, true).CopyText(preferences.directory),
+                    "selecting a compatible shot did not restore the detailed request");
+        }
+
+        void CheckRetiredSelection(const std::vector<std::byte>& shader)
+        {
+            const Request shot{
+                .choice = Choice::ReverseEdited, .work = WorkMode::Detailed, .workCapacity = 8};
+            const Request console{Choice::Interactive};
+            for (const auto* mode : {"clear", "triangle", "menu"})
+            {
+                Preferences preferences;
+                preferences.writable = false;
+                preferences.warning = "Settings contain retired modes";
+                const Retired retired{mode, shot.backend, {}};
+                preferences.saved = {retired, rhi::AdapterLuid{7}, {shot, retired, console}};
+                const auto saved = preferences.saved;
+                PanelInput input(shader, preferences);
+                input.Draw();
+                input.Draw();
+                Require(!input.Visible("clear") && !input.Visible("triangle") &&
+                            !input.Visible("menu") && input.Visible("fixture") &&
+                            input.Visible("settings-warning") && input.Visible("retired") &&
+                            !input.Visible("preview"),
+                        "unexpected modes on restored Hub");
+                input.Enter();
+                input.Click("run");
+                input.Click("copy");
+                input.Click("favorite");
+                Require(input.launches.empty() && input.clipboard.empty() &&
+                            preferences.saved == saved,
+                        "retired last was reinterpreted as an active request");
+
+                input.Click("favorite.0");
+                input.Click("copy");
+                Require(input.Visible("preview") && input.Visible("settings-warning") &&
+                            input.clipboard ==
+                                MakeCommand(shot, true).CopyText(preferences.directory),
+                        "valid favorite could not be copied");
+                input.clipboard = "unchanged";
+                input.Click("favorite.1");
+                input.Click("favorite.1");
+                input.Enter();
+                input.Click("run");
+                input.Click("copy");
+                Require(input.Visible("retired") && !input.Visible("preview") &&
+                            !input.Visible("copy-notice") && input.clipboard == "unchanged" &&
+                            input.launches.empty(),
+                        "retired favorite reused the previous command");
+
+                input.Click("fixture");
+                // The previous shot's capacity exceeds the fixture limit.
+                input.Click("work-none");
+                input.Click("run");
+                input.Click("favorite.2");
+                input.Click("favorite.2");
+                Require(
+                    input.launches == std::vector<Request>{{Choice::Fixture}, console} &&
+                        preferences.saved == saved && input.Visible("settings-warning"),
+                    "valid mode or mixed favorite did not run exactly once with its own options");
+            }
         }
 
         void CheckRecordingFailure(const std::vector<std::byte>& shader)
@@ -439,6 +558,8 @@ try
     hub::CheckFontCancellation(shader);
     hub::CheckReturnFocus(shader);
     hub::CheckCopy(shader);
+    hub::CheckUnavailable(shader);
+    hub::CheckRetiredSelection(shader);
     hub::CheckRecordingFailure(shader);
     hub::CheckRebuildPolicy(shader);
     hub::CheckWindow(shader);

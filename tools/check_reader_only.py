@@ -75,7 +75,7 @@ def run_check(source, build, provider, executable, test, option):
          "-DCMAKE_BUILD_TYPE=Release", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
          f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={provider.as_posix()}",
          "-DORIGO_ENABLE_VULKAN=OFF", "-DORIGO_ENABLE_D3D12=OFF",
-         "-DORIGO_BUILD_SANDBOX=OFF", "-DORIGO_BUILD_SHADERC=OFF",
+         "-DORIGO_BUILD_SHADERC=OFF",
          "-DORIGO_BUILD_SHADER_SAMPLE=OFF", "-DORIGO_SHADER_PROFILES=",
          "-DORIGO_SHADERC_EXECUTABLE=", option],
         check=True,

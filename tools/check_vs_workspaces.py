@@ -1,4 +1,4 @@
-"""Check the generated All and Viewer solutions and the four open-vs filters."""
+"""Check the All and Viewer solutions and their open-vs filters for a Windows development preset."""
 
 import argparse
 import json
@@ -6,6 +6,23 @@ from pathlib import Path, PureWindowsPath
 import xml.etree.ElementTree as ET
 
 from generate_vs_filter import WORKSPACES, read_sln, read_slnx, select_projects
+
+
+# A filter can match its solution even if a check was omitted or put in the wrong folder.
+MODULE_CHECKS = {
+    "rhi": {
+        "origo-rhi-readback-tests",
+        "origo-rhi-contract-tests",
+        "origo-rhi-swapchain-tests",
+        "origo-rhi-triangle-tests",
+    },
+    "rendergraph": {
+        "origo-rendergraph-triangle-tests",
+        "origo-rendergraph-timing-tests",
+        "origo-rendergraph-execution-tests",
+    },
+}
+TRIANGLE_DEPENDENCIES = {"origo_triangle_test_support", "origo-triangle-runtime-shader"}
 
 
 def require(condition, message):
@@ -24,7 +41,19 @@ def check_applications(source, paths, expected):
         require(exe in paths, f"{source}: missing {exe}")
 
 
+def check_module_filter(path, selected, workspace):
+    targets = {project.stem.casefold() for project in selected}
+    missing = (MODULE_CHECKS[workspace] | TRIANGLE_DEPENDENCIES) - targets
+    require(not missing, f"{path}: missing projects {sorted(missing)}")
+    # The comparison runner uses two independently built programs.
+    other = "rendergraph" if workspace == "rhi" else "rhi"
+    unwanted = f"origo-{other}-triangle-tests"
+    require(unwanted not in targets, f"{path}: unexpected dependency on {unwanted}")
+
+
 def check_solution(solution, startup, workspaces):
+    retired = solution.with_suffix(".Sandbox.slnf")
+    require(not retired.exists(), f"{retired}: retired filter; use a clean build directory")
     if solution.suffix == ".slnx":
         projects, folders = read_slnx(solution)
         defaults = [PureWindowsPath(item.attrib["Path"]) for item in
@@ -35,12 +64,16 @@ def check_solution(solution, startup, workspaces):
         defaults = list(projects)[:1]
     expected = PureWindowsPath("apps", startup, f"origo-{startup}.vcxproj")
     require(defaults == [expected], f"{solution}: expected startup {expected}, got {defaults}")
-    apps = {"hub", "viewer", "sandbox"} if startup == "hub" else {"viewer"}
+    apps = {"hub", "viewer"} if startup == "hub" else {"viewer"}
     check_applications(solution, projects, apps)
     if startup == "hub":
-        # Building just Hub must also deploy both standalone commands.
+        # Building just Hub must deploy the standalone Viewer without building tests.
         closure = select_projects(projects, folders, expected.name, None)
-        check_applications(expected, {PureWindowsPath(path) for path in closure}, apps)
+        dependencies = {PureWindowsPath(path) for path in closure}
+        check_applications(expected, dependencies, apps)
+        for project, folder in folders.items():
+            if project in dependencies and folder.parts and folder.parts[0].casefold() == "tests":
+                raise ValueError(f"{expected}: unexpected test dependency {project}")
     print(f"{solution}: {len(projects)} projects, startup {expected.stem}")
 
     for workspace in workspaces:
@@ -50,6 +83,8 @@ def check_solution(solution, startup, workspaces):
         require(data["path"] == solution.name, f"{path}: wrong base solution")
         selected = {PureWindowsPath(item) for item in data["projects"]}
         check_applications(path, selected, {workspace} if workspace in apps else set())
+        if workspace in MODULE_CHECKS:
+            check_module_filter(path, selected, workspace)
         closure = select_projects(projects, folders, primary, tests)
         require(selected == {PureWindowsPath(item) for item in closure},
                 f"{path}: stale filter, regenerate the {name} workspace")
@@ -65,7 +100,7 @@ def main():
         parser.error("expected a .sln or .slnx solution")
     viewer = solution.parent.with_name(solution.parent.name + "-viewer") / solution.name
     try:
-        check_solution(solution, "hub", ("sandbox", "rhi", "rendergraph"))
+        check_solution(solution, "hub", ("rhi", "rendergraph"))
         check_solution(viewer, "viewer", ("viewer",))
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         parser.exit(1, f"{error}\n")

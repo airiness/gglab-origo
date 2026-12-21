@@ -9,7 +9,6 @@ import xml.etree.ElementTree as ET
 
 
 WORKSPACES = {
-    "sandbox": ("Sandbox", "origo-sandbox.vcxproj", None),
     "viewer": ("Viewer", "origo-viewer.vcxproj", PureWindowsPath("Tests/Viewer")),
     "rhi": ("RHI", "origo_rhi.vcxproj", PureWindowsPath("Tests/RHI")),
     "rendergraph": ("RenderGraph", "origo_rendergraph.vcxproj", PureWindowsPath("Tests/RenderGraph")),
@@ -133,10 +132,18 @@ def write_filter(output, content):
             temporary.unlink(missing_ok=True)
 
 
+def workspace_name(value):
+    if value.casefold() == "sandbox":
+        raise argparse.ArgumentTypeError(
+            "the Sandbox workspace is retired; use rhi or rendergraph for graphics checks"
+        )
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("solution", type=Path, help="path to Origo.sln or Origo.slnx")
-    parser.add_argument("workspace", nargs="?", choices=WORKSPACES, default="sandbox")
+    parser.add_argument("workspace", type=workspace_name, choices=WORKSPACES)
     args = parser.parse_args()
     solution = args.solution
     readers = {".sln": read_sln, ".slnx": read_slnx}

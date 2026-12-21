@@ -20,9 +20,6 @@ namespace origo::hub
         Reverse,
         ReverseEdited,
         Fixture,
-        Clear,
-        Triangle,
-        Menu,
         List,
         Interactive,
         Watch
@@ -53,13 +50,12 @@ namespace origo::hub
 
     [[nodiscard]] bool IsConsole(Choice choice);
     [[nodiscard]] const char* ApplicationName(Choice choice);
-    [[nodiscard]] bool IsViewer(Choice choice);
     [[nodiscard]] bool IsShot(Choice choice);
     [[nodiscard]] const char* Title(Choice choice);
     [[nodiscard]] const char* BackendName(rhi::BackendKind backend);
     [[nodiscard]] bool Available(rhi::BackendKind backend);
 
-    // Window entry points consume the exported arguments. Console tasks use the typed
+    // Viewer consumes the exported arguments. Console tasks use the typed
     // request directly and export an equivalent standalone Hub invocation.
     struct Command
     {

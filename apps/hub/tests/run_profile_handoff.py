@@ -1,24 +1,20 @@
 """Exercise the real profiler across in-process Hub handoffs on a Windows desktop."""
 
 import argparse
-import copy
 import hashlib
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
-import time
 
-from run_handoff import click_control, require
+from run_handoff import (
+    Handoff, add_options, deploy, launch_hub, require, shot_backend, validation_env,
+)
 from run_measurement import verify
 from run_window_check import Driver
-from viewer_test_support import validation_environment, validation_evidence
-from tools.win32_window import WM_KILLFOCUS, WM_SETFOCUS, Win32Window
-from tools.window_checks import WindowDriver
+from tools.win32_window import WM_KILLFOCUS, WM_SETFOCUS
 
 
-def verify_report(path, review):
+def verify_report(path, review, app, scene, mode):
     doc = json.loads(path.read_bytes())
     h, s = doc["header"], doc["summary"]
     doc["members"].reverse()
@@ -30,21 +26,45 @@ def verify_report(path, review):
             and all(s[key]["count"] == review[label] for key, label in (
                 ("sceneNs", "scene"), ("outputNs", "output"), ("effectiveItems", "work"),
                 ("sceneNsPerEffectiveItem", "nonzeroWork"))), "UI and export disagree")
-    for mutation in ("point", "coverage"):
-        bad = copy.deepcopy(doc)
-        if mutation == "point":
-            bad["members"][0]["producerPoint"] = bad["members"][0]["outputGraph"]["point"]
-        else:
-            bad["summary"]["sceneAndWork"] += 1
+    workload = h["workload"]
+    require(h["device"] == app.event("device") and h["mode"] == mode
+            and h["requireOutputTime"] and h["requireWork"]
+            and workload["event"] == "viewer-window" and workload["scene"] == scene
+            and workload["inspection"] == "Detailed" and workload["capacity"] is None
+            and all(int(workload[k]) == review[k] for k in ("startSequence", "firstWarmup", "firstMember")),
+            "Export belongs to a different configuration or collection")
+    # A consistent report from another launch can still pass independent recomputation.
+    # Match its rows to this window's actual publications, queue points and deliveries.
+    frames = {e["sequence"]: e for e in app.records if e["event"] == "window-publication"}
+    outputs = {e["sceneSubmissionSequence"]: e for e in app.records if e["event"] == "window-output"}
+    deliveries = {e["sequence"]: e for e in app.records if e["event"] == "geometry-work"}
+    for member in doc["members"]:
+        sequence = int(member["sequence"])
+        frame, output, work = frames[sequence], outputs[sequence], deliveries[sequence]
+        require(sequence > review["startSequence"] and int(member["scene"]) == frame["scene"]
+                and int(member["revision"]) == frame["revision"]
+                and int(member["sceneGraph"]["point"]) == frame["point"]
+                and int(member["outputGraph"]["point"]) == output["outputSubmissionPoint"]
+                and int(member["color"]) == frame["colorRevision"]
+                and member["worldToView"] == frame["worldToView"]
+                and all(member["work"][k] == work[k + "Count"] for k in ("requested", "effective", "dropped")),
+                f"Member {sequence} differs from the live Viewer")
+    member = doc["members"][0]
+    for target, key, replacement in ((member, "producerPoint", member["outputGraph"]["point"]),
+                                     (s, "sceneAndWork", s["sceneAndWork"] + 1)):
+        original = target[key]
+        target[key] = replacement
         try:
-            verify(bad)
+            verify(doc)
         except ValueError:
             continue
-        raise ValueError(f"accepted modified {mutation}")
+        finally:
+            target[key] = original
+        raise ValueError(f"accepted modified {key}")
     return doc
 
 
-class Courtyard(Driver):
+class ProfileViewer(Driver):
     def latest(self, name="profile-ui"):
         self.collect()
         return next(e for e in reversed(self.records) if e["event"] == name)
@@ -62,15 +82,12 @@ class Courtyard(Driver):
         self.wait_frames(len(self.records), name)
         return self.latest()
 
-    def open(self, backend):
-        self.wait("Viewer window", self.window.find)
-        self.wait("courtyard", lambda: self.event("window-publication", match=lambda e: e["sequence"] >= 12))
-        require(self.event("device")["backend"] == backend and self.window.client_extent() == (1000, 780),
-                "unexpected Viewer run")
+    def open(self):
+        self.wait_frames(len(self.records), "restored layout")
         self.click("Profiler")
         self.wait("compact", lambda: self.event("profile-ui"))
         initial = self.latest()
-        require(initial["selection"] == "Live" and not initial["operation"]
+        require(initial["selection"] == "Live" and not initial["operation"] and not initial["popup"]
                 and initial["scenePass"] is None and initial["outputPass"] is None
                 and not initial["recording"] and not initial["history"] and not initial["tracked"],
                 "Viewer inherited a previous session")
@@ -79,7 +96,7 @@ class Courtyard(Driver):
         self.click("All")
         self.click("Apply recording")
         self.wait("rolling history", lambda: self.event("profile-ui", match=lambda e: e["history"] >= 24))
-        return self.latest()
+        return initial
 
     def graphs(self):
         # A right click holds the completed maximum in the track, before the next history update.
@@ -123,7 +140,7 @@ class Courtyard(Driver):
                 and live["sequence"] > graph["sequence"], "tracking did not follow live submissions")
         return {"high": high, "retained": graph, "graph": publication, "freezes": freezes, "live": live}
 
-    def measurements(self, root, *, compare=True):
+    def measurements(self, root, scene, *, compare):
         run = self.latest()["run"]
         start = self.click("Measure")
         self.wait("measurement controls", lambda: self.event(
@@ -133,6 +150,7 @@ class Courtyard(Driver):
         self.click("Require work")
         self.click("Output time")
         runs = []
+        reference = None
         for mode in (("graph", "all") if compare else ("graph",)):
             if runs:
                 start = len(self.records)
@@ -143,16 +161,26 @@ class Courtyard(Driver):
             start = len(self.records)
             self.click("Start measurement")
             review = self.wait(mode, lambda: self.event("measurement-review", start), 40)
-            require(review["run"] == run and review["success"] and review["joint"] == 300,
+            started = self.event("measurement-start", start)
+            require(started and started["sequence"] == review["startSequence"]
+                    and review["run"] == run and review["success"] and review["joint"] == 300,
                     "wrong Viewer run or incomplete measurement")
             self.wait_frames(len(self.records), "review")
             self.click("Export JSON")
             exported = self.wait("export", lambda: self.event("measurement-export", start))
             path = Path(exported["path"])
-            require(path.parent == root, "unexpected export directory")
-            doc = verify_report(path, review)
-            h, s = doc["header"], doc["summary"]
-            require(h["mode"] == mode and h["workload"]["scene"] == "courtyard", "wrong configuration")
+            require(path.parent == root and exported["success"] and exported["members"] == review["members"]
+                    and path.name == f"origo-measurement-{run}-{review['cutoff']}.json",
+                    "Export was not written for the active run and cutoff")
+            doc = verify_report(path, review, self, scene, mode)
+            s = doc["summary"]
+            if compare:
+                signature = [[m[k] for k in ("extent", "revision", "worldToView", "verticalFovRadians",
+                                              "draws", "triangles", "tableBytes")] +
+                             [m["work"][k] for k in ("requested", "effective", "dropped")]
+                             for m in doc["members"]]
+                require(reference is None or signature == reference, "workload changed between measurements")
+                reference = signature
             self.wait_frames(len(self.records), "review saved")
             clicks = []
             for label, rank in (("P50", "p50"), ("P95", "p95"), ("Max", "max")):
@@ -161,20 +189,12 @@ class Courtyard(Driver):
                 selection = self.latest("measurement-selection")
                 row = next(r for r in doc["members"] if int(r["operation"]) == expected)
                 require(selection["operation"] == expected and selection["sceneNs"] == s["sceneNs"][rank]
+                        and selection["sequence"] == int(row["sequence"])
                         and selection["scenePoint"] == int(row["sceneGraph"]["point"]),
                         "selected the wrong frozen member")
                 clicks.append(selection)
             runs.append({"mode": mode, "review": review, "selections": clicks,
                          "exportNs": exported["exportNs"], "file": path.name})
-
-        def signature(run):
-            doc = json.loads((root / run["file"]).read_bytes())
-            return [[m[k] for k in ("extent", "revision", "worldToView", "verticalFovRadians",
-                                     "draws", "triangles", "tableBytes")] +
-                    [m["work"][k] for k in ("requested", "effective", "dropped")]
-                    for m in doc["members"]]
-        if compare:
-            require(signature(runs[0]) == signature(runs[1]), "workload changed between measurements")
         return runs
 
     def input_matrix(self):
@@ -244,9 +264,13 @@ def verify_graph(proof):
 
 def verify_history(driver, proof):
     rows = [e for e in driver.records if e["event"] == "window-profile"]
+    first = driver.event("profile-ui", match=lambda e: e["history"] == 1)
+    require(first and rows and rows[0]["operation"] == first["operation"],
+            f"Initial peak candidates missing from {len(rows)} shutdown records")
     for name in ("high", "retained"):
         target = proof[name]
-        row = next(e for e in rows if e["operation"] == target["operation"])
+        row = next((e for e in rows if e["operation"] == target["operation"]), None)
+        require(row, f"Missing {name} operation {target['operation']} in {len(rows)} shutdown records")
         publication = driver.event("window-publication", match=lambda e: e["sequence"] == row["sequence"])
         require(publication and publication["point"] == row["scenePoint"]
                 and publication["verticalFovRadians"] == row["fov"]
@@ -268,50 +292,53 @@ def verify_history(driver, proof):
     require(not any(e["pending"] for e in rows), "Viewer closed with outstanding deliveries")
 
 
-class Handoff:
-    def __init__(self, child, log, backend):
-        self.child = child
-        self.log = log
-        self.backend = backend
-        self.number = 0
-        self.thread = None
+class ProfileHandoff(Handoff):
+    driver = ProfileViewer
+    detailed = True
 
-    def wait(self, predicate, name):
-        end = time.monotonic() + 24
-        while not predicate(self.log.read_text(errors="replace")):
-            require(self.child.poll() is None and time.monotonic() < end, "waiting for " + name)
-            time.sleep(.04)
+    def exercise(self, app, mode, returning):
+        run = self.runs[-1]
+        if mode == "reverse-edited":
+            # Fixed shots have neither a panel nor a recording. The shared handoff
+            # still checks the new scene, work deliveries, resize and shutdown.
+            self.finish(app)
+            return
 
-    def window(self, app, marker):
-        self.number += 1
-        current = Win32Window(self.child.pid, "Origo" + app + "Window")
-        start = f"Hub run {self.number} begin {app}"
-        self.wait(lambda text: marker in text.partition(start)[2] and current.find(), start)
-        thread = current.thread_id()
-        require(thread and (not self.thread or thread == self.thread), "changed UI thread")
-        self.thread = thread
-        return current
+        initial = app.open()
+        identity = app.latest()["run"]
+        require(identity and not any(r.get("profileRun") == identity for r in self.runs),
+                f"Reused profile run {identity}")
+        run.update(profileRun=identity, initial=initial)
+        first = mode == "courtyard" and not returning
+        if first:
+            run["inspection"] = app.graphs()
+            verify_graph(run["inspection"])
+        # The first window must still have the peak and captured graph in its rolling
+        # history at shutdown. Compare Graph and All in the fresh courtyard instead.
+        run["measurements"] = app.measurements(self.log.parent, mode, compare=returning)
+        if first:
+            run["idle"] = app.input_matrix()
+            self.interrupt(app, run)
+            verify_history(app, run["inspection"])
+        else:
+            self.finish(app)
 
-    def launch(self, reader, *controls):
-        hub = self.window("Hub", "passes 2")
-        for name in controls:
-            click_control(hub, self.log, name, self.wait)
-        reader.seek(0, 2)
-        click_control(hub, self.log, "run")
-        if controls[0] == "menu":
-            window = self.window("Sandbox", "presented output")
-            return WindowDriver(self.child, reader, window, "ORIGO_SANDBOX ",
-                                frame_event="profile-ui", frames_per_action=5, poll_interval=0.01)
-        self.window("Viewer", '"status":"presented"')
-        return Courtyard(self.child, reader, False)
+        settled, = [e for e in app.records if e["event"] == "profile-settlement"]
+        rows = [e for e in app.records if e["event"] == "window-profile"]
+        require(settled["run"] == identity and not settled["pending"] and not settled["rejected"]
+                and settled["retained"] == len(rows) and rows and not any(e["pending"] for e in rows)
+                and all(e["run"] == identity for e in app.records if e["event"] in (
+                    "window-profile", "measurement-review") or (e["event"] == "profile-ui" and e["operation"])),
+                f"Unsettled or foreign profile history for run {identity}")
+        expected = ["measurement-start", "measurement-review", "measurement-export"] * len(run["measurements"])
+        if first:
+            expected.extend(("measurement-start", "measurement-review"))
+        require([e["event"] for e in app.records if e["event"].startswith("measurement-")
+                 and e["event"] != "measurement-selection"] == expected,
+                f"Unexpected measurement task in run {identity}")
+        run["settled"] = settled
 
-    def viewer(self, reader, root):
-        app = self.launch(reader, "courtyard", self.backend, "pause", "work-detailed")
-        app.open(self.backend)
-        proof = app.graphs()
-        verify_graph(proof)
-        proof["comparisons"] = app.measurements(root)
-        proof["idle"] = app.input_matrix()
+    def interrupt(self, app, run):
         # Close during a fresh collection, not just while looking at a completed report.
         start = app.click("Profiler")
         # Measure moves from the expanded history to the compact panel after reopening.
@@ -323,121 +350,39 @@ class Handoff:
         app.wait("collecting", lambda: app.event("control", start, lambda e: e["name"] == "Stop measurement"))
         app.wait_frames(len(app.records), "members before close")
         require(not app.event("measurement-review", start), "measurement finished before close")
-        app.window.close()
-        proof["settled"] = app.wait("Viewer settlement", lambda: app.event("profile-settlement"))
+        self.finish(app)
         closing = app.event("measurement-review", start)
-        require(closing and closing["run"] == proof["high"]["run"] == proof["settled"]["run"]
+        require(closing and closing["run"] == run["profileRun"]
+                and closing["startSequence"] == app.event("measurement-start", start)["sequence"]
                 and not closing["success"] and 0 < closing["members"] < 300
                 and not app.event("measurement-export", start),
                 "closing Viewer lost or exported the active measurement")
-        proof["closing"] = closing
-        require(not proof["settled"]["pending"] and not proof["settled"]["rejected"], "unsettled Viewer")
-        verify_history(app, proof)
-        return proof
-
-    def sandbox(self, reader, repeat):
-        app = self.launch(reader, "menu", self.backend)
-
-        def ui():
-            return next(r for r in reversed(app.records) if r["event"] == "profile-ui")
-
-        require(app.window.client_extent() == (640, 360), "unexpected Sandbox default size")
-        app.click("Profiler", (350, 48))
-        fresh = ui()
-        require(not fresh["operation"] and fresh["live"] and fresh["pass"] is None
-                and not fresh["recording"], "stale Sandbox selection")
-        app.click("Record")
-        app.window.resize(1000, 780)
-        app.wait("menu resize", lambda: any("extent=1000x780" in x for x in app.lines))
-        app.wait_frames(len(app.records), "new layout")
-        app.click("hold independent", (755, 128), separate_edges=True)
-        app.click("focus", (60, 473))
-        app.click("independent", (92, 514), separate_edges=True)
-        app.click("timed pass", (110, 568), separate_edges=True)
-        held = ui()
-        require(not held["live"] and held["retained"] and held["pass"] == 0 and
-                held["point"] < held["outputPoint"], "no retained independent graph")
-        linked = None
-        if not repeat:
-            app.click("color link", (800, 533))
-            app.click("timed pass", (110, 568), separate_edges=True)
-            require(ui()["outputPass"] == 0 and ui()["pass"] == 0, "wrong output link")
-            linked = ui()
-            app.click("graph link", (780, 533))
-            app.click("timed pass", (110, 585), separate_edges=True)
-            require(ui()["pass"] == 0 and ui()["outputPass"] == 0,
-                    "graph link left the output graph active")
-            app.click("Clear", (33, 48))
-            app.click("Triangle", (96, 48))
-            require(ui()["operation"] == held["operation"] and ui()["pass"] == 0,
-                    "case change retargeted original graph")
-            app.wait("late delivery", lambda: app.event("delivery", match=lambda r:
-                     r["workload"].startswith("Clear") and r["nextCase"] == "Triangle"))
-        app.window.close()
-        settled = app.wait("Sandbox settled", lambda: app.event("settled"))
-        require(not any(settled[k] for k in ("pending", "timings", "rejected")), "unsettled Sandbox")
-        return {"initial": fresh, "selection": held, "output": linked, "settled": settled}
-
-    def drive(self, reader, root):
-        proof = self.viewer(reader, root)
-        first = self.sandbox(reader, False)
-        second = self.sandbox(reader, True)
-        again = self.launch(reader, "courtyard", self.backend, "work-detailed")
-        fresh = again.open(self.backend)
-        returned = again.measurements(root, compare=False)
-        again.window.close()
-        final = again.wait("Viewer return", lambda: again.event("profile-settlement"))
-        require(final["run"] == fresh["run"] and not final["pending"] and not final["rejected"] and len({
-            first["initial"]["run"], second["initial"]["run"], proof["high"]["run"], fresh["run"]
-        }) == 4, "run identity leaked across launches")
-        self.window("Hub", "passes 2").close()
-        require(self.child.wait(timeout=20) == 0, "Hub shutdown failed")
-        return {"viewer": proof, "sandbox": [first, second], "viewerReturn": final,
-                "returnMeasurement": returned[0]}
+        run["closing"] = closing
 
 
 def run(args):
-    root = args.output.resolve()
-    root.mkdir(parents=True, exist_ok=False)
-    log = root / "native.log"
-    env = validation_environment(args.backend, True)
-    # Isolate Hub preferences and always launch through the in-process entry points.
-    with tempfile.TemporaryDirectory(dir=root) as temp:
+    args.output = args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=False)
+    log = args.output / "native.log"
+    with tempfile.TemporaryDirectory(dir=args.output) as temp:
         directory = Path(temp)
-        exe = shutil.copy2(args.hub.resolve(), directory)
-        for name in ("D3D12", "shaders"):
-            source = args.hub.parent / name
-            if source.exists():
-                shutil.copytree(source, directory / name)
+        deploy(args.hub, directory)
         assets = {p.relative_to(directory).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                   for p in directory.rglob("*") if p.is_file()}
-        with log.open("wb") as output, log.open("rb") as reader:
-            child = subprocess.Popen([exe, "--backend", args.backend, "--window-diagnostics"],
-                                     stdout=output, stderr=subprocess.STDOUT, env=env, cwd=root)
-            try:
-                result = Handoff(child, log, args.backend).drive(reader, root)
-            finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait()
-    text = log.read_text(encoding="utf-8", errors="replace")
-    validations = []
-    for number, name in enumerate(("Hub", "Viewer", "Hub", "Sandbox", "Hub",
-                                   "Sandbox", "Hub", "Viewer", "Hub"), 1):
-        part = text.split(f"Hub run {number} begin {name}", 1)[1]
-        run, _, end = part.partition(f"Hub run {number} end {name}")
-        require("Released swapchain generation" in run and
-                (name == "Hub" or end.startswith(" exit=0 threadQuit=0 cleanupFailed=0")),
-                f"missing teardown in {number}")
-        validations.append(validation_evidence(run, args.backend, True))
-    result.update(validation=validations, assets=assets)
-    (root / "receipt.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    print(args.backend, "profile handoffs passed", result["viewer"]["highRow"]["operation"])
+        with launch_hub(args, directory, log, validation_env(True), "profile", ProfileHandoff) as session:
+            session.reenter(shot_backend(args))
+    reports = [measurement["file"] for entry in session.runs
+               for measurement in entry.get("measurements", ())]
+    require(len(set(reports)) == len(reports)
+            and sorted(reports) == sorted(p.name for p in args.output.glob("origo-measurement-*.json")),
+            "Missing, reused or unrequested measurement export")
+    result = {"pid": session.child.pid, "runs": session.runs, "assets": assets}
+    (args.output / "receipt.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"Passed profile handoffs ({args.backend}), PID {session.child.pid}, {log}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hub", type=Path, required=True)
-    parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    add_options(parser)
+    parser.set_defaults(strict_validation=True)
     run(parser.parse_args())

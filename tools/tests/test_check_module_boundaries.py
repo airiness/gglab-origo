@@ -20,6 +20,10 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_render", "$<LINK_ONLY:origo_rendergraph>", True),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_rhi_test_support>", False),
+            ("origo-hub-launch", "origo-viewer-runtime", False),
+            ("origo-hub-launch", "$<LINK_ONLY:origo-viewer-runtime>", True),
+            ("origo-hub-launch", "$<LINK_ONLY:origo_rhi_test_support>", False),
+            ("origo-hub", "$<LINK_ONLY:origo_rhi_test_support>", False),
             ("origo-sandbox-overlay", "origo_profiler_panel", False),
             ("origo-sandbox-overlay", "$<LINK_ONLY:origo_profiler_panel>", True),
             ("origo-sandbox-overlay", "origo_rhi_test_support", False),
@@ -35,6 +39,8 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
                 "add_library(origo-viewer-runtime INTERFACE)\n"
+                "add_library(origo-hub-launch INTERFACE)\n"
+                "add_library(origo-hub INTERFACE)\n"
                 "add_library(origo-sandbox-overlay INTERFACE)\n"
                 "target_link_libraries(${OWNER} INTERFACE ${DEPENDENCY})\n"
                 f'include("{(ROOT / "cmake/ModuleBoundaries.cmake").as_posix()}")\n', encoding="utf-8")

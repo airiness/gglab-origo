@@ -6,13 +6,12 @@ from ctypes import wintypes as w
 import msvcrt
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-from run_handoff import click_control, is_window, post_thread, require
+from run_handoff import click_control, deploy, is_window, post_thread, require
 from tools.win32_window import WM_QUIT, Win32Window, check
 
 
@@ -126,13 +125,9 @@ def run(args):
     private_console(os.getpid())
     # A launcher can ignore Ctrl+C even in a new console. Hub inherits this flag at creation.
     check(kernel.SetConsoleCtrlHandler(None, False), "enable Ctrl+C for the Hub child")
-    source = args.hub.parent
     log = args.output / "console.log"
     with tempfile.TemporaryDirectory(dir=args.output) as directory:
-        exe = shutil.copy2(args.hub, directory)
-        for name in ("shaders", "D3D12"):
-            if (source / name).exists():
-                shutil.copytree(source / name, Path(directory) / name)
+        exe = deploy(args.hub, Path(directory), viewer=False)
         with open("CONIN$", "r+b", buffering=0) as terminal, log.open("wb") as stream:
             handle = w.HANDLE(msvcrt.get_osfhandle(terminal.fileno()))
             original = mode(handle)

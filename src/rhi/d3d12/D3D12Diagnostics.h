@@ -12,8 +12,7 @@
 
 namespace origo::rhi::d3d12
 {
-    // Opt-in native diagnostics for the sandbox and verification programs. Keep the queue
-    // alive until after the objects its messages describe have been cleaned up.
+    // Keep the diagnostic queue alive until the objects its messages describe are gone.
     struct DeviceDiagnostics
     {
         explicit DeviceDiagnostics(const char* scope) : scope(scope) {}

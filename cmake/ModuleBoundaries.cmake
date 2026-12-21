@@ -60,6 +60,9 @@ endif()
 origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_render_session
     origo_platform_process origo_viewer_geometry nlohmann_json nlohmann_json::nlohmann_json
     ${viewerOptionalLinks})
+origo_check_links(origo-hub-launch PUBLIC origo_app_entry origo_rhi
+    PRIVATE origo_platform origo-viewer-runtime nlohmann_json nlohmann_json::nlohmann_json)
+origo_check_links(origo-hub PRIVATE origo_app_imgui origo_platform_process origo-hub-launch)
 origo_check_links(origo-sandbox-overlay PUBLIC origo_imgui_renderer origo_graph_inspector
     origo-sandbox-cases origo_app_input PRIVATE ${overlayProfileLinks})
 

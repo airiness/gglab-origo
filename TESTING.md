@@ -54,7 +54,7 @@ Also run the affected checks outside CTest:
 | Change | Checks |
 |---|---|
 | C++ or module boundaries | `python tools/check_format.py`, `python tools/check_module_boundaries.py` |
-| Python checks and runners | `python -m unittest discover -s tools/tests`, or use `src/rhi/tests` or `apps/sandbox/tests` as the start directory |
+| Python checks and runners | Run `python -B -m unittest discover -s <directory>` separately for `tools/tests`, `src/rhi/tests` and `src/app/tests/graphs`. Check the number discovered in each directory. |
 | Dependencies, options or public headers | [Consumer builds](.github/workflows/consumer-builds.yml), including `python tools/check_reader_only.py` on Linux; check the affected backend and feature combinations |
 | Bindings, queues or presentation | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) |
 | Adapter selection, clear capture or archived NPY files | [RHI clear and offline recipe checks](src/rhi/tests/README.md#offscreen-recipes), including strict validation on each available backend |
@@ -62,14 +62,44 @@ Also run the affected checks outside CTest:
 | Independent submissions, delayed GPU timings or Inspector composition | [Independent graph and composition](#independent-graph-and-composition), including the no-UI build and the private desktop checks |
 | Profiler selection, measurement or archived reports | [Standalone reader](apps/viewer/README.md#measuring-a-fixed-set-of-submissions), [Viewer `--profiler-graphs` and `--profiler-measure`](apps/viewer/README.md#interactive-profiler), and [Hub re-entry](apps/hub/README.md#verification) |
 | Window resizing, image return, graph cancellation or shutdown deadlines | [Win32 lifecycle and settlement](src/rhi/tests/README.md#win32-lifecycle-and-settlement), including the Viewer cancellation timeout when the shutdown policy changes |
-| Desktop input, presentation or deployment | [Sandbox](apps/sandbox/README.md), [Viewer](apps/viewer/README.md#verification), [Hub handoff and console](apps/hub/README.md#verification) |
+| Desktop input, presentation or deployment | [RHI windows](src/rhi/tests/README.md#win32-lifecycle-and-settlement), [Viewer](apps/viewer/README.md#verification), [Hub handoff and console](apps/hub/README.md#verification) |
 | Courtyard, work delivery, drawing or capture | [Full three-shot matrix for the affected modes](apps/viewer/README.md#offscreen-courtyard-regression) |
+
+## Replacing Sandbox commands
+
+Use a fresh build. The standalone comparison application is opt-in; nothing
+forwards old commands. Build the named tests with `BUILD_TESTING=ON`. Use
+`--backend vulkan` or `--backend d3d12` and, where applicable, `--adapter <UUID>`
+or `--adapter luid:<16 hex digits>` on the same boot. Paths below are relative to
+the runtime directory for executables and the repository root for Python.
+
+| Old `origo-sandbox` argument or workflow | Replacement |
+|---|---|
+| `--help`, `-h` | Use `origo-viewer --help`, `origo-hub --help` or `python <runner> --help`. There is no combined list of modes. |
+| `--list-adapters` | `origo-rhi-readback-tests --backend d3d12 --list-adapters` for basic capabilities and [SDK paths](tools/d3d12/README.md). Viewer checks scene requirements instead. |
+| `--capture-clears` and eight channels | Same arguments on `origo-rhi-readback-tests`. For NPY files use [run_clear_recipe.py](src/rhi/tests/README.md#offscreen-recipes) with `--exe` instead of `--sandbox`. Use `--verify` on saved directories, including old manifests. |
+| `--capture-triangle --execution manual` or `graph` | `origo-rhi-triangle-tests --backend vulkan` or `origo-rendergraph-triangle-tests --backend vulkan`. The executable selects the path. Use [run_triangle.py](src/rhi/tests/README.md#drawtriangle-and-graph-timing) with `--manual` and `--graph` for comparison, `--deployment --clear <readback-exe>` for missing or invalid packages. |
+| `--gpu-timing graph`, `draw` or `all` | Same option on the graph executable only. Omit it for no markers. `run_triangle.py --graph <exe> --timing` checks all four modes. |
+| Default clear, `--draw-triangle`, `--background` | `origo-rhi-swapchain-tests` or `origo-rhi-triangle-tests` with `--window` **first**, then `--backend`. Clear switches on restore, not a timer. [run_window_checks.py](src/rhi/tests/README.md#win32-lifecycle-and-settlement) uses a private desktop by default; use `--test-program`, not `--sandbox`. |
+| `--graph-overlay`, Inspector, menu switching | No case selector. Run [independent graph and composition](#independent-graph-and-composition) for submission, orientation and overlay checks. |
+| `--profile-diagnostics`, menu measurements | No menu events. Use [Viewer profiler checks](apps/viewer/README.md#interactive-profiler) and [Hub re-entry](apps/hub/README.md#verification). Read old reports with `python -B apps/viewer/tests/run_measurement.py --report <file.json>`. |
+| `open-vs.bat sandbox`, Hub Clear, Triangle or Menu | The workspace name returns 2. Use `rhi` or `rendergraph` for their checks, `viewer` for scenes or `all` for Hub. [Old settings](apps/hub/README.md#launch-settings) are not silently remapped. |
+
+The old application returned **0** for success, **1** for execution failure and
+**2** for invalid arguments. RHI capture programs and recipe runners keep that
+distinction. **77** means skipped, not passed: a native Auto selection can lack
+a suitable device; the capture runners allow this skip only with `--ctest`.
+An explicit device failure is not a skip. Hub and Viewer use **1** for errors
+including invalid arguments, and standalone Hub console cancellation returns
+**130**. The offline measurement reader returns **0** for verified success.
+A verified partial report returns **1** with its member count and stop reason;
+invalid data returns **1** with a diagnostic instead of a verified summary.
 
 ## Independent graph and composition
 
 For a standalone build, enable `BUILD_TESTING`, `ORIGO_BUILD_RENDERGRAPH` and a matching
 backend and shader profile. Build `ORIGO_BUILD_SHADERC` or supply `ORIGO_SHADERC_EXECUTABLE`.
-Disable Sandbox, Viewer, Hub, RenderScene and the shader sample. The independent test needs
+Leave the applications, RenderScene and shader sample disabled. The independent test needs
 neither ImGui nor CPU instrumentation. Enable `ORIGO_BUILD_PROFILING` and
 `ORIGO_ENABLE_PROFILING` together to also check History delivery. In a separate build, set
 `ORIGO_BUILD_COMPOSITION_TESTS=ON` to test ImGui without either application. A build that

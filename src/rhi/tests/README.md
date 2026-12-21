@@ -70,8 +70,8 @@ native diagnostic queues.
 
 ### Offscreen recipes
 
-Build `origo-rhi-readback-tests`. This path works with `ORIGO_BUILD_SANDBOX=OFF`
-and requires neither shader compilation nor RenderGraph. From the repository
+Build `origo-rhi-readback-tests`. This path requires neither an application,
+shader compilation nor RenderGraph. From the repository
 root, use a fresh output directory for each run. For example, in PowerShell:
 
 ```powershell
@@ -130,8 +130,8 @@ Use `--execution manual` for a handwritten triangle.
 ### DrawTriangle and graph timing
 
 Enable `BUILD_TESTING` and `ORIGO_BUILD_SHADER_SAMPLE`. Supply a compatible
-`ORIGO_SHADERC_EXECUTABLE` or use the in-tree Windows x64 compiler. These tests
-work with `ORIGO_BUILD_SANDBOX=OFF`. Each backend needs its matching profile:
+`ORIGO_SHADERC_EXECUTABLE` or use the in-tree Windows x64 compiler.
+Each backend needs its matching profile:
 `spirv_1_6` for Vulkan on Windows or Linux, `sm_6_6` for D3D12 on Windows.
 
 Build `origo-rhi-triangle-tests` for the handwritten submission. With
@@ -261,7 +261,7 @@ SPIR-V ABI in the same test.
 
 Build `origo-rhi-swapchain-tests` for clear. Add `origo-rhi-triangle-tests`
 for the sample draw, with the [matching shader profile](#drawtriangle-and-graph-timing).
-Both work with Sandbox and RenderGraph disabled. Each program accepts
+Neither needs an application or RenderGraph. Each program accepts
 `--window --backend vulkan|d3d12 [--adapter ID]` and exits on Escape or a close
 request. The clear starts red and switches to cyan on restore.
 

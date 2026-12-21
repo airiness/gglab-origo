@@ -43,8 +43,7 @@ function(origo_deploy_agility_sdk target)
     target_compile_definitions(${target} PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
     target_sources(${target} PRIVATE "${agilityExportsSource}")
     source_group("Agility SDK" FILES "${agilityExportsSource}")
-    # The executables share one runtime directory per configuration. Give it one
-    # writer even when MSBuild links Viewer and Sandbox concurrently for the Hub.
+    # Parallel executable builds share one writer per configuration's runtime directory.
     if(NOT TARGET origo-agility-runtime)
         set(dlls "${sdkBin}/D3D12Core.dll")
         if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -27,7 +28,6 @@ namespace origo::hub
                 }
                 const auto name = backend == Backend::Vulkan ? "vulkan" : "d3d12";
                 const std::string viewer = std::string("origo-viewer.exe --backend ") + name;
-                const std::string sandbox = std::string("origo-sandbox.exe --backend ") + name;
                 Request request{Choice::Courtyard, backend};
                 const auto check = [&](Choice choice, const std::string& expected)
                 {
@@ -73,38 +73,61 @@ namespace origo::hub
                 check(Choice::Courtyard, viewer +
                                              " --courtyard --animation-time 0"
                                              " --geometry-work detailed:auto --window-diagnostics");
-                check(Choice::Clear, sandbox);
-                request.choice = Choice::Triangle;
-                Require(MakeCommand(request).Preview() == sandbox + " --draw-triangle",
-                        "triangle arguments");
-                request.choice = Choice::Menu;
-                const auto menu = MakeCommand(request);
-                Require(menu.Preview() == sandbox + " --graph-overlay", "menu arguments");
-                Require(menu.Error().empty() == bool(ORIGO_HUB_TEST_OVERLAY),
-                        "incorrect menu availability");
+                request.choice = Choice::ReverseEdited;
                 request.adapter = rhi::ParseAdapterRequest("luid:0011223344556677");
-                check(Choice::Clear, sandbox + " --adapter luid:0011223344556677");
-                const auto copy = MakeCommand(request).CopyText("C:/Origo's lab/Debug");
-                Require(copy == std::string(
-                                    "& 'C:/Origo''s lab/Debug/origo-sandbox.exe' '--backend' '") +
-                                    name + "' '--adapter' 'luid:0011223344556677'",
-                        "incorrect PowerShell quoting");
+                request.workCapacity = 8;
+                const auto shot = MakeCommand(request, true);
+                const std::vector<std::string> arguments{"origo-viewer.exe",
+                                                         "--backend",
+                                                         name,
+                                                         "--adapter",
+                                                         "luid:0011223344556677",
+                                                         "--courtyard-shot",
+                                                         "reverse-edited",
+                                                         "--geometry-work",
+                                                         "detailed:8",
+                                                         "--window-diagnostics"};
+                Require(shot.arguments == arguments && shot.Error().empty() &&
+                            shot.Preview() ==
+                                viewer +
+                                    " --adapter luid:0011223344556677"
+                                    " --courtyard-shot reverse-edited --geometry-work detailed:8"
+                                    " --window-diagnostics",
+                        "wrong fixed shot arguments or preview");
+                const std::string directory = "C:/Origo's lab/Debug";
+                Require(
+                    shot.CopyText(directory) ==
+                        std::string("& 'C:/Origo''s lab/Debug/origo-viewer.exe' '--backend' '") +
+                            name +
+                            "' '--adapter' 'luid:0011223344556677' '--courtyard-shot'"
+                            " 'reverse-edited' '--geometry-work' 'detailed:8'"
+                            " '--window-diagnostics'",
+                    "incorrect PowerShell quoting for Viewer");
                 for (const auto choice : {Choice::List, Choice::Interactive, Choice::Watch})
                 {
                     const auto mode = ConsoleMode(choice);
                     const Request task{choice, backend, request.adapter};
                     const auto command = MakeCommand(task, true);
+                    const std::vector<std::string> taskArguments{
+                        "origo-hub.exe",         "--backend", name, "--adapter",
+                        "luid:0011223344556677", "--console", mode};
                     Require(ParseConsoleMode(mode) == choice && command.Error().empty() &&
+                                command.request == task && command.arguments == taskArguments &&
                                 command.Preview() ==
                                     std::string("origo-hub.exe --backend ") + name +
-                                        " --adapter luid:0011223344556677 --console " + mode,
+                                        " --adapter luid:0011223344556677 --console " + mode &&
+                                command.CopyText(directory) ==
+                                    std::string(
+                                        "& 'C:/Origo''s lab/Debug/origo-hub.exe' '--backend' '") +
+                                        name +
+                                        "' '--adapter' 'luid:0011223344556677' '--console' '" +
+                                        mode + "'",
                             "incorrect console task export");
                 }
             }
             for (const auto* action : {"--list-adapters", "--help", "--offscreen-check"})
             {
-                Require(!Command{{Choice::Courtyard}, {"test", action}}.Error().empty() &&
-                            !Command{{Choice::Clear}, {"test", action}}.Error().empty(),
+                Require(!Command{{Choice::Courtyard}, {"test", action}}.Error().empty(),
                         "accepted a non-window command");
             }
         }
@@ -136,18 +159,17 @@ namespace origo::hub
                                 {"GPU", uuid, rhi::AdapterLuid{8}},
                                 {"GPU", {}, luid, "missing feature"}};
             Preferences preferences(dir);
-            preferences.saved.last = {};
             for (const auto& id : {rhi::AdapterRequest{uuid}, rhi::AdapterRequest{luid},
                                    rhi::AdapterRequest{rhi::AdapterLuid{9}}})
             {
-                preferences.saved.last.adapter = id;
+                preferences.saved.last = Request{.adapter = id};
                 preferences.saved.favorites = {preferences.saved.last};
                 preferences.Save();
                 const auto saved = Preferences(dir).saved;
                 Require(saved == preferences.saved, "restoring a pinned request changed it");
-                for (const auto& request : {saved.last, saved.favorites.front()})
+                for (const auto& entry : {saved.last, saved.favorites.front()})
                 {
-                    const auto command = MakeCommand(request);
+                    const auto command = MakeCommand(std::get<Request>(entry));
                     const auto error = ValidateLaunch(command, adapters);
                     const auto pin = "--adapter " + rhi::FormatAdapterRequest(id);
                     Require(error.starts_with("Adapter missing or ambiguous") &&
@@ -156,10 +178,64 @@ namespace origo::hub
                 }
             }
             adapters.entries.resize(1);
-            preferences.saved.last.adapter = uuid;
-            Require(ValidateLaunch(MakeCommand(preferences.saved.last), adapters).empty() &&
+            Require(ValidateLaunch(MakeCommand({.adapter = uuid}), adapters).empty() &&
                         ValidateLaunch(MakeCommand({}), std::nullopt).empty(),
                     "refreshing a unique pin or selecting auto did not restore launch");
+        }
+
+        std::string ReadBytes(const std::filesystem::path& path)
+        {
+            std::ifstream file(path, std::ios::binary);
+            Require(file.good(), "settings file disappeared");
+            return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        }
+
+        void CheckRetiredSettings(const std::filesystem::path& dir)
+        {
+            using Backend = rhi::BackendKind;
+            const auto path = dir / "origo-hub.json";
+            const auto pin = rhi::ParseAdapterRequest("luid:0011223344556677");
+            const auto other = rhi::ParseAdapterRequest("luid:8899aabbccddeeff");
+            const auto check = [&](const std::string& original, const Settings& expected)
+            {
+                std::ofstream(path, std::ios::binary) << original;
+                Preferences loaded(dir);
+                Require(!loaded.writable && loaded.warning.find("retired") != std::string::npos &&
+                            loaded.saved == expected,
+                        "retired selection lost its warning, device or neighboring favorites");
+                // A successful launch replaces last in memory, not the protected file.
+                loaded.saved.last = Request{Choice::Fixture};
+                loaded.saved.favorites.clear();
+                loaded.Save();
+                Require(ReadBytes(path) == original && Preferences(dir).saved == expected,
+                        "session changes replaced retired settings");
+            };
+            const std::string header = R"({"version":1, "otherAdapter":"luid:8899aabbccddeeff",)";
+            for (const auto* mode : {"clear", "triangle", "menu"})
+            {
+                check(
+                    header +
+                        R"("last":{"backend":"Vulkan","adapter":"luid:0011223344556677","mode":")" +
+                        mode + "\"},\"favorites\":[]}\r\n",
+                    {Retired{mode, Backend::Vulkan, pin}, other, {}});
+            }
+            const Request camera{.choice = Choice::ReverseEdited,
+                                 .backend = Backend::Vulkan,
+                                 .adapter = pin,
+                                 .work = WorkMode::Detailed,
+                                 .workCapacity = 8};
+            check(
+                header +
+                    R"("last":{"backend":"D3D12","mode":"console-list","adapter":"auto"},)"
+                    R"("favorites":[{"backend":"Vulkan","mode":"reverse-edited",)"
+                    R"("adapter":"luid:0011223344556677","geometryWork":"detailed","workCapacity":8},)"
+                    R"({"backend":"D3D12","mode":"menu","adapter":"luid:8899aabbccddeeff"},)"
+                    R"({"backend":"Vulkan","mode":"console-watch","adapter":"auto"}]})"
+                    "\n",
+                {Request{Choice::List, Backend::D3D12},
+                 other,
+                 {camera, Retired{"menu", Backend::D3D12, other},
+                  Request{Choice::Watch, Backend::Vulkan}}});
         }
 
         void CheckSettings()
@@ -174,26 +250,38 @@ namespace origo::hub
             Preferences preferences(dir);
             Require(preferences.warning.empty() && preferences.saved == Settings{},
                     "invalid first launch");
-            preferences.saved.last = {Choice::Courtyard, Backend::Vulkan, rhi::AdapterUuid{5}, 2.75,
-                                      true};
-            preferences.saved.last.work = WorkMode::Detailed;
-            preferences.saved.last.workCapacity = 0;
+            preferences.saved.last = Request{Choice::Courtyard,
+                                             Backend::Vulkan,
+                                             rhi::AdapterUuid{5},
+                                             2.75,
+                                             true,
+                                             WorkMode::Detailed,
+                                             0};
             preferences.saved.otherAdapter = rhi::AdapterLuid{7};
-            preferences.saved.favorites = {{Choice::Menu, Backend::D3D12},
-                                           preferences.saved.last,
-                                           {Choice::List},
-                                           {Choice::Interactive},
-                                           {Choice::Watch}};
-            preferences.saved.favorites.push_back(
-                {.choice = Choice::Overview, .work = WorkMode::Statistics});
+            preferences.saved.favorites = {
+                Request{Choice::Fixture, Backend::D3D12},
+                preferences.saved.last,
+                Request{Choice::List},
+                Request{Choice::Interactive},
+                Request{Choice::Watch},
+                Request{.choice = Choice::Overview, .work = WorkMode::Statistics}};
             preferences.Save();
-            Require(Preferences(dir).saved == preferences.saved, "settings lost fields");
-            preferences.saved.last = {Choice::ReverseEdited, Backend::D3D12, rhi::AdapterLuid{3}};
-            preferences.saved.last.work = WorkMode::Detailed;
-            preferences.Save();
-            Require(preferences.warning.empty() && Preferences(dir).saved == preferences.saved,
+            Preferences reopened(dir);
+            Require(reopened.writable && reopened.warning.empty() &&
+                        reopened.saved == preferences.saved,
+                    "settings lost fields");
+            reopened.saved.last = Request{.choice = Choice::ReverseEdited,
+                                          .backend = Backend::D3D12,
+                                          .adapter = rhi::AdapterLuid{3},
+                                          .work = WorkMode::Detailed};
+            reopened.Save();
+            Require(reopened.warning.empty() && Preferences(dir).saved == reopened.saved,
                     "could not replace a previous file");
+            reopened.saved.last = Request{Choice::Interactive, Backend::D3D12, rhi::AdapterLuid{3}};
+            reopened.Save();
+            Require(Preferences(dir).saved == reopened.saved, "could not reopen Console settings");
             CheckRestoredAdapters(dir);
+            CheckRetiredSettings(dir);
             for (const auto* option : {R"("geometryWork":"other")", R"("workCapacity":0)",
                                        R"("geometryWork":"detailed","workCapacity":-1)",
                                        R"("geometryWork":"statistics","workCapacity":4294967296)"})
@@ -206,19 +294,24 @@ namespace origo::hub
                 Require(!ignored.warning.empty() && !ignored.writable,
                         "bad geometry work settings accepted");
             }
-            for (const auto* invalid :
-                 {"{", R"({"version":9})", R"({"version":1,"last":{}})",
-                  R"({"version":1,"otherAdapter":"auto","favorites":[],)"
-                  R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
+            for (
+                const auto* invalid :
+                {"{", R"({"version":9})", R"({"version":1,"last":{}})",
+                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"unrecognized","adapter":"auto","backend":"Vulkan"}})",
+                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"menu","adapter":"auto","backend":"Vulkan","diagnostics":true}})",
+                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
             {
                 std::ofstream(path) << invalid;
                 Preferences ignored(dir);
-                Require(!ignored.warning.empty() && ignored.saved == Settings{},
+                Require(!ignored.writable && !ignored.warning.empty() &&
+                            ignored.saved == Settings{},
                         "bad settings accepted");
+                ignored.saved.last = Request{Choice::Watch};
                 ignored.Save();
-                std::string original;
-                std::ifstream(path) >> original;
-                Require(original == invalid, "unsupported file overwritten");
+                Require(ReadBytes(path) == invalid, "unsupported file overwritten");
             }
             std::filesystem::remove(path);
             std::filesystem::remove(dir);
@@ -250,9 +343,9 @@ namespace origo::hub
                     Require(last && last->request.choice == Choice::Watch &&
                                 last->result.cancelled && !last->result.exitCode,
                             "lost task cancellation");
-                    return Request{Choice::Clear};
+                    return Request{Choice::Fixture};
                 }
-                Require(hubs == 4 && last && last->request.choice == Choice::Clear &&
+                Require(hubs == 4 && last && last->request.choice == Choice::Fixture &&
                             !last->result.cancelled && !last->result.exitCode,
                         "the next Hub must show the latest result");
                 return {};
@@ -274,6 +367,43 @@ namespace origo::hub
             };
             Require(Dispatch(show, launch, [] { return false; }) == 0 && launches == 3,
                     "recoverable failure did not allow a second choice");
+        }
+
+        void CheckReentry()
+        {
+            const auto first = Request{}.backend;
+            const auto next = Available(rhi::BackendKind::D3D12) ? rhi::BackendKind::D3D12 : first;
+            const std::vector<Request> sequence{
+                {Choice::Courtyard, first},
+                {Choice::Fixture, first},
+                {.choice = Choice::ReverseEdited, .backend = next, .work = WorkMode::Detailed},
+                {Choice::Courtyard, first}};
+            size_t launches = 0;
+            size_t hubs = 0;
+            const auto show = [&](const std::optional<LastRun>& last) -> std::optional<Request>
+            {
+                Require(hubs++ == launches &&
+                            (launches == 0 ? !last
+                                           : last && last->request == sequence[launches - 1] &&
+                                                 last->result.backend ==
+                                                     BackendName(sequence[launches - 1].backend)),
+                        "Viewer reentry lost the previous result or repeated an input");
+                if (launches == sequence.size())
+                {
+                    return {};
+                }
+                return sequence[launches];
+            };
+            const auto launch = [&](const Request& request)
+            {
+                Require(launches < sequence.size() && sequence[launches] == request,
+                        "Viewer reentry dispatched a stale request");
+                ++launches;
+                return app::RunResult{.exitCode = 0, .backend = BackendName(request.backend)};
+            };
+            Require(Dispatch(show, launch, [] { return false; }) == 0 &&
+                        launches == sequence.size() && hubs == launches + 1,
+                    "incomplete Viewer reentry sequence");
         }
 
         void CheckStop(bool consumed, bool cleanupFailed, int quitAfter, int expectedLaunches)
@@ -312,10 +442,13 @@ try
     CheckAdapters();
     CheckSettings();
     CheckRecovery();
+    CheckReentry();
     CheckStop(false, false, 1, 0); // Quit during Hub teardown.
     CheckStop(false, false, 2, 1); // Quit during target teardown.
     CheckStop(true, false, 0, 1);
     CheckStop(false, true, 0, 1);
+    CheckStop(true, true, 0,
+              1); // Preserve the target error when quit and cleanup failure coincide.
     return 0;
 }
 catch (const std::exception& error)

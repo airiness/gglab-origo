@@ -30,27 +30,27 @@ set "interactive=1"
 echo Origo Development Workspace
 echo.
 echo 1. All
-echo 2. Sandbox
-echo 3. RHI
-echo 4. RenderGraph
-echo 5. Viewer
+echo 2. RHI
+echo 3. RenderGraph
+echo 4. Viewer
 echo.
-call :readMenuChoice 12345 "Select a workspace [1-5, Enter for All]"
-if errorlevel 6 exit /b 1
+call :readMenuChoice 1234 "Select a workspace [1-4, Enter for All]"
+if errorlevel 5 exit /b 1
 if not errorlevel 1 exit /b 0
-if errorlevel 5 (
+if errorlevel 4 (
     set "workspace=viewer"
-) else if errorlevel 4 (
-    set "workspace=rendergraph"
 ) else if errorlevel 3 (
-    set "workspace=rhi"
+    set "workspace=rendergraph"
 ) else if errorlevel 2 (
-    set "workspace=sandbox"
+    set "workspace=rhi"
 )
 
 :selectStudio
+if /i "%workspace%"=="sandbox" (
+    echo The Sandbox workspace is retired. Use rhi or rendergraph for graphics checks. 1>&2
+    exit /b 2
+)
 set "filterName="
-if "%workspace%"=="sandbox" set "filterName=Sandbox"
 if "%workspace%"=="rhi" set "filterName=RHI"
 if "%workspace%"=="rendergraph" set "filterName=RenderGraph"
 if "%workspace%"=="viewer" set "filterName=Viewer"
@@ -97,12 +97,13 @@ set "solutionName=Origo.sln"
 echo Using CMake preset %preset%
 set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 set "buildDir=%~dp0build\%preset%"
+set "viewerOptions="
 if "%workspace%"=="viewer" (
     set "buildDir=%~dp0build\%preset%-viewer"
-    "%cmake%" --preset "%preset%" -S "%~dp0." -B "%~dp0build\%preset%-viewer" -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF
-) else (
-    "%cmake%" --preset "%preset%" -S "%~dp0."
+    set "viewerOptions=-DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF"
 )
+rem Existing build directories may still have Sandbox enabled in the cache.
+"%cmake%" --preset "%preset%" -S "%~dp0." -B "%buildDir%" -DORIGO_BUILD_SANDBOX=OFF %viewerOptions%
 if errorlevel 1 goto failed
 set "solution=%buildDir%\%solutionName%"
 if not exist "%solution%" (
@@ -162,7 +163,7 @@ popd
 exit /b 0
 
 :usage
-echo Usage: open-vs.bat [all ^| sandbox ^| rhi ^| rendergraph ^| viewer] [--preset ^<preset^>] 1>&2
+echo Usage: open-vs.bat [all ^| rhi ^| rendergraph ^| viewer] [--preset ^<preset^>] 1>&2
 echo        open-vs.bat ^<preset^> 1>&2
 echo Presets: windows-vs2026-x64, windows-x64 1>&2
 exit /b 2
