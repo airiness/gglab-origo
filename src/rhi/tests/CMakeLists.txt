@@ -333,10 +333,12 @@ if(WIN32)
         WindowLifecycle.cpp
         WindowLifecycle.h
     )
+    target_sources(origo_rhi_window_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
+        FILES support/include/origo/rhi/test/TestWindow.h)
     origo_set_msvc_options(origo_rhi_window_test_support)
     target_compile_definitions(origo_rhi_window_test_support PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
-    target_link_libraries(origo_rhi_window_test_support PUBLIC origo_rhi_result_test_support
-        PRIVATE origo_rhi_readback_support origo::platform)
+    target_link_libraries(origo_rhi_window_test_support PUBLIC origo_rhi_result_test_support origo::platform
+        PRIVATE origo_rhi_readback_support)
     set_property(TARGET origo_rhi_window_test_support PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo_rhi_window_test_support .)
     target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_window_test_support)

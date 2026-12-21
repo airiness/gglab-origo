@@ -32,6 +32,48 @@ namespace
         return sample;
     }
 
+    void CheckLateIndependentTiming()
+    {
+        p::History history(7, 1, kBudget);
+        ProfileInspection inspector(history, {0, 0});
+        p::Sample a{};
+        a.key = {7, 1, 1};
+        a.draws = 1;
+        a.attempt = p::Attempt::Submitted;
+        a.sceneGraph.id = {1, 2, 1, 1, 1};
+        a.sceneGraph.state = p::Availability::Pending;
+        a.outputGraph.id = {3, 4, 2, 1, 1};
+        a.outputGraph.state = p::Availability::Pending;
+        a.presentation = p::Presentation::Offscreen;
+        const auto first = history.Append(a).value();
+        p::Sample b{};
+        b.key = {7, 1, 2};
+        b.attempt = p::Attempt::Submitted;
+        b.sceneGraph.id = {5, 6, 3, 1, 1};
+        b.sceneGraph.state = p::Availability::Available;
+        b.acquireSkip = p::AcquireSkip::Timeout;
+        const auto second = history.Append(b).value();
+        Require(inspector.Hold(second).Accepted(), "Could not hold the clear operation");
+        auto primary = a.sceneGraph;
+        auto output = a.outputGraph;
+        primary.state = output.state = p::Availability::Available;
+        Require(!history.DeliverGpu(second, false, primary) &&
+                    !history.DeliverGpu(first, true, primary) &&
+                    history.DeliverGpu(first, true, output) &&
+                    history.DeliverGpu(first, false, primary) &&
+                    !history.DeliverGpu(first, false, primary),
+                "Independent timing accepted the wrong operation or role");
+        const auto selected = inspector.Selected();
+        const auto old = inspector.Preview(first);
+        Require(selected.mode == ProfileMode::Hold && selected.handle == second &&
+                    selected.sample && !selected.sample->draws &&
+                    selected.output.state == GraphRetention::NoSubmission &&
+                    old.scene.key.role == GraphRole::Independent &&
+                    old.output.key.role == GraphRole::Output && old.sample &&
+                    old.sample->draws == 1 && !old.sample->Pending(),
+                "Late independent timing displaced the held operation");
+    }
+
     void CheckSelection()
     {
         const std::array<p::Entry, 1> dictionary{};
@@ -363,6 +405,7 @@ int main()
 try
 {
     CheckSelection();
+    CheckLateIndependentTiming();
     CheckRefusals();
     CheckGraphRequests();
     CheckByteEviction();

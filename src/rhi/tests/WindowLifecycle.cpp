@@ -1,4 +1,5 @@
 #include "WindowLifecycle.h"
+#include <origo/rhi/test/TestWindow.h>
 
 #include "ReadbackDiagnostics.h"
 #include "SwapchainTestSupport.h"
@@ -256,6 +257,15 @@ namespace origo::rhi::tests
     int RunWindow(BackendKind backend, const std::optional<AdapterRequest>& request,
                   std::string_view desktop, std::optional<BindlessDesc> bindings,
                   WindowPipeline triangle)
+    {
+        return WithTestWindow(
+            backend, request, desktop, bindings,
+            [triangle](platform::Win32Window& window, Device& device, Swapchain& swapchain)
+            { Drive(window, device, swapchain, triangle); });
+    }
+    int WithTestWindow(BackendKind backend, const std::optional<AdapterRequest>& request,
+                       std::string_view desktop, std::optional<BindlessDesc> bindings,
+                       const TestWindowBody& body)
     try
     {
         const TestDesktop target(desktop);
@@ -290,7 +300,7 @@ namespace origo::rhi::tests
         PrintAdapter(instance, device.GetAdapterInfo());
         auto swapchain =
             Take(Swapchain::Create(device, device.GetGraphicsQueue(), surface, {kClientExtent}));
-        Drive(*window, device, swapchain, triangle);
+        body(*window, device, swapchain);
         Check(std::move(swapchain).Shutdown());
         Check(std::move(device).Shutdown());
         return 0;

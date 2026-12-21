@@ -130,7 +130,15 @@ else()
         src/platform/include/origo/platform/WindowEvent.h
         src/platform/win32/Win32Window.cpp)
 endif()
-if(ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER)
+# Integration checks need only a graph backend and a host shader compiler.
+set(origoGraphChecks)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND TARGET origo_rendergraph
+   AND TARGET origo_rhi AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
+    get_property(graphCheckProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+    origo_get_shader_backends(origoGraphChecks "${graphCheckProfiles}")
+endif()
+option(ORIGO_BUILD_COMPOSITION_TESTS "Build ImGui composition tests without a windowed application" OFF)
+if(ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER OR origoGraphChecks)
     add_subdirectory(src/app)
 endif()
 if(ORIGO_BUILD_SANDBOX)
@@ -193,7 +201,12 @@ else()
     origo_exclude_sources(src/app/tests/RunTests.cpp)
 endif()
 
-if(TARGET origo_imgui_renderer)
+if(origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS AND NOT TARGET origo_imgui_renderer)
+    add_subdirectory(src/devtools)
+endif()
+add_subdirectory(src/app/tests/graphs)
+
+if(TARGET origo_imgui_renderer AND (ORIGO_BUILD_VIEWER_WINDOW OR TARGET origo-sandbox-overlay-runtime))
     # Both applications inherit the same per-configuration runtime directory.
     set(imguiRuntimeApp origo-viewer)
     if(TARGET origo-sandbox-overlay-runtime)

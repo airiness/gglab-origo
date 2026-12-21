@@ -22,7 +22,11 @@ if((ORIGO_BUILD_VIEWER OR sandboxOverlay) AND TARGET origo_profiling AND ORIGO_E
     origo_set_msvc_options(origo_measurement_report)
     set_property(TARGET origo_measurement_report PROPERTY FOLDER "Engine/App")
     origo_source_tree(origo_measurement_report .)
+else()
+    origo_exclude_sources(MeasurementReport.cpp ${reportHeader})
+endif()
 
+if((ORIGO_BUILD_VIEWER OR sandboxOverlay OR origoGraphChecks) AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
     add_library(origo_graph_profile STATIC GraphProfile.cpp)
     add_library(origo::graph_profile ALIAS origo_graph_profile)
     target_sources(origo_graph_profile PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${graphProfileHeader})
@@ -31,7 +35,6 @@ if((ORIGO_BUILD_VIEWER OR sandboxOverlay) AND TARGET origo_profiling AND ORIGO_E
     set_property(TARGET origo_graph_profile PROPERTY FOLDER "Engine/App")
     origo_source_tree(origo_graph_profile .)
 else()
-    origo_exclude_sources(MeasurementReport.cpp ${reportHeader})
     origo_exclude_sources(GraphProfile.cpp ${graphProfileHeader})
 endif()
 
