@@ -12,10 +12,10 @@ the main loop, graphics device, and presentation.
 
 Checked milestones have passed their Windows acceptance tests.
 
-- [x] Vulkan Sandbox with window presentation and offscreen readback
+- [x] Vulkan window presentation and offscreen readback
 - [x] Shared Vulkan and Direct3D 12 RHI, shader toolchain, and draw and compute support
 - [x] RenderGraph v0 on both backends
-- [x] Sandbox case switching and Graph Inspector on both backends
+- [x] Graph Inspector and independent graph checks on both backends
 - [ ] Incremental RenderScene updates, GPU-driven geometry, and initial Viewer
 - [ ] Shared RayScene and RayQuery
 - [ ] glTF asset loading, materials, and lighting
@@ -72,5 +72,5 @@ cmake --build --preset vs2026-develop --target origo-hub
 For VS 2022, use `windows-x64` to configure, `develop` to build, and
 `build/windows-x64` in the launch path.
 
-Use a fresh build directory when switching from a Sandbox-enabled cache.
-For device checks without a scene, see [replacements for Sandbox commands](TESTING.md#replacing-sandbox-commands).
+Sandbox has been removed. Use a fresh build directory to avoid stale executables
+and shaders. See [replacements for Sandbox commands](TESTING.md#replacing-sandbox-commands).

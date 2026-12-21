@@ -24,9 +24,9 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo-hub-launch", "$<LINK_ONLY:origo-viewer-runtime>", True),
             ("origo-hub-launch", "$<LINK_ONLY:origo_rhi_test_support>", False),
             ("origo-hub", "$<LINK_ONLY:origo_rhi_test_support>", False),
-            ("origo-sandbox-overlay", "origo_profiler_panel", False),
-            ("origo-sandbox-overlay", "$<LINK_ONLY:origo_profiler_panel>", True),
-            ("origo-sandbox-overlay", "origo_rhi_test_support", False),
+            ("origo_profiler_panel", "origo_graph_inspector", False),
+            ("origo_profiler_panel", "$<LINK_ONLY:origo_graph_inspector>", True),
+            ("origo_profiler_panel", "origo_rhi_test_support", False),
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -41,7 +41,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "add_library(origo-viewer-runtime INTERFACE)\n"
                 "add_library(origo-hub-launch INTERFACE)\n"
                 "add_library(origo-hub INTERFACE)\n"
-                "add_library(origo-sandbox-overlay INTERFACE)\n"
+                "add_library(origo_profiler_panel INTERFACE)\n"
                 "target_link_libraries(${OWNER} INTERFACE ${DEPENDENCY})\n"
                 f'include("{(ROOT / "cmake/ModuleBoundaries.cmake").as_posix()}")\n', encoding="utf-8")
             for owner, dependency, accepted in cases:

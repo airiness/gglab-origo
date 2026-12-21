@@ -46,10 +46,8 @@ origo_check_links(origo_measurement_report PUBLIC origo_profiling nlohmann_json
 # White-box tests may link these runtimes and their own fixtures. The runtimes expose
 # no test dependencies, and a headless Viewer cannot acquire the window stack.
 set(viewerOptionalLinks)
-set(overlayProfileLinks)
 if(ORIGO_ENABLE_PROFILING AND TARGET origo_profiling)
     set(viewerOptionalLinks origo_profiling origo_graph_profile origo_measurement_report)
-    set(overlayProfileLinks origo_app_entry origo_profiler_panel origo_graph_profile origo_measurement_report)
     if(ORIGO_BUILD_VIEWER_WINDOW)
         list(APPEND viewerOptionalLinks origo_profiler_panel)
     endif()
@@ -63,8 +61,6 @@ origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_rend
 origo_check_links(origo-hub-launch PUBLIC origo_app_entry origo_rhi
     PRIVATE origo_platform origo-viewer-runtime nlohmann_json nlohmann_json::nlohmann_json)
 origo_check_links(origo-hub PRIVATE origo_app_imgui origo_platform_process origo-hub-launch)
-origo_check_links(origo-sandbox-overlay PUBLIC origo_imgui_renderer origo_graph_inspector
-    origo-sandbox-cases origo_app_input PRIVATE ${overlayProfileLinks})
 
 if(BUILD_TESTING)
     foreach(target IN ITEMS origo_profiling_api origo_profiling origo_graph_profile

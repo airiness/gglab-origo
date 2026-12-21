@@ -67,8 +67,9 @@ Also run the affected checks outside CTest:
 
 ## Replacing Sandbox commands
 
-Use a fresh build. The standalone comparison application is opt-in; nothing
-forwards old commands. Build the named tests with `BUILD_TESTING=ON`. Use
+Sandbox has been removed. Start with a fresh build and deployment so old
+executables and shaders cannot mask missing dependencies. Build the named
+tests with `BUILD_TESTING=ON`. Use
 `--backend vulkan` or `--backend d3d12` and, where applicable, `--adapter <UUID>`
 or `--adapter luid:<16 hex digits>` on the same boot. Paths below are relative to
 the runtime directory for executables and the repository root for Python.

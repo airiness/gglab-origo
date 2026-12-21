@@ -102,8 +102,7 @@ if "%workspace%"=="viewer" (
     set "buildDir=%~dp0build\%preset%-viewer"
     set "viewerOptions=-DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF"
 )
-rem Existing build directories may still have Sandbox enabled in the cache.
-"%cmake%" --preset "%preset%" -S "%~dp0." -B "%buildDir%" -DORIGO_BUILD_SANDBOX=OFF %viewerOptions%
+"%cmake%" --preset "%preset%" -S "%~dp0." -B "%buildDir%" %viewerOptions%
 if errorlevel 1 goto failed
 set "solution=%buildDir%\%solutionName%"
 if not exist "%solution%" (

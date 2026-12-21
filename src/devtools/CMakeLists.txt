@@ -27,8 +27,7 @@ endif()
 set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp MeasurementPanel.cpp
     ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp ProfilePass.cpp ProfileGraph.cpp)
 set(panelHeader include/origo/devtools/ProfilerPanel.h include/origo/devtools/MeasurementPanel.h)
-if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT (ORIGO_BUILD_SANDBOX AND ORIGO_BUILD_SANDBOX_OVERLAY)
-   AND NOT (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS))
+if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS))
     origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp tests/HistoryReads.h
         tests/ProfilerDetailsTests.cpp)
     origo_exclude_sources(GraphInspector.cpp ImGuiRenderer.cpp shaders/ImGuiAbi.h
