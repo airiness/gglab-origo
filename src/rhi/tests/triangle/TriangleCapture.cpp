@@ -22,7 +22,7 @@ namespace origo::rhi::tests
         constexpr BindlessDesc kBindings{2, 3};
         constexpr uint64_t kWaitNs = 5'000'000'000;
 
-        OwnedGraphicsPipeline LoadPipeline(Device& device)
+        OwnedGraphicsPipeline LoadPipeline(Device& device, TextureFormat format)
         {
             const auto directory = platform::GetExecutableDirectory();
             if (const auto* error = std::get_if<std::error_code>(&directory))
@@ -78,9 +78,8 @@ namespace origo::rhi::tests
                     vertex ? ids::kDefaultVertexPassSizeBytes : ids::kDefaultFragmentPassSizeBytes,
                     vertex ? ids::kDefaultVertexPushSizeBytes : ids::kDefaultFragmentPushSizeBytes};
             };
-            return Take(device.CreateGraphicsPipeline({.vertex = stage(true),
-                                                       .fragment = stage(false),
-                                                       .colorFormat = kTriangleColor.format}));
+            return Take(device.CreateGraphicsPipeline(
+                {.vertex = stage(true), .fragment = stage(false), .colorFormat = format}));
         }
 
         struct Options
@@ -88,9 +87,10 @@ namespace origo::rhi::tests
             std::optional<BackendKind> backend;
             std::optional<AdapterRequest> adapter;
             std::string_view timing = "off";
+            std::string_view desktop;
         };
 
-        Options Parse(int argc, char** argv, TrianglePath path)
+        Options Parse(int argc, char** argv, TrianglePath path, bool windowed)
         {
             Options options;
             for (int i = 1; i < argc; i += 2)
@@ -114,6 +114,11 @@ namespace origo::rhi::tests
                         throw std::invalid_argument(
                             "Expected an adapter UUID or luid:<16 hex digits>");
                     }
+                }
+                else if (windowed && arg == "--desktop" && options.desktop.empty() &&
+                         !value.empty())
+                {
+                    options.desktop = value;
                 }
                 else if (arg == "--gpu-timing" && path == TrianglePath::Graph &&
                          options.timing == "off" &&
@@ -157,17 +162,24 @@ namespace origo::rhi::tests
     }
 
     int RunTriangle(int argc, char** argv, TrianglePath path,
-                    void (*draw)(const TriangleCapture&, std::string_view))
+                    void (*draw)(const TriangleCapture&, std::string_view), TriangleWindow window)
     {
+        const bool windowed = window && argc > 1 && std::string_view(argv[1]) == "--window";
         Options options;
         try
         {
-            options = Parse(argc, argv, path);
+            options =
+                windowed ? Parse(argc - 1, argv + 1, path, true) : Parse(argc, argv, path, false);
         }
         catch (const std::invalid_argument& error)
         {
             std::cerr << error.what() << '\n';
             return static_cast<int>(ExitCode::InvalidArguments);
+        }
+        if (windowed)
+        {
+            return window(*options.backend, options.adapter, options.desktop, kBindings,
+                          LoadPipeline);
         }
         try
         {
@@ -198,7 +210,7 @@ namespace origo::rhi::tests
                 std::cout << "ORIGO_READBACK path "
                           << (path == TrianglePath::Manual ? "manual" : "graph") << std::endl;
                 {
-                    const auto pipeline = LoadPipeline(device);
+                    const auto pipeline = LoadPipeline(device, kTriangleColor.format);
                     const auto copy = Take(device.GetCopyFootprint(kTriangleColor));
                     const uint64_t offset =
                         *options.backend == BackendKind::D3D12 ? copy.offsetAlignment : 0;

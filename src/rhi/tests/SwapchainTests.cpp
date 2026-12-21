@@ -1,5 +1,6 @@
 #include "SwapchainCancelTests.h"
 #include "SwapchainTestSupport.h"
+#include "WindowLifecycle.h"
 
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
@@ -260,30 +261,6 @@ namespace
         return true;
     }
 
-    void PrintAdapter(const rhi::Instance& instance, const rhi::AdapterInfo& adapter)
-    {
-        std::cout << "Selected adapter: " << adapter.name << " ("
-                  << (adapter.deviceUuid   ? rhi::FormatAdapterUuid(*adapter.deviceUuid)
-                      : adapter.deviceLuid ? rhi::FormatAdapterRequest(*adapter.deviceLuid)
-                                           : "no UUID or LUID")
-                  << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION;
-        if (adapter.driver)
-        {
-            std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
-                      << ')';
-        }
-        for (const auto& detail : adapter.backendDetails)
-        {
-            std::cout << '\n' << detail.label << ": " << detail.value;
-        }
-        // The runner records the loaded runtime, such as the D3D12 Agility SDK.
-        for (const auto& detail : instance.GetBackendDetails())
-        {
-            std::cout << '\n' << detail.label << ": " << detail.value;
-        }
-        std::cout << std::endl;
-    }
-
     ExitCode RunSwapchain(rhi::Device& device, rhi::Surface& surface, const Scenario& scenario,
                           rhi::BackendKind backend)
     {
@@ -419,13 +396,14 @@ int main(int argc, char** argv)
     }
     if (argc < 2 || argc % 2)
     {
-        std::cerr << "Usage: origo-rhi-swapchain-tests <case> [--adapter <uuid>|luid:<hex>] "
-                     "[--backend vulkan|d3d12]\n"
-                     "       origo-rhi-swapchain-tests --list-cases\n";
+        std::cerr
+            << "Usage: origo-rhi-swapchain-tests <case>|--window [--adapter <uuid>|luid:<hex>] "
+               "[--backend vulkan|d3d12]\n"
+               "       origo-rhi-swapchain-tests --list-cases\n";
         return static_cast<int>(ExitCode::InvalidArguments);
     }
     const auto scenario = ParseScenario(argv[1]);
-    if (!scenario)
+    if (!scenario && std::string_view(argv[1]) != "--window")
     {
         std::cerr << "Unknown swapchain test case: " << argv[1] << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
@@ -433,10 +411,16 @@ int main(int argc, char** argv)
     std::optional<rhi::AdapterRequest> adapter;
     auto backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
     bool backendSet = false;
+    std::string_view desktop;
     for (int i = 2; i < argc; i += 2)
     {
         const std::string_view argument = argv[i];
         const std::string_view value = argv[i + 1];
+        if (!scenario && argument == "--desktop" && desktop.empty() && !value.empty())
+        {
+            desktop = value;
+            continue;
+        }
         if (argument == "--adapter" && !adapter && (adapter = rhi::ParseAdapterRequest(value)))
         {
             continue;
@@ -449,6 +433,10 @@ int main(int argc, char** argv)
         }
         std::cerr << "Invalid option or value: " << argument << ' ' << value << '\n';
         return static_cast<int>(ExitCode::InvalidArguments);
+    }
+    if (!scenario)
+    {
+        return RunWindow(backend, adapter, desktop);
     }
 #if ORIGO_RHI_HAS_VULKAN
     if (backend == rhi::BackendKind::D3D12 && std::holds_alternative<VulkanWaitFault>(*scenario))

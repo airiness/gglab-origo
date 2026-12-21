@@ -2,7 +2,7 @@
 
 import unittest
 
-from apps.sandbox.tests import run_window_checks as runner
+from tools import window_lifecycle as runner
 from apps.sandbox.tests.run_graph_overlay import QUADRANTS, check_samples
 from tools.vulkan_layers import VALIDATION_LAYER
 from tools.window_checks import check_releases

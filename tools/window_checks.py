@@ -227,8 +227,8 @@ def check_releases(text, retirement, old_in_run=False, before=None):
         require(created[generation] < match.start(), "A generation was released before it was created")
         if generation == current:
             require(reason == "shutdown", "The current generation was released before shutdown")
-            if retirement == "DXGI queue tail" and before is not None:
-                require(match.start() > before, "DXGI released the current buffers before WM_CLOSE")
+            if before is not None:
+                require(match.start() > before, "Released the current generation before close")
         elif old_in_run:
             require(reason != "shutdown" and (before is None or match.start() < before),
                     f"Old generation {generation} was not released while the window still presented")

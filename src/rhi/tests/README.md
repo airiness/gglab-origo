@@ -53,6 +53,11 @@ for the build, Core and Extended selections and acceptance recipes.
   `origo-rhi-d3d12-swapchain-*` cover the same six cancellation scenarios, FIFO
   rebuild, MAILBOX rejection and object ownership, and check their logs through
   the same runner.
+- **Window lifecycle.** `origo-rhi-window-clear-<backend>` and
+  `origo-rhi-window-triangle-<backend>` drive a Win32 window on a temporary
+  desktop without switching the input desktop. See
+  [Win32 lifecycle and settlement](#win32-lifecycle-and-settlement) for desktop
+  pixel checks and native traces.
 
 Configure with `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` to deploy the matching
 Agility SDK Debug Layer next to the test programs. The D3D12 swapchain tests
@@ -251,6 +256,64 @@ both variants without a queue gate.
 It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`
 and `spirv-dis` available through `VULKAN_SDK` or `PATH` to check the native
 SPIR-V ABI in the same test.
+
+### Win32 lifecycle and settlement
+
+Build `origo-rhi-swapchain-tests` for clear. Add `origo-rhi-triangle-tests`
+for the sample draw, with the [matching shader profile](#drawtriangle-and-graph-timing).
+Both work with Sandbox and RenderGraph disabled. Each program accepts
+`--window --backend vulkan|d3d12 [--adapter ID]` and exits on Escape or a close
+request. The clear starts red and switches to cyan on restore.
+
+Run the background checks from the repository root. Use a fresh output
+directory for each run. The default programs are in `build/windows-vs2026-x64/Develop`;
+override `--test-program` with the corresponding executable for other builds.
+Pin a Vulkan UUID or D3D12 `luid:<16 hex digits>` with `--adapter` for qualification.
+On selection failure the host lists the detected adapters and their rejection
+reasons. A pinned request cannot fall back to a different adapter.
+
+```powershell
+$runner = "src/rhi/tests/run_window_checks.py"
+python $runner --output build/runs/clear-vk --api-dump
+python $runner --output build/runs/draw-vk --api-dump --draw-triangle
+python $runner --output build/runs/clear-dx --backend d3d12
+python $runner --output build/runs/draw-dx --backend d3d12 --draw-triangle
+```
+
+The runner and host join a temporary Win32 desktop by default. If either
+cannot attach, the check stops. The window stays off the input desktop.
+The manifest records `desktop-pixels` under `notRun` for these checks.
+
+For visible pixel acceptance, repeat with `--desktop-pixels` and fresh output
+directories. Keep the desktop unlocked and run one check at a time. The runner
+raises the window on the current desktop without activating it and samples the
+composed desktop at five interior points and near the bottom-right edge.
+
+`resize-minimize-restore`
+resizes before minimizing, restores, resizes twice more and sends Escape.
+`close-minimized` sends `WM_CLOSE` while minimized. Use `--case` to isolate one.
+Check `manifest.json` and the logs for the adapter, driver, layer evidence,
+client sizes, samples, frame identities, pipeline reuse and generation releases.
+Vulkan runs synchronization validation and, with `--api-dump`, a separate trace
+of acquisition, command pools, recording, submission, presentation and retirement.
+D3D12 requires the deployed Debug Layer and checks the DXGI release order.
+
+The Extended CTest entries run both sequences on a temporary desktop, check
+the host logs and enable the D3D12 Debug Layer when deployed. They leave
+visible pixels and Vulkan layer evidence to the commands above. Core runs
+`origo-rhi-window-logs` and
+`origo-rhi-contract-window-host-settlement` without a GPU. The latter drives
+the same hand-written frame through failed Begin, rejected submission, return
+and presentation retries.
+
+For graph or host changes, include `origo-rendergraph-execution`,
+`origo-viewer-window-settlement`, `origo-hub-frame` and
+`origo-viewer-offscreen-settlement` in builds that provide them. The last
+test also runs with the Viewer window disabled. For changes to cancellation,
+host shutdown or timeout policy, run the Extended
+`origo-viewer-offscreen-cancel-timeout` as well. It requires a controlled
+child exit with a protected pending batch and the cancellation diagnostic.
+An outer timeout, an unwound batch, a crash or ordinary success fails the check.
 
 ### Swapchain checks
 

@@ -226,11 +226,62 @@ namespace origo::hub
                     failed = std::string_view(error.what()).starts_with("record output submission");
                 }
                 const bool pending = output.IsPending();
-                output.Settle();
-                Require(failed && pending && !output.IsPending(),
+                const auto previous = fixture.GetLastSubmittedValue();
+                const auto attempts = fixture.GetSubmitAttempts();
+                fixture.RejectNextSubmit();
+                Require(failed && pending && !output.Settle() && output.IsPending() &&
+                            fixture.GetSubmitAttempts() == attempts + 1 &&
+                            fixture.GetLastSubmittedValue() == previous &&
+                            !fixture.GetPresentAttempts(),
                         "record failure lost the acquired image");
+                Require(!output.Settle() && !output.IsPending() &&
+                            fixture.GetSubmitAttempts() == attempts + 2 &&
+                            fixture.GetLastSubmittedValue() == previous + 1 &&
+                            fixture.GetPresentAttempts() == 1,
+                        "return after failed recording must not publish output");
             }
             Require(!fixture.HasBackendViolations(), "unsafe cleanup after failed recording");
+        }
+
+        void CheckUnknownSubmission(const std::vector<std::byte>& shader)
+        {
+            constexpr auto fault = rhi::RhiErrorKind::ExecutionUnknown;
+            rhi::test::TestDevice fixture(kUiBindings, true, 1024 * 1024);
+            auto& device = fixture.GetDevice();
+            auto swapchain = fixture.MakeSwapchain({864, 584});
+            {
+                app::ImGuiSession ui(device, shader);
+                app::WindowSubmission output(device, swapchain, "Hub");
+                ui.UploadFont();
+                auto frame = Draw(ui, swapchain.GetInfo(), false);
+                Require(!output.Acquire(), "could not acquire the terminal test image");
+                const auto submits = fixture.GetSubmitAttempts();
+                rg::GraphRunRecord run;
+                fixture.FailNextSubmit(fault);
+                bool failed = false;
+                try
+                {
+                    static_cast<void>(output.Submit(frame.plan, frame.imports, frame.callbacks,
+                                                    std::move(frame.overlay), &run));
+                }
+                catch (const std::runtime_error& error)
+                {
+                    failed =
+                        std::string_view(error.what())
+                            .starts_with(
+                                "submit output submission: fake submit: terminal submission fault");
+                }
+                Require(
+                    failed && !output.IsPending() && !output.Settle() && !run.point &&
+                        fixture.GetSubmitAttempts() == submits + 1 &&
+                        !fixture.GetPresentAttempts() && fixture.RetainsNativeDevice(),
+                    "unknown execution must quarantine the UI batch without returning the image");
+            }
+            const auto closed = std::move(swapchain).Shutdown();
+            const auto shutdown = std::move(device).Shutdown();
+            Require(closed && closed->kind == fault && shutdown && shutdown->kind == fault &&
+                        fixture.RetainsNativeDevice() && !fixture.HasBackendViolations(),
+                    "unknown execution was treated as safe to release during shutdown");
         }
 
         void CheckRebuildPolicy(const std::vector<std::byte>& shader)
@@ -323,26 +374,50 @@ namespace origo::hub
                         "present retry must not resubmit the frame");
                 fixture.Complete(point);
 
+                // Collect the previous frame before counting the next frame's vertex buffer.
+                Require(std::get<rhi::CompletionStatus>(device.GetGraphicsQueue().Query(point)) ==
+                            rhi::CompletionStatus::Completed,
+                        "previous UI frame did not complete");
                 auto rejected = Draw(ui, swapchain.GetInfo(), false);
+                const auto buffers = fixture.GetObservationCounts().liveBuffers;
+                const auto presents = fixture.GetPresentAttempts();
+                rg::GraphRunRecord run;
                 Require(!output.Acquire(), "could not acquire a second image");
                 fixture.RejectNextSubmit();
                 bool failed = false;
                 try
                 {
                     static_cast<void>(output.Submit(rejected.plan, rejected.imports,
-                                                    rejected.callbacks,
-                                                    std::move(rejected.overlay)));
+                                                    rejected.callbacks, std::move(rejected.overlay),
+                                                    &run));
                 }
                 catch (const std::runtime_error& error)
                 {
                     failed = std::string_view(error.what()).starts_with("submit output submission");
                 }
-                Require(failed && output.IsPending(), "lost a rejected UI batch");
+                const bool heldOnSubmit = failed && output.IsPending() && !run.point &&
+                                          fixture.GetObservationCounts().liveBuffers == buffers &&
+                                          fixture.GetSubmitAttempts() == attempts + 1;
                 fixture.RejectNextSubmit();
-                output.Settle();
-                Require(output.IsPending(), "lost a rejected cancellation");
-                output.Settle();
-                Require(!output.IsPending(), "failed to settle the cancelled UI batch");
+                const bool heldOnReturn = !output.Settle() && output.IsPending() && !run.point &&
+                                          fixture.GetObservationCounts().liveBuffers == buffers &&
+                                          fixture.GetSubmitAttempts() == attempts + 2 &&
+                                          fixture.GetLastSubmittedValue() == point.GetValue() &&
+                                          fixture.GetPresentAttempts() == presents;
+                fixture.RejectNextPresent();
+                const bool returned = !output.Settle() && output.IsPending() && !run.point &&
+                                      fixture.GetSubmitAttempts() == attempts + 3 &&
+                                      fixture.GetPresentAttempts() == presents + 1 &&
+                                      fixture.GetLastSubmittedValue() == point.GetValue() + 1 &&
+                                      fixture.GetObservationCounts().liveBuffers + 1 == buffers;
+                Require(!output.Settle() && !output.IsPending() && !run.point &&
+                            fixture.GetSubmitAttempts() == attempts + 3 &&
+                            fixture.GetPresentAttempts() == presents + 2,
+                        "cleanup presentation retried the submission or published UI output");
+                Require(heldOnSubmit, "lost a rejected UI batch or its vertices");
+                Require(heldOnReturn, "lost the vertex lease or published a rejected cancellation");
+                Require(returned,
+                        "return did not release cancelled vertices or retain the present token");
             }
             catch (const std::exception& error)
             {
@@ -367,6 +442,7 @@ try
     hub::CheckRecordingFailure(shader);
     hub::CheckRebuildPolicy(shader);
     hub::CheckWindow(shader);
+    hub::CheckUnknownSubmission(shader);
     return 0;
 }
 catch (const std::exception& error)

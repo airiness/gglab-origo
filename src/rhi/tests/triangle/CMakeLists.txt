@@ -39,6 +39,9 @@ endfunction()
 add_executable(origo-rhi-triangle-tests TriangleTests.cpp ../run_triangle.py ../test_run_triangle.py
     ../triangle_deployment.py)
 origo_triangle_test(origo-rhi-triangle-tests RHI ..)
+if(WIN32)
+    target_link_libraries(origo-rhi-triangle-tests PRIVATE origo_rhi_window_test_support)
+endif()
 set(manual --manual "$<TARGET_FILE:origo-rhi-triangle-tests>")
 set(graph)
 if(TARGET origo_rendergraph)
@@ -58,6 +61,18 @@ set_tests_properties(origo-rhi-triangle-reader PROPERTIES LABELS core WORKING_DI
 set(runner "${Python3_EXECUTABLE}" -B -E -S "${CMAKE_CURRENT_SOURCE_DIR}/../run_triangle.py" --ctest)
 get_property(shaderc TARGET origo-toolchain-sample-shaders PROPERTY ORIGO_SHADERC_COMMAND)
 foreach(backend IN LISTS backends)
+    if(WIN32)
+        set(validation)
+        if(backend STREQUAL "d3d12" AND NOT ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+            set(validation --no-debug-layer)
+        endif()
+        add_test(NAME origo-rhi-window-triangle-${backend}
+            COMMAND "${Python3_EXECUTABLE}" -B -E -S
+                "${CMAKE_CURRENT_SOURCE_DIR}/../run_window_checks.py" --ctest --draw-triangle
+                --test-program "$<TARGET_FILE:origo-rhi-triangle-tests>" --backend ${backend} ${validation})
+        set_tests_properties(origo-rhi-window-triangle-${backend} PROPERTIES LABELS "extended;gpu"
+            RESOURCE_LOCK origo_window SKIP_RETURN_CODE 77 TIMEOUT 75)
+    endif()
     if(graph)
         set(smoke "origo-rendergraph-triangle-${backend}")
         set(timing "origo-rendergraph-gpu-timing-${backend}")

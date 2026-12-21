@@ -1576,10 +1576,22 @@ namespace origo::viewer
                           "Viewer must hand off the image and recorded graph without allocating");
             core::Require(output.IsPending() && !output.GetLastSubmission()->presentation,
                           "Rejected present did not retain C's submitted output submission");
+            const auto cPoint = output.GetLastSubmission()->point;
+            const auto cSubmits = fixture.GetSubmitAttempts();
+            const auto cPresents = fixture.GetPresentAttempts();
+            fixture.RejectNextPresent();
+            output.Settle();
+            core::Require(output.IsPending() && !output.GetLastSubmission()->presentation &&
+                              fixture.GetPresentAttempts() == cPresents + 1 &&
+                              fixture.GetSubmitAttempts() == cSubmits,
+                          "a second rejection must retain C without submitting again");
             fixture.InvalidateNextPresent();
             output.Settle();
             CheckOutput(output, c, cColor);
             core::Require(!output.IsPending() && output.NeedsRebuild() &&
+                              fixture.GetPresentAttempts() == cPresents + 2 &&
+                              fixture.GetSubmitAttempts() == cSubmits &&
+                              output.GetLastSubmission()->point.GetValue() == cPoint.GetValue() &&
                               output.GetLastSubmission()->presentation ==
                                   rhi::PresentStatus::OutOfDate,
                           "Out-of-date present erased C or failed to request a rebuild");
@@ -1701,11 +1713,27 @@ namespace origo::viewer
                     inspection.Request().key.origin == rejected.key && !inspection.BeginGraph(),
                 "Output cancellation lost the original selection or retried the request");
 #endif
+            const auto submits = fixture.GetSubmitAttempts();
+            const auto presents = fixture.GetPresentAttempts();
+            const auto beforeReturn = fixture.GetLastSubmittedValue();
             fixture.RejectNextSubmit();
             output.Settle();
-            core::Require(output.IsPending(), "A rejected cancellation lost the original batch");
+            core::Require(output.IsPending() && fixture.GetPresentAttempts() == presents &&
+                              fixture.GetSubmitAttempts() == submits + 1 &&
+                              fixture.GetLastSubmittedValue() == beforeReturn,
+                          "A rejected cancellation lost the original batch");
+            fixture.RejectNextPresent();
             output.Settle();
-            core::Require(!output.IsPending(), "Retry did not settle the acquired image");
+            core::Require(output.IsPending() && fixture.GetSubmitAttempts() == submits + 2 &&
+                              fixture.GetLastSubmittedValue() == beforeReturn + 1 &&
+                              fixture.GetPresentAttempts() == presents + 1,
+                          "A rejected return presentation lost the cleanup point");
+            CheckOutput(output, c, cColor);
+            output.Settle();
+            core::Require(!output.IsPending() && fixture.GetSubmitAttempts() == submits + 2 &&
+                              fixture.GetPresentAttempts() == presents + 2 &&
+                              output.GetLastSubmission()->point.GetValue() == cPoint.GetValue(),
+                          "Retry resubmitted the return or replaced C's output");
             CheckOutput(output, c, cColor);
             auto e = Take(session->SubmitView({.view = view, .includeGraphDiagnostics = true}));
             const auto ePoint = e.publication.point;

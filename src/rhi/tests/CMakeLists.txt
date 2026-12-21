@@ -52,6 +52,10 @@ if(WIN32)
     target_sources(origo_rhi_test_support PRIVATE support/win32/AllocationCounter.cpp)
     target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
         FILES support/include/origo/rhi/test/AllocationCounter.h)
+else()
+    # The fake backend presents to an in-memory surface even on offscreen-only platforms.
+    # Link the shared wrapper privately here, without exporting a native window API.
+    target_sources(origo_rhi_test_support PRIVATE ../Surface.cpp)
 endif()
 target_link_libraries(origo_rhi_test_support PUBLIC origo::rhi)
 origo_include_rhi_internals(origo_rhi_test_support)
@@ -213,7 +217,7 @@ if(BUILD_TESTING)
     endforeach()
     if(WIN32)
         foreach(scenario IN ITEMS
-                submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
@@ -321,16 +325,30 @@ if(WIN32)
         VulkanWaitFaults.cpp
         VulkanWaitFaults.h
     )
+    add_library(origo_rhi_window_test_support STATIC EXCLUDE_FROM_ALL
+        SwapchainTestSupport.cpp
+        SwapchainTestSupport.h
+        WindowFrame.cpp
+        WindowFrame.h
+        WindowLifecycle.cpp
+        WindowLifecycle.h
+    )
+    origo_set_msvc_options(origo_rhi_window_test_support)
+    target_compile_definitions(origo_rhi_window_test_support PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+    target_link_libraries(origo_rhi_window_test_support PUBLIC origo_rhi_result_test_support
+        PRIVATE origo_rhi_readback_support origo::platform)
+    set_property(TARGET origo_rhi_window_test_support PROPERTY FOLDER "Tests/RHI")
+    origo_source_tree(origo_rhi_window_test_support .)
+    target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_window_test_support)
     add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL
         SwapchainCancelTests.cpp
         SwapchainCancelTests.h
-        SwapchainTestSupport.cpp
-        SwapchainTestSupport.h
         SwapchainTests.cpp
+        run_window_checks.py
+        test_window_lifecycle.py
     )
     origo_set_msvc_options(origo-rhi-swapchain-tests)
-    target_compile_definitions(origo-rhi-swapchain-tests PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
-    target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo::rhi user32)
+    target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo_rhi_window_test_support user32)
     if(ORIGO_ENABLE_VULKAN)
         target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_vulkan_wait_fault_sources})
         target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo_vulkan_headers)
@@ -361,6 +379,26 @@ if(WIN32)
         if(NOT ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
             set(d3d12_validation --no-debug-layer)
         endif()
+        if(NOT CMAKE_CROSSCOMPILING)
+            add_test(NAME origo-rhi-window-logs COMMAND "${Python3_EXECUTABLE}" -B -E -S
+                -m unittest src.rhi.tests.test_window_lifecycle)
+            set_tests_properties(origo-rhi-window-logs PROPERTIES LABELS core)
+            foreach(api IN ITEMS vulkan d3d12)
+                string(TOUPPER "${api}" apiUpper)
+                if(ORIGO_ENABLE_${apiUpper})
+                    set(validation)
+                    if(api STREQUAL "d3d12")
+                        set(validation ${d3d12_validation})
+                    endif()
+                    add_test(NAME origo-rhi-window-clear-${api}
+                        COMMAND "${Python3_EXECUTABLE}" -B -E -S
+                            "${CMAKE_CURRENT_SOURCE_DIR}/run_window_checks.py" --ctest
+                            --test-program "$<TARGET_FILE:origo-rhi-swapchain-tests>" --backend ${api} ${validation})
+                    set_tests_properties(origo-rhi-window-clear-${api} PROPERTIES LABELS "extended;gpu"
+                        RESOURCE_LOCK origo_window SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 75)
+                endif()
+            endforeach()
+        endif()
         foreach(scenario IN ITEMS
                 cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
                 cancel-record-continue cancel-record-rebuild cancel-record-close
@@ -389,5 +427,8 @@ if(BUILD_TESTING)
     set_tests_properties(${origo_tests} PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     if(TEST origo-rhi-recipe-reader)
         set_tests_properties(origo-rhi-recipe-reader PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    endif()
+    if(TEST origo-rhi-window-logs)
+        set_tests_properties(origo-rhi-window-logs PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
     endif()
 endif()

@@ -10,6 +10,7 @@ add_library(origo-viewer-runtime STATIC
     OffscreenCheck.h
     OffscreenProfile.cpp
     OffscreenProfile.h
+    OffscreenSubmission.h
     OrbitCamera.cpp
     OrbitCamera.h
     ViewerDiagnostics.cpp
@@ -87,6 +88,19 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp tests/CheckOutputTimeout.cmake)
+    target_link_libraries(origo-viewer-output-tests PRIVATE origo::rendergraph
+        origo_rhi_test_support origo_rhi_result_test_support)
+    origo_set_msvc_options(origo-viewer-output-tests)
+    set_property(TARGET origo-viewer-output-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-output-tests .)
+    add_test(NAME origo-viewer-offscreen-settlement COMMAND origo-viewer-output-tests)
+    set_tests_properties(origo-viewer-offscreen-settlement PROPERTIES LABELS "core;viewer" TIMEOUT 15)
+    add_test(NAME origo-viewer-offscreen-cancel-timeout COMMAND "${CMAKE_COMMAND}"
+        "-DviewerTest=$<TARGET_FILE:origo-viewer-output-tests>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckOutputTimeout.cmake")
+    set_tests_properties(origo-viewer-offscreen-cancel-timeout PROPERTIES LABELS "extended;viewer" TIMEOUT 25)
+
     add_executable(origo-viewer-profile-tests tests/ProfileScenarios.cpp tests/run_cpu_profile.py)
     target_link_libraries(origo-viewer-profile-tests PRIVATE origo::viewer origo::render_session
         nlohmann_json::nlohmann_json)
@@ -211,7 +225,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         endif()
     endforeach()
 else()
-    origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp tests/MeasurementReports.cpp)
+    origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp tests/MeasurementReports.cpp
+        tests/OffscreenSubmissionTests.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support

@@ -278,20 +278,57 @@ namespace
         fixture.Complete(submitted.point);
     }
 
-    void TestTerminalFault(rhi::RhiErrorKind fault)
+    void TestTerminalFault(rhi::RhiErrorKind fault, bool duringCancel = false)
     {
         rhi::test::TestDevice fixture;
         auto& device = fixture.GetDevice();
         auto texture = Take(device.CreateTexture(kColor));
         ImportedResource state(texture.GetHandle());
-        auto batch = RecordClear(device, texture.GetHandle(), state);
-        fixture.FailNextSubmit(fault);
-        const auto result = batch.Submit();
-        const auto* error = std::get_if<rhi::RhiError>(&result);
-        origo::core::Require(error && error->kind == fault && !state.GetLastUse() &&
-                                 state.GetSnapshot().stateRevision == 0 &&
-                                 std::holds_alternative<rhi::RhiError>(batch.Submit()),
-                             "terminal failure neither publishes nor permits retry");
+        TransientPool pool(device);
+        Graph graph;
+        const auto color =
+            graph.ImportTexture("Output", texture.GetHandle(), kColor, state.GetSnapshot());
+        const auto scratch = graph.CreateTexture("Scratch", kColor);
+        const auto clear = graph.AddPass("Clear output", PassKind::Graphics);
+        const auto prepare = graph.AddPass("Clear scratch", PassKind::Graphics);
+        static_cast<void>(graph.UseAttachment(clear, color, {}, {}));
+        static_cast<void>(graph.UseAttachment(prepare, scratch, {}, {}));
+        const std::array imports{ImportBinding{color.GetResourceIndex(), state}};
+        const auto plan = Take(graph.Compile());
+        auto batch = Take(RecordOffscreen(plan, device, imports, {}, &pool));
+        if (duringCancel)
+        {
+            fixture.RejectNextSubmit();
+            origo::core::Require(std::holds_alternative<SubmitNotEnqueued>(batch.Submit()) &&
+                                     batch.HasPendingList() && !batch.GetRunRecord().point &&
+                                     !state.GetLastUse() && Take(pool.Trim()) == 0,
+                                 "a rejected batch must keep its lease until cancellation");
+            fixture.FailNextReset(fault);
+            const auto error = batch.Cancel();
+            origo::core::Require(error && error->kind == fault && error->operation == "fake reset",
+                                 "a reset failure must report the terminal fault");
+        }
+        else
+        {
+            fixture.FailNextSubmit(fault);
+            const auto result = batch.Submit();
+            const auto* error = std::get_if<rhi::RhiError>(&result);
+            origo::core::Require(error && error->kind == fault, "lost terminal submit fault");
+        }
+        // The fake enqueues before reporting a terminal submit fault. Only the rejected
+        // submission followed by reset failure leaves the native timeline untouched.
+        origo::core::Require(!batch.HasPendingList() && !batch.GetRunRecord().point &&
+                                 !state.GetLastUse() && state.GetSnapshot().stateRevision == 0 &&
+                                 fixture.GetLastSubmittedValue() == (duringCancel ? 0u : 1u),
+                             "a terminal batch must not publish a point or update imports");
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(batch.Submit()) &&
+                                 batch.Cancel() && fixture.GetSubmitAttempts() == 1,
+                             "terminal failure permitted retry");
+        origo::core::Require(std::holds_alternative<rhi::RhiError>(pool.Trim()) &&
+                                 std::holds_alternative<rhi::RhiError>(
+                                     RecordOffscreen(plan, device, imports, {}, &pool)) &&
+                                 !fixture.HasBackendViolations(),
+                             "a terminal batch must quarantine transient storage");
     }
 
     void TestCaptureSettlement()
@@ -1305,11 +1342,16 @@ namespace
 
         auto cancelled = record();
         const auto cancelError = cancelled.GetRecordingError();
-        const bool heldWhileRecording = full();
+        fixture.RejectNextSubmit();
+        const bool heldAfterRejection =
+            std::holds_alternative<SubmitNotEnqueued>(cancelled.Submit(&observation)) &&
+            cancelled.HasPendingList() && full() && !owner.GetLastUse() && Take(pool.Trim()) == 0 &&
+            !cancelled.GetRunRecord().point;
         origo::core::Require(
-            !cancelled.Cancel() && !cancelError && heldWhileRecording && !owner.GetLastUse() &&
-                fixture.GetSubmitAttempts() == 0,
-            "the pending batch must hold four slots and cancel without publishing");
+            !cancelled.Cancel() && !cancelError && heldAfterRejection && !owner.GetLastUse() &&
+                !cancelled.HasPendingList() && !fixture.GetLastSubmittedValue() &&
+                fixture.GetSubmitAttempts() == 1,
+            "a rejected batch must hold four slots until cancellation without publishing");
         checkCommands(0);
         checkReclaimed();
 
@@ -1484,6 +1526,7 @@ int main()
         TestEndFailure();
         TestTerminalFault(rhi::RhiErrorKind::ExecutionUnknown);
         TestTerminalFault(rhi::RhiErrorKind::DeviceLost);
+        TestTerminalFault(rhi::RhiErrorKind::DeviceLost, true);
         TestCopyCoverage(CopyRecording::Empty);
         TestCopyCoverage(CopyRecording::Partial);
         TestCopyCoverage(CopyRecording::InvalidToken);

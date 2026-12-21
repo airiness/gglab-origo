@@ -1,7 +1,9 @@
 """Drive a child process's Win32 window without activating it."""
 
+from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
+import uuid
 
 
 WM_SETFOCUS = 0x0007
@@ -20,6 +22,7 @@ WM_MBUTTONDOWN = 0x0207
 WM_MBUTTONUP = 0x0208
 WM_MOUSEWHEEL = 0x020A
 VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
 MK_LBUTTON = 0x0001
 MK_RBUTTON = 0x0002
 MK_MBUTTON = 0x0010
@@ -47,6 +50,34 @@ def check(result, operation):
         raise OSError(f"{operation}: Win32 error {c.get_last_error()}")
 
 
+@contextmanager
+def private_desktop():
+    """Attach the driver thread to a temporary desktop without switching the user's input."""
+    user32 = c.WinDLL("user32", use_last_error=True)
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    current = bind(kernel, "GetCurrentThreadId", w.DWORD)
+    desktop = bind(user32, "GetThreadDesktop", w.HANDLE, w.DWORD)
+    create = bind(user32, "CreateDesktopW", w.HANDLE, w.LPCWSTR, w.LPCWSTR, w.LPVOID,
+                  w.DWORD, w.DWORD, w.LPVOID)
+    attach = bind(user32, "SetThreadDesktop", w.BOOL, w.HANDLE)
+    close = bind(user32, "CloseDesktop", w.BOOL, w.HANDLE)
+    original = desktop(current())
+    check(original, "GetThreadDesktop")
+    name = "OrigoRhiTest-" + uuid.uuid4().hex
+    # DESKTOP_READOBJECTS, CREATEWINDOW, CREATEMENU, ENUMERATE and WRITEOBJECTS.
+    access = 0x0001 | 0x0002 | 0x0004 | 0x0040 | 0x0080
+    handle = create(name, None, None, 0, access, None)
+    check(handle, "CreateDesktopW")
+    try:
+        check(attach(handle), "SetThreadDesktop (test)")
+        try:
+            yield name
+        finally:
+            check(attach(original), "SetThreadDesktop (restore)")
+    finally:
+        check(close(handle), "CloseDesktop")
+
+
 class BitmapInfoHeader(c.Structure):
     _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG),
                 ("planes", w.WORD), ("bit_count", w.WORD), ("compression", w.DWORD),
@@ -62,7 +93,14 @@ class Win32Window:
         self._window_class = window_class
         self._hwnd = None
         self._visit = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-        self._enum = bind(user32, "EnumWindows", w.BOOL, self._visit, w.LPARAM)
+        enum = bind(user32, "EnumWindows", w.BOOL, self._visit, w.LPARAM)
+
+        def enumerate_windows(callback, param):
+            # An empty private desktop returns zero without setting an error during startup.
+            c.set_last_error(0)
+            return enum(callback, param) or c.get_last_error() == 0
+
+        self._enum = enumerate_windows
         self._owner = bind(user32, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
         self._class = bind(user32, "GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
         self._visible = bind(user32, "IsWindowVisible", w.BOOL, w.HWND)
@@ -163,6 +201,9 @@ class Win32Window:
         previously_down, released = 1 << 30, 1 << 31
         self.post(WM_KEYDOWN, VK_RETURN, 1 | (previously_down if repeat else 0))
         self.post(WM_KEYUP, VK_RETURN, 1 | previously_down | released)
+
+    def escape(self):
+        self.post(WM_KEYDOWN, VK_ESCAPE, 1)
 
     def type_number(self, number):
         for digit in str(number):

@@ -1,5 +1,10 @@
+#include <origo/core/Platform.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 #include <origo/rhi/test/TriangleCapture.h>
+
+#if ORIGO_PLATFORM(WINDOWS)
+#include "../WindowLifecycle.h"
+#endif
 
 namespace
 {
@@ -43,5 +48,9 @@ namespace
 
 int main(int argc, char** argv)
 {
+#if ORIGO_PLATFORM(WINDOWS)
+    return RunTriangle(argc, argv, TrianglePath::Manual, DrawTriangle, RunWindow);
+#else
     return RunTriangle(argc, argv, TrianglePath::Manual, DrawTriangle);
+#endif
 }

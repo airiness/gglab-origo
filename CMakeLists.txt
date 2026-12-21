@@ -98,7 +98,7 @@ if(PROJECT_IS_TOP_LEVEL)
     if(ORIGO_BUILD_SHADER_SAMPLE)
         add_subdirectory(apps/shader-sample)
     endif()
-    # Compose the offscreen tests only after both the RHI and the sample profiles are known.
+    # Compose the triangle tests only after both the RHI and the sample profiles are known.
     add_subdirectory(src/rhi/tests/triangle)
 endif()
 
@@ -121,6 +121,8 @@ if(TARGET origo_render AND (ORIGO_BUILD_VIEWER OR (PROJECT_IS_TOP_LEVEL AND BUIL
 endif()
 if(WIN32 AND (ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER_WINDOW))
     add_subdirectory(src/platform)
+elseif(WIN32 AND TARGET origo_rhi_window_test_support)
+    add_subdirectory(src/platform EXCLUDE_FROM_ALL)
 else()
     origo_exclude_sources(src/platform/include/origo/platform/ConsoleInput.h
         src/platform/win32/ConsoleInput.cpp
@@ -178,7 +180,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
     add_custom_target(origo-win32-window-tests
         COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
             -R "^origo-win32-window-tools$"
-        SOURCES tools/win32_window.py tools/window_checks.py tools/tests/test_win32_window.py
+        SOURCES tools/win32_window.py tools/window_checks.py tools/window_lifecycle.py tools/tests/test_win32_window.py
         VERBATIM)
     set_property(TARGET origo-win32-window-tests PROPERTY FOLDER "Tests/Tools")
     origo_source_tree(origo-win32-window-tests tools/tests)

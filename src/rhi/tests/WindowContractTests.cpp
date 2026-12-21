@@ -1,5 +1,6 @@
 #include "BindlessContractSupport.h"
 #include "RhiTestAccess.h"
+#include "WindowFrame.h"
 
 #include <origo/core/Require.h>
 
@@ -702,7 +703,85 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckHostSettlement()
+        {
+            const detail::NativeNotEnqueued rejected{kRejectedSubmit};
+            for (bool recorded : {false, true})
+            {
+                fake::Gpu gpu;
+                const RhiError begin{"fake begin", "not started"};
+                if (recorded)
+                {
+                    gpu.Plan(Operation::Submit, 1, rejected);
+                }
+                else
+                {
+                    gpu.Plan(Operation::Begin, 1, begin);
+                }
+                const size_t attempts = recorded ? 1 : 0;
+                gpu.Plan(Operation::Submit, attempts + 1, rejected);
+                gpu.Plan(Operation::Present, 1, rejected);
+                {
+                    Window window(gpu);
+                    WindowFrame frame(window.queue, window.swapchain);
+                    bool failed = false;
+                    try
+                    {
+                        static_cast<void>(frame.Render(false));
+                    }
+                    catch (const std::runtime_error& error)
+                    {
+                        failed = error.what() == FormatError(recorded ? kRejectedSubmit : begin);
+                    }
+                    core::Require(failed && frame.Pending() && !gpu.submitted &&
+                                      gpu.CountCalls(Operation::Submit) == attempts,
+                                  "failed host frame must retain the original acquisition");
+                    core::Require(
+                        !frame.Settle() && frame.Pending() && !gpu.submitted &&
+                            gpu.CountCalls(Operation::Submit) == attempts + 1 &&
+                            !gpu.presentAttempts,
+                        "rejected return lost the original list or advanced the timeline");
+                    core::Require(!frame.Settle() && frame.Pending() && gpu.submitted == 1 &&
+                                      !gpu.presentAttempts,
+                                  "return did not produce exactly one cleanup submission");
+                    const auto begins = gpu.CountCalls(Operation::Begin);
+                    core::Require(!frame.Settle() && frame.Pending() && gpu.presentAttempts == 1 &&
+                                      !frame.Settle() && !frame.Pending() &&
+                                      gpu.presentAttempts == 2 &&
+                                      gpu.CountCalls(Operation::Acquire) == 1 &&
+                                      gpu.CountCalls(Operation::Begin) == begins &&
+                                      gpu.CountCalls(Operation::Submit) == attempts + 2,
+                                  "cleanup retry re-recorded work or published a business frame");
+                    RequireFrames(gpu, {{1, 0, 1, kReturnColor}});
+                    Close(window);
+                }
+                RequireClean(gpu);
+            }
+
+            fake::Gpu gpu;
+            gpu.Plan(Operation::Present, 1, rejected);
+            gpu.Plan(Operation::Present, 2, rejected);
+            gpu.Plan(Operation::Present, 3, PresentStatus::OutOfDate);
+            {
+                Window window(gpu);
+                WindowFrame frame(window.queue, window.swapchain);
+                core::Require(
+                    !frame.Render(false) && frame.Pending() && gpu.submitted == 1 &&
+                        gpu.presentAttempts == 1 && !frame.Render(true) && frame.Pending() &&
+                        gpu.presentAttempts == 2 && frame.Settle() == PresentStatus::OutOfDate &&
+                        !frame.Pending() && gpu.presentAttempts == 3 &&
+                        gpu.CountCalls(Operation::Acquire) == 1 &&
+                        gpu.CountCalls(Operation::Begin) == 1 &&
+                        gpu.CountCalls(Operation::Submit) == 1 &&
+                        Take(window.swapchain.Rebuild(kRebuiltExtent)) == RebuildStatus::Rebuilt,
+                    "host must retry only Present and release the image before rebuild");
+                Close(window);
+            }
+            RequireClean(gpu);
+        }
+
         constexpr ContractCase kCases[] = {
+            {"window-host-settlement", CheckHostSettlement},
             {"window-submit-not-enqueued", CheckWindowSubmitRetry},
             {"window-cleanup-not-enqueued", [] { CheckWindowReturn(false); }},
             {"window-cleanup-exhausted", [] { CheckWindowReturn(true); }},

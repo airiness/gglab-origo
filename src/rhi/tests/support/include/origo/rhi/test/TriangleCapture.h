@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/rhi/Device.h>
+#include <origo/rhi/Instance.h>
 
 #include <string_view>
 
@@ -28,7 +28,12 @@ namespace origo::rhi::tests
         Graph
     };
 
+    using TriangleWindow = int (*)(BackendKind, const std::optional<AdapterRequest>&,
+                                   std::string_view, std::optional<BindlessDesc>,
+                                   OwnedGraphicsPipeline (*)(Device&, TextureFormat));
+
     // The two executables share the shader and output format. Each records its own submission.
     int RunTriangle(int argc, char** argv, TrianglePath path,
-                    void (*draw)(const TriangleCapture&, std::string_view timing));
+                    void (*draw)(const TriangleCapture&, std::string_view timing),
+                    TriangleWindow window = nullptr);
 }
