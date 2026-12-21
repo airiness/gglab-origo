@@ -66,6 +66,11 @@ def check_solution(solution, startup, workspaces):
         defaults = list(projects)[:1]
     expected = PureWindowsPath("apps", startup, f"origo-{startup}.vcxproj")
     require(defaults == [expected], f"{solution}: expected startup {expected}, got {defaults}")
+    header_folder = PureWindowsPath("Build Infrastructure/Header Verification")
+    for project in projects:
+        is_verifier = "_verify_" in project.stem and project.stem.endswith("_header_sets")
+        require((folders.get(project) == header_folder) == is_verifier,
+                f"{solution}: wrong Header Verification folder assignment for {project}")
     apps = {"hub", "viewer"} if startup == "hub" else {"viewer"}
     check_applications(solution, projects, apps)
     if startup == "hub":

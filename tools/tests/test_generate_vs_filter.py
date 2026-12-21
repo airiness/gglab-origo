@@ -24,6 +24,7 @@ GRAPH = "src/rendergraph/origo_rendergraph.vcxproj"
 PREPARE = "build/prepare.vcxproj"
 VALIDATE = "build/validate.vcxproj"
 BOOTSTRAP = "build/bootstrap.vcxproj"
+HEADER_CHECK = "src/profiling/origo_profiling_verify_interface_header_sets.vcxproj"
 BINDLESS = "src/rhi/tests/bindless/bindless.vcxproj"
 READBACK = "src/rhi/tests/origo-rhi-readback-tests.vcxproj"
 CONTRACT = "src/rhi/tests/origo-rhi-contract-tests.vcxproj"
@@ -41,6 +42,8 @@ VIEWER_PROJECTS = {
     VIEWER: ("Apps/Viewer", RUNTIME),
     RUNTIME: ("Apps/Viewer",),
     OUTPUT: ("Tests/Viewer",),
+    HEADER_CHECK: ("Build Infrastructure/Header Verification",),
+    "all_verify_interface_header_sets.vcxproj": ("Build Infrastructure/Header Verification", HEADER_CHECK),
     "tests/other/unrelated.vcxproj": ("Tests/RHIOther",),
 }
 ALL_PROJECTS = {
@@ -196,11 +199,14 @@ class TestGenerateVsFilter(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("Sandbox workspace is retired", result.stderr)
 
-    def test_checker_rejects_wrong_startup_and_hub_dependencies(self):
+    def test_checker_rejects_wrong_solution_layout_and_hub_dependencies(self):
         for suffix in FORMATS:
             solution, _ = self.generate_workspaces(suffix)
             for projects, diagnostic in (
                 ({VIEWER: VIEWER_PROJECTS[VIEWER], **ALL_PROJECTS}, "expected startup"),
+                ({**ALL_PROJECTS, HEADER_CHECK: (None,)}, "Header Verification"),
+                ({**ALL_PROJECTS, BOOTSTRAP: ("Build Infrastructure/Header Verification",)},
+                 "Header Verification"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub",)}, "expected app folders"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub", VIEWER, READBACK)}, "unexpected test dependency"),
                 ({**ALL_PROJECTS, "apps/sandbox/origo-sandbox.vcxproj": ("Apps/Sandbox",)},

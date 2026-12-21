@@ -52,6 +52,19 @@ function(origo_source_tree target root)
     set_property(GLOBAL APPEND PROPERTY ORIGO_SOURCE_TREE_FILES ${files})
 endfunction()
 
+# Call from the directory that declares the target.
+function(origo_verify_interface_headers target)
+    if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
+        set_property(TARGET ${target} PROPERTY VERIFY_INTERFACE_HEADER_SETS ON)
+        # CMake creates the checks locally and their aggregates at the root during
+        # generation. Set the folder default after ordinary targets have been declared.
+        foreach(directory IN ITEMS "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}")
+            cmake_language(DEFER DIRECTORY "${directory}" CALL
+                set CMAKE_FOLDER "Build Infrastructure/Header Verification")
+        endforeach()
+    endif()
+endfunction()
+
 # Records the explicit source lists of targets disabled by the current configuration.
 function(origo_exclude_sources)
     foreach(source IN LISTS ARGN)

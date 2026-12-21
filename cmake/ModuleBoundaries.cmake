@@ -61,12 +61,3 @@ origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_rend
 origo_check_links(origo-hub-launch PUBLIC origo_app_entry origo_rhi
     PRIVATE origo_platform origo-viewer-runtime nlohmann_json nlohmann_json::nlohmann_json)
 origo_check_links(origo-hub PRIVATE origo_app_imgui origo_platform_process origo-hub-launch)
-
-if(BUILD_TESTING)
-    foreach(target IN ITEMS origo_profiling_api origo_profiling origo_graph_profile
-            origo_measurement_report origo_profile_inspection origo_profiler_panel)
-        if(TARGET ${target})
-            set_property(TARGET ${target} PROPERTY VERIFY_INTERFACE_HEADER_SETS ON)
-        endif()
-    endforeach()
-endif()
