@@ -26,6 +26,11 @@ for the build, Core and Extended selections and acceptance recipes.
   cover retries after fence wait timeouts and resetting command storage
   while it is still recording. Debug and Develop builds also remove one of two
   devices on the same adapter.
+- **Offscreen recipes.** `origo-rhi-recipe-reader` checks the file and diagnostic
+  contracts on the CPU. `origo-rhi-clear-<backend>` captures and reopens two
+  frames. Extended adds `origo-rhi-adapters-<backend>` and
+  `origo-rhi-clear-padded-<backend>` with 256-byte row alignment. The padded
+  D3D12 test requires Debug Layer evidence when that layer is deployed.
 - **Timestamps.** `ctest -R '^origo-rhi-timestamp-'` checks clock arithmetic,
   unsupported queues, page lifetime, submission and read failures with the fake
   backend. The native tests reuse two pages, check adjacent intervals and verify
@@ -54,6 +59,67 @@ queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to collect both
 native diagnostic queues.
 
 ## Validation evidence
+
+### Offscreen recipes
+
+Build `origo-rhi-readback-tests`. This path works with `ORIGO_BUILD_SANDBOX=OFF`
+and requires neither shader compilation nor RenderGraph. From the repository
+root, use a fresh output directory for each run. For example, in PowerShell:
+
+```powershell
+$exe = "$build/$config/origo-rhi-readback-tests.exe"
+$runner = "src/rhi/tests/run_clear_recipe.py"
+& $exe --backend vulkan --list-adapters
+& $exe --backend d3d12 --list-adapters
+# Replace this value with the unique LUID printed for the desired adapter.
+$gpu = "luid:0011223344556677"
+foreach ($api in "vulkan", "d3d12") {
+    $run = "$build/clear-$api"
+    python -B $runner --exe $exe --backend $api --adapter $gpu --row-alignment 256 `
+        --strict-validation --output $run
+    python -B $runner --verify $run --strict-validation
+}
+```
+
+Use only built backends. Basic enumeration checks graphics requirements without
+a surface or Bindless request. The capture selects the first usable device on
+Auto; omit `--adapter` to use it. An explicit UUID (Vulkan) or LUID must identify
+one candidate, including rejected candidates in the uniqueness check. Compare
+backends on the same single-node Windows adapter only when the LUID is unique
+on both lists during the same boot. On Linux, use the Vulkan executable without
+the `.exe` suffix and select by UUID.
+
+The native `--capture-clears R G B A R G B A` option takes eight normalized
+channels. The Python runner passes the clears from `recipes/red-cyan.json`,
+checks each actual graphics completion point, and exports both 7×5 RGBA8
+readbacks as `uint8[5,7,4]` NPY files. `--row-alignment` maps to the native
+`--readback-row-alignment`; omit it for the backend default. D3D12 also uses
+a nonzero placed-footprint offset. Keep `manifest.json`, both arrays and
+`loader.log` or `d3d12.log` together. The first mismatch includes the frame,
+pixel coordinates, expected and observed RGBA.
+
+`--strict-validation` requires Khronos synchronization validation or the
+deployed D3D12 Debug Layer with probe, device and DXGI queue reports. A normal
+capture cannot satisfy a strict request. Verification rechecks recorded strict
+evidence even if the flag is omitted. The automatic CTest runs use temporary
+directories. Only `--ctest` can return 77, on a confirmed lack of a suitable
+automatic selection. Explicit selections, unavailable backends, unconfirmed
+teardown and child failures fail the run. Success returns 0, run or file
+errors return 1, and invalid CLI arguments return 2.
+
+`--verify` reads manifest versions 1–3 without an executable, GPU, SDK or
+NumPy. It accepts historical Sandbox captures. Keep the exact recipe bytes
+that produced the digest; supply `--recipe` for an early `step0-clear/v1`
+file or for DrawTriangle. For example:
+
+```powershell
+python -B $runner --verify "$archive/triangle" `
+    --recipe src/rhi/tests/recipes/draw-triangle.json --execution graph
+```
+
+Use `--execution manual` for a handwritten triangle. Only the green channel
+has a tolerance of one. The RHI runner captures clears; the existing Sandbox
+triangle producer remains available for comparison.
 
 ### Timestamp checks
 

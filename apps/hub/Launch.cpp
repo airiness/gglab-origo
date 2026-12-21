@@ -166,6 +166,24 @@ namespace origo::hub
                                         : sandbox::ValidateWindow(argc, argv.data());
     }
 
+    std::string ValidateLaunch(const Command& command, const std::optional<Adapters>& adapters)
+    {
+        const auto& request = command.request;
+        if (!Available(request.backend))
+        {
+            return std::format("{} is not compiled into this build.", BackendName(request.backend));
+        }
+        if (request.adapter && (!adapters || !adapters->Match(*request.adapter)))
+        {
+            if (adapters && !adapters->error.empty())
+            {
+                return adapters->error;
+            }
+            return "Adapter missing or ambiguous. Refresh or select another adapter.";
+        }
+        return command.Error();
+    }
+
     app::RunResult Command::Run(const QuitQuery& consumeQuit) const
     {
         if (IsConsole(request.choice))

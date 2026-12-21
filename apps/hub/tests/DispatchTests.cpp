@@ -127,6 +127,41 @@ namespace origo::hub
                     "ambiguous or stale identity was silently accepted");
         }
 
+        void CheckRestoredAdapters(const std::filesystem::path& dir)
+        {
+            const rhi::AdapterUuid uuid{5};
+            const rhi::AdapterLuid luid{7};
+            Adapters adapters;
+            adapters.entries = {{"GPU", uuid, luid},
+                                {"GPU", uuid, rhi::AdapterLuid{8}},
+                                {"GPU", {}, luid, "missing feature"}};
+            Preferences preferences(dir);
+            preferences.saved.last = {};
+            for (const auto& id : {rhi::AdapterRequest{uuid}, rhi::AdapterRequest{luid},
+                                   rhi::AdapterRequest{rhi::AdapterLuid{9}}})
+            {
+                preferences.saved.last.adapter = id;
+                preferences.saved.favorites = {preferences.saved.last};
+                preferences.Save();
+                const auto saved = Preferences(dir).saved;
+                Require(saved == preferences.saved, "restoring a pinned request changed it");
+                for (const auto& request : {saved.last, saved.favorites.front()})
+                {
+                    const auto command = MakeCommand(request);
+                    const auto error = ValidateLaunch(command, adapters);
+                    const auto pin = "--adapter " + rhi::FormatAdapterRequest(id);
+                    Require(error.starts_with("Adapter missing or ambiguous") &&
+                                command.Preview().find(pin) != std::string::npos,
+                            "ambiguous or stale pin became runnable or fell back to auto");
+                }
+            }
+            adapters.entries.resize(1);
+            preferences.saved.last.adapter = uuid;
+            Require(ValidateLaunch(MakeCommand(preferences.saved.last), adapters).empty() &&
+                        ValidateLaunch(MakeCommand({}), std::nullopt).empty(),
+                    "refreshing a unique pin or selecting auto did not restore launch");
+        }
+
         void CheckSettings()
         {
             using Backend = rhi::BackendKind;
@@ -158,6 +193,7 @@ namespace origo::hub
             preferences.Save();
             Require(preferences.warning.empty() && Preferences(dir).saved == preferences.saved,
                     "could not replace a previous file");
+            CheckRestoredAdapters(dir);
             for (const auto* option : {R"("geometryWork":"other")", R"("workCapacity":0)",
                                        R"("geometryWork":"detailed","workCapacity":-1)",
                                        R"("geometryWork":"statistics","workCapacity":4294967296)"})
@@ -170,7 +206,10 @@ namespace origo::hub
                 Require(!ignored.warning.empty() && !ignored.writable,
                         "bad geometry work settings accepted");
             }
-            for (const auto* invalid : {"{", R"({"version":9})", R"({"version":1,"last":{}})"})
+            for (const auto* invalid :
+                 {"{", R"({"version":9})", R"({"version":1,"last":{}})",
+                  R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                  R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
             {
                 std::ofstream(path) << invalid;
                 Preferences ignored(dir);

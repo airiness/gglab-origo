@@ -38,7 +38,6 @@ namespace origo::hub
         bool Navigation(float width, float height);
         float DeviceFields(float x, float width);
         float ViewerFields(float x, float width, float top);
-        std::string Validate(const Command& command);
         void ShowStatus(const std::optional<LastRun>& last, float width);
 
         Preferences& m_Preferences;

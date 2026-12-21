@@ -72,6 +72,13 @@ namespace origo::rhi::tests
                 core::Require(rejected.reasons.size() == 2 &&
                                   gpu.CountCalls(Operation::CreateBindless) == 0,
                               "creation did not recheck both capacity limits");
+                const auto basic = SelectAdapters(Take(instance.EnumerateAdapters()));
+                const auto draw =
+                    SelectAdapters(Take(instance.EnumerateAdapters({.bindless = excessive})));
+                core::Require(basic.attempts == std::vector<size_t>{0} && draw.attempts.empty() &&
+                                  draw.candidates.size() == 1 &&
+                                  draw.candidates.front().rejectionReasons == rejected.reasons,
+                              "basic and bindless selection disagreed with device creation");
                 gpu.supportsBindless = false;
                 const auto unsupported = Take(instance.EnumerateAdapters({.bindless = kSmall}));
                 core::Require(unsupported.front().rejectionReasons.size() == 1,

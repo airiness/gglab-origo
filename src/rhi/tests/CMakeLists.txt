@@ -7,8 +7,20 @@ target_sources(origo_rhi_result_test_support INTERFACE FILE_SET HEADERS
 target_link_libraries(origo_rhi_result_test_support INTERFACE origo::rhi)
 origo_source_tree(origo_rhi_result_test_support .)
 
-add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL ReadbackTests.cpp TestExitCode.h)
+add_executable(origo-rhi-readback-tests EXCLUDE_FROM_ALL
+    ReadbackDiagnostics.cpp
+    ReadbackDiagnostics.h
+    ReadbackTests.cpp
+    TestExitCode.h
+    offscreen_recipe.py
+    recipes/draw-triangle.json
+    recipes/red-cyan.json
+    run_clear_recipe.py
+    test_run_clear_recipe.py
+)
 origo_set_msvc_options(origo-rhi-readback-tests)
+target_compile_definitions(origo-rhi-readback-tests PRIVATE
+    ORIGO_BUILD_CONFIGURATION="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")
 target_link_libraries(origo-rhi-readback-tests PRIVATE origo::rhi origo_rhi_result_test_support)
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-rhi-readback-tests)
@@ -17,6 +29,7 @@ set_property(TARGET origo-rhi-readback-tests PROPERTY FOLDER "Tests/RHI")
 origo_source_tree(origo-rhi-readback-tests .)
 add_executable(origo-rhi-adapter-selection-tests EXCLUDE_FROM_ALL
     AdapterSelectionTests.cpp
+    ReadbackDiagnostics.h
 )
 origo_set_msvc_options(origo-rhi-adapter-selection-tests)
 target_link_libraries(origo-rhi-adapter-selection-tests PRIVATE origo::rhi)
@@ -110,6 +123,34 @@ else()
 endif()
 if(BUILD_TESTING)
     set_property(TARGET origo-rhi-readback-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+    if(NOT CMAKE_CROSSCOMPILING)
+        find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME origo-rhi-recipe-reader
+            COMMAND "${Python3_EXECUTABLE}" -B -E -S -m unittest src.rhi.tests.test_run_clear_recipe)
+        set_tests_properties(origo-rhi-recipe-reader PROPERTIES LABELS core)
+        foreach(api IN ITEMS vulkan d3d12)
+            string(TOUPPER "${api}" apiUpper)
+            if(ORIGO_ENABLE_${apiUpper})
+                add_test(NAME origo-rhi-adapters-${api}
+                    COMMAND origo-rhi-readback-tests --backend ${api} --list-adapters)
+                set_tests_properties(origo-rhi-adapters-${api} PROPERTIES LABELS extended TIMEOUT 60)
+                set(clearCommand "${Python3_EXECUTABLE}" -B -E -S
+                    "${CMAKE_CURRENT_SOURCE_DIR}/run_clear_recipe.py" --ctest
+                    --exe "$<TARGET_FILE:origo-rhi-readback-tests>" --backend ${api})
+                add_test(NAME origo-rhi-clear-${api} COMMAND ${clearCommand})
+                set(validation)
+                if(api STREQUAL "d3d12" AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
+                    set(validation --strict-validation)
+                endif()
+                add_test(NAME origo-rhi-clear-padded-${api}
+                    COMMAND ${clearCommand} --row-alignment 256 ${validation})
+                set_tests_properties(origo-rhi-clear-${api} PROPERTIES LABELS "core;gpu")
+                set_tests_properties(origo-rhi-clear-padded-${api} PROPERTIES LABELS "extended;gpu")
+                set_tests_properties(origo-rhi-clear-${api} origo-rhi-clear-padded-${api}
+                    PROPERTIES SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 75)
+            endif()
+        endforeach()
+    endif()
     if(ORIGO_ENABLE_VULKAN)
         add_test(NAME origo-rhi-readback COMMAND origo-rhi-readback-tests)
         set_tests_properties(origo-rhi-readback PROPERTIES LABELS core)
@@ -171,7 +212,7 @@ if(BUILD_TESTING)
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
-                rebuild-collect-error rebuild-device-lost expired-acquisition bindless-return)
+                rebuild-collect-error rebuild-device-lost expired-acquisition adapter-capacity bindless-return)
             add_test(NAME origo-rhi-contract-window-${scenario}
                      COMMAND origo-rhi-contract-tests window-${scenario})
             set_tests_properties(origo-rhi-contract-window-${scenario} PROPERTIES LABELS core)
@@ -341,4 +382,7 @@ add_subdirectory(bindless)
 if(BUILD_TESTING)
     get_property(origo_tests DIRECTORY PROPERTY TESTS)
     set_tests_properties(${origo_tests} PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+    if(TEST origo-rhi-recipe-reader)
+        set_tests_properties(origo-rhi-recipe-reader PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    endif()
 endif()

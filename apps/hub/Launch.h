@@ -91,4 +91,6 @@ namespace origo::hub
         [[nodiscard]] std::optional<rhi::AdapterRequest> Identity(const AdapterPreview& item) const;
     };
     [[nodiscard]] Adapters QueryAdapters(rhi::BackendKind backend);
+    [[nodiscard]] std::string ValidateLaunch(const Command& command,
+                                             const std::optional<Adapters>& adapters);
 }

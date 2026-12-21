@@ -478,23 +478,6 @@ namespace origo::hub
         return ItemBottom();
     }
 
-    std::string HubUi::Validate(const Command& command)
-    {
-        if (!Available(m_Draft.backend))
-        {
-            return ModeError(m_Draft);
-        }
-        if (m_Draft.adapter && (!m_Adapters || !m_Adapters->Match(*m_Draft.adapter)))
-        {
-            if (m_Adapters && !m_Adapters->error.empty())
-            {
-                return m_Adapters->error;
-            }
-            return "Adapter missing or ambiguous. Refresh or select another adapter.";
-        }
-        return command.Error();
-    }
-
     void HubUi::ShowStatus(const std::optional<LastRun>& last, float width)
     {
         std::string text = "Enter to run   /   Double-click a mode or favorite to launch";
@@ -717,7 +700,7 @@ namespace origo::hub
 
         const auto request = Current();
         const auto command = MakeCommand(request, m_Background);
-        const auto error = Validate(command);
+        const auto error = ValidateLaunch(command, m_Adapters);
         const auto preview = command.Preview();
         const float divider = bottom + 2 * kRowGap;
         const float heading = divider + kRowGap;

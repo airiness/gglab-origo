@@ -603,6 +603,31 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckAdapterCapacity()
+        {
+            fake::Gpu gpu;
+            gpu.bindlessLimits = {8, 3};
+            {
+                Window window(gpu);
+                WarmUp(window);
+                core::Require(!window.device.GetBindlessInfo() &&
+                                  gpu.CountCalls(Operation::CheckBindless) == 0,
+                              "a basic window clear required bindless storage");
+                constexpr BindlessDesc draw{128, 4};
+                const auto selection = SelectAdapters(Take(window.instance.EnumerateAdapters(
+                    {.surface = &window.surface, .bindless = draw})));
+                core::Require(selection.attempts.empty() && selection.candidates.size() == 1 &&
+                                  selection.candidates.front().rejectionReasons ==
+                                      std::vector<std::string>{
+                                          "resource descriptor capacity exceeds the adapter limit",
+                                          "sampler descriptor capacity exceeds the adapter limit"},
+                              "the same adapter qualified for a draw beyond its descriptor limits");
+                Close(window);
+            }
+            RequireFrames(gpu, {kWarmup});
+            RequireClean(gpu);
+        }
+
         void CheckBindlessReturn()
         {
             fake::Gpu gpu;
@@ -700,6 +725,7 @@ namespace origo::rhi::tests
             {"window-rebuild-device-lost",
              [] { CheckWindowRebuildFault(RhiErrorKind::DeviceLost); }},
             {"window-expired-acquisition", CheckExpiredAcquisition},
+            {"window-adapter-capacity", CheckAdapterCapacity},
             {"window-bindless-return", CheckBindlessReturn},
         };
     }

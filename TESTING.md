@@ -26,7 +26,8 @@ ctest @tests -L '^core$' -L '^viewer$'
 ```
 
 Core includes scripted failure cases, the small Bindless probe and dual-stage sampling,
-triangle readback, Viewer publication and world checks, and the reduced courtyard captures.
+two-frame clear and triangle readback, Viewer publication and world checks, and the reduced
+courtyard captures.
 It can use real GPUs. `gpu` only labels some device tests; excluding it does not select a
 CPU-only suite.
 
@@ -56,6 +57,7 @@ Also run the affected checks outside CTest:
 | Python checks and runners | `python -m unittest discover -s tools/tests`, or use `src/rhi/tests` or `apps/sandbox/tests` as the start directory |
 | Dependencies, options or public headers | [Consumer builds](.github/workflows/consumer-builds.yml), including `python tools/check_reader_only.py` on Linux; check the affected backend and feature combinations |
 | Bindings, queues or presentation | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) |
+| Adapter selection, clear capture or archived NPY files | [RHI clear and offline recipe checks](src/rhi/tests/README.md#offscreen-recipes), including strict validation on each available backend |
 | Desktop input, presentation or deployment | [Sandbox](apps/sandbox/README.md), [Viewer](apps/viewer/README.md#verification), [Hub handoff and console](apps/hub/README.md#verification) |
 | Courtyard, work delivery, drawing or capture | [Full three-shot matrix for the affected modes](apps/viewer/README.md#offscreen-courtyard-regression) |
 

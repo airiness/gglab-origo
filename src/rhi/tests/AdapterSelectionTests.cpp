@@ -1,3 +1,5 @@
+#include "ReadbackDiagnostics.h"
+
 #include <origo/core/Require.h>
 #include <origo/rhi/AdapterSelection.h>
 
@@ -154,6 +156,60 @@ namespace
         origo::core::Require(byRejected.attempts.empty(), "rejected LUID has attempts");
         RequireFailure(byRejected, "requested adapter does not meet the test device requirements");
     }
+
+    void CheckCreationOrder()
+    {
+        const std::vector candidates{
+            Candidate("GPU", AdapterKind::Integrated, kUuidA, kLuidB),
+            Candidate("GPU", AdapterKind::Discrete, kUuidA, kLuidA),
+            Candidate("GPU", AdapterKind::Discrete, kUuidB, {}),
+        };
+        auto selection = rhi::SelectAdapters(candidates, kUuidA);
+        origo::core::Require(rhi::tests::HasAmbiguousUuid(selection) &&
+                                 selection.attempts == std::vector<size_t>{0, 2},
+                             "a repeated UUID must be ambiguous for a pin but retain RHI attempts");
+        std::vector<size_t> calls;
+        const auto create = [&](const rhi::AdapterId& id)
+            -> std::variant<rhi::AdapterLuid, rhi::AdapterRejection, rhi::RhiError>
+        {
+            for (size_t i = 0; i < selection.candidates.size(); ++i)
+            {
+                const auto& candidate = selection.candidates[i];
+                if (&candidate.id == &id)
+                {
+                    calls.push_back(i);
+                    if (candidate.adapter.deviceLuid == kLuidA)
+                    {
+                        return rhi::AdapterRejection{{"no readback memory"}};
+                    }
+                    return candidate.adapter.deviceLuid.value();
+                }
+            }
+            throw std::runtime_error("attempt did not use the enumerated candidate");
+        };
+        const auto result =
+            rhi::CreateOnSelectedAdapter<rhi::AdapterLuid>(selection, "test", create);
+        origo::core::Require(calls == selection.attempts &&
+                                 std::get<rhi::AdapterLuid>(result) == kLuidB &&
+                                 selection.candidates[0].rejectionReasons ==
+                                     std::vector<std::string>{"no readback memory"},
+                             "late rejection lost the next matching device or its diagnostic");
+        auto rejected = candidates;
+        rejected[0].rejectionReasons = {"insufficient capacity"};
+        origo::core::Require(rhi::tests::HasAmbiguousUuid(rhi::SelectAdapters(rejected, kUuidA)),
+                             "capability filtering hid an ambiguous UUID");
+        rejected[0].adapter.deviceLuid = kLuidA;
+        for (const auto& id : {rhi::AdapterRequest{kLuidA}, rhi::AdapterRequest{kLuidB},
+                               rhi::AdapterRequest{rhi::AdapterUuid{9}}})
+        {
+            calls.clear();
+            selection = rhi::SelectAdapters(rejected, id);
+            const auto denied =
+                rhi::CreateOnSelectedAdapter<rhi::AdapterLuid>(selection, "test", create);
+            origo::core::Require(calls.empty() && std::holds_alternative<rhi::RhiError>(denied),
+                                 "an ambiguous or missing adapter fell back to a different GPU");
+        }
+    }
 }
 
 int main()
@@ -163,6 +219,7 @@ int main()
         CheckRequestText();
         CheckOrder();
         CheckRequests();
+        CheckCreationOrder();
         return 0;
     }
     catch (const std::exception& error)
