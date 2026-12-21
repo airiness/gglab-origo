@@ -28,7 +28,7 @@ Checked milestones have passed their Windows acceptance tests.
   Windows SDK, and C++ CMake tools.
 - CMake 3.24 or newer for VS 2022, or 4.2 or newer for VS 2026. The launcher
   uses the CMake bundled with the selected Visual Studio installation.
-- Python 3.8 or newer for the default presets and solution filters.
+- Python 3.8 or newer for the default presets and the Viewer solution filter.
 
 The default Windows presets enable both graphics backends. CMake downloads
 their pinned dependencies and the supporting tools during configuration.
@@ -46,20 +46,20 @@ with D3D12. To run Vulkan, use a loader and graphics driver that support Vulkan 
 
 ## Open in Visual Studio
 
-Run [open-vs.bat](open-vs.bat) without arguments to choose **All**, **RHI**,
-**RenderGraph**, or **Viewer**. If both Visual Studio versions are
-installed, choose **Auto**, **VS 2026**, or **VS 2022**. Auto prefers VS 2026.
-Each run refreshes the solution and opens the selected workspace.
+Run [open-vs.bat](open-vs.bat) and press Enter for **All** or `2` for **Viewer**.
+If both Visual Studio versions are installed, choose **Auto**, **VS 2026**, or
+**VS 2022**. Auto prefers VS 2026.
 
-In **All**, press F5 with no arguments to open [Origo Hub](apps/hub/README.md).
+**All** (`.\open-vs.bat all`) opens the full solution. Find the RHI and RenderGraph
+libraries under `Engine` and their checks under `Tests/RHI` and `Tests/RenderGraph`.
+Press F5 with no arguments to open [Origo Hub](apps/hub/README.md).
 Choose a Viewer scene or a GPU adapter console task. Return to
 the Hub to run another choice in the same debug session. If Visual Studio remembers
 a previous startup project, select **origo-hub** once.
 
-**All** shares a build directory with the RHI and RenderGraph filters.
-**Viewer** opens its filter from a separate build directory with `origo-viewer`
-as the startup project. For example, `.\open-vs.bat viewer --preset windows-x64`
-opens the standalone Viewer workspace in VS 2022.
+**Viewer** (`.\open-vs.bat viewer`) opens `Origo.Viewer.slnf` from a separate build
+directory with `origo-viewer` as the startup project. To open the standalone
+Viewer workspace in VS 2022, run `.\open-vs.bat viewer --preset windows-x64`.
 
 With CMake on `PATH`, build and launch the Hub from PowerShell:
 

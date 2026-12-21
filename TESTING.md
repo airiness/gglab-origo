@@ -84,7 +84,7 @@ the runtime directory for executables and the repository root for Python.
 | Default clear, `--draw-triangle`, `--background` | `origo-rhi-swapchain-tests` or `origo-rhi-triangle-tests` with `--window` **first**, then `--backend`. Clear switches on restore, not a timer. [run_window_checks.py](src/rhi/tests/README.md#win32-lifecycle-and-settlement) uses a private desktop by default; use `--test-program`, not `--sandbox`. |
 | `--graph-overlay`, Inspector, menu switching | No case selector. Run [independent graph and composition](#independent-graph-and-composition) for submission, orientation and overlay checks. |
 | `--profile-diagnostics`, menu measurements | No menu events. Use [Viewer profiler checks](apps/viewer/README.md#interactive-profiler) and [Hub re-entry](apps/hub/README.md#verification). Read old reports with `python -B apps/viewer/tests/run_measurement.py --report <file.json>`. |
-| `open-vs.bat sandbox`, Hub Clear, Triangle or Menu | The workspace name returns 2. Use `rhi` or `rendergraph` for their checks, `viewer` for scenes or `all` for Hub. [Old settings](apps/hub/README.md#launch-settings) are not silently remapped. |
+| `open-vs.bat sandbox`, Hub Clear, Triangle or Menu | The workspace name returns 2. Use `open-vs.bat all` for Hub and the checks under `Tests/RHI` and `Tests/RenderGraph`, or `open-vs.bat viewer` for scenes. [Old settings](apps/hub/README.md#launch-settings) are not silently remapped. |
 
 The old application returned **0** for success, **1** for execution failure and
 **2** for invalid arguments. RHI capture programs and recipe runners keep that

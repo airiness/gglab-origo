@@ -19,59 +19,24 @@ HUB = "apps/hub/origo-hub.vcxproj"
 VIEWER = "apps/viewer/origo-viewer.vcxproj"
 RUNTIME = "apps/viewer/origo-viewer-runtime.vcxproj"
 OUTPUT = "apps/viewer/origo-viewer-output-tests.vcxproj"
-RHI = "src/rhi/origo_rhi.vcxproj"
-GRAPH = "src/rendergraph/origo_rendergraph.vcxproj"
-PREPARE = "build/prepare.vcxproj"
-VALIDATE = "build/validate.vcxproj"
 BOOTSTRAP = "build/bootstrap.vcxproj"
 HEADER_CHECK = "src/profiling/origo_profiling_verify_interface_header_sets.vcxproj"
-BINDLESS = "src/rhi/tests/bindless/bindless.vcxproj"
-READBACK = "src/rhi/tests/origo-rhi-readback-tests.vcxproj"
-CONTRACT = "src/rhi/tests/origo-rhi-contract-tests.vcxproj"
-SWAPCHAIN = "src/rhi/tests/origo-rhi-swapchain-tests.vcxproj"
-MANUAL = "src/rhi/tests/triangle/origo-rhi-triangle-tests.vcxproj"
-RECORDED = "src/rhi/tests/triangle/origo-rendergraph-triangle-tests.vcxproj"
-SUPPORT = "src/rhi/tests/triangle/origo_triangle_test_support.vcxproj"
-DEPLOY = "src/rhi/tests/triangle/origo-triangle-runtime-shader.vcxproj"
-SHADERS = "src/rhi/tests/triangle/shaders/origo-triangle-shaders-deploy.vcxproj"
-TIMING = "src/rendergraph/origo-rendergraph-timing-tests.vcxproj"
-EXECUTION = "src/rendergraph/origo-rendergraph-execution-tests.vcxproj"
+CAPTURE = "apps/viewer/tests/origo-viewer-capture-tests.vcxproj"
 
 # Project path -> (solution folder, *build dependencies). The startup project comes first.
 VIEWER_PROJECTS = {
     VIEWER: ("Apps/Viewer", RUNTIME),
-    RUNTIME: ("Apps/Viewer",),
-    OUTPUT: ("Tests/Viewer",),
+    RUNTIME: ("Apps/Viewer", BOOTSTRAP),
+    BOOTSTRAP: (None,),
+    OUTPUT: ("Tests/Viewer", RUNTIME),
+    CAPTURE: ("Tests/Viewer/Capture", BOOTSTRAP),
     HEADER_CHECK: ("Build Infrastructure/Header Verification",),
     "all_verify_interface_header_sets.vcxproj": ("Build Infrastructure/Header Verification", HEADER_CHECK),
-    "tests/other/unrelated.vcxproj": ("Tests/RHIOther",),
+    "tests/other/unrelated.vcxproj": ("Tests/ViewerOther",),
 }
 ALL_PROJECTS = {
     HUB: ("Apps/Hub", VIEWER),
     **VIEWER_PROJECTS,
-    RHI: ("Engine/RHI", PREPARE, VALIDATE),
-    PREPARE: (None, BOOTSTRAP),
-    VALIDATE: (None, BOOTSTRAP),
-    BOOTSTRAP: (None,),
-    GRAPH: ("Engine/RenderGraph", RHI),
-    BINDLESS: ("Tests/RHI/Bindless",),
-    READBACK: ("Tests/RHI",),
-    CONTRACT: ("Tests/RHI",),
-    SWAPCHAIN: ("Tests/RHI",),
-    MANUAL: ("Tests/RHI", SUPPORT, DEPLOY),
-    SUPPORT: ("Tests/RHI",),
-    RECORDED: ("Tests/RenderGraph/Triangle", SUPPORT, DEPLOY),
-    TIMING: ("Tests/RenderGraph",),
-    EXECUTION: ("Tests/RenderGraph",),
-    DEPLOY: ("Build Infrastructure/Shaders", SHADERS),
-    SHADERS: ("Build Infrastructure/Shaders",),
-    "src/app/tests/graphs/origo-independent-graph-tests.vcxproj": ("Tests/App", GRAPH),
-}
-SHARED = {RHI, PREPARE, VALIDATE, BOOTSTRAP, SUPPORT, DEPLOY, SHADERS}
-EXPECTED_PROJECTS = {
-    "RHI": SHARED | {READBACK, CONTRACT, SWAPCHAIN, MANUAL, BINDLESS},
-    "RenderGraph": SHARED | {GRAPH, RECORDED, TIMING, EXECUTION},
-    "Viewer": {VIEWER, RUNTIME, OUTPUT},
 }
 
 
@@ -149,15 +114,13 @@ class TestGenerateVsFilter(unittest.TestCase):
     def generate_workspaces(self, suffix):
         solution = self.write_solution(suffix, ALL_PROJECTS)
         viewer = self.write_solution(suffix, VIEWER_PROJECTS, viewer=True)
-        for name, projects in EXPECTED_PROJECTS.items():
-            base = viewer if name == "Viewer" else solution
-            result = self.run_tool(GENERATOR, base, name.lower())
-            self.assertEqual(result.returncode, 0, result.stderr)
-            output = base.with_suffix(f".{name}.slnf")
-            data = json.loads(output.read_text(encoding="utf-8"))["solution"]
-            self.assertEqual(data["path"], base.name)
-            expected = sorted(PureWindowsPath(path) for path in projects)
-            self.assertEqual(data["projects"], [str(path) for path in expected])
+        result = self.run_tool(GENERATOR, viewer, "viewer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = viewer.with_suffix(".Viewer.slnf")
+        data = json.loads(output.read_text(encoding="utf-8"))["solution"]
+        self.assertEqual(data["path"], viewer.name)
+        expected = sorted(map(PureWindowsPath, (VIEWER, RUNTIME, BOOTSTRAP, OUTPUT, CAPTURE)))
+        self.assertEqual(data["projects"], [str(path) for path in expected])
         return solution, viewer
 
     def test_solution_formats_select_the_same_projects(self):
@@ -168,24 +131,26 @@ class TestGenerateVsFilter(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("startup origo-hub", result.stdout)
                 self.assertIn("startup origo-viewer", result.stdout)
-                for base in (solution, viewer):
-                    self.assertFalse(base.with_suffix(".Sandbox.slnf").exists())
+                self.assertEqual(list(solution.parent.glob("*.slnf")), [])
+                self.assertEqual(list(viewer.parent.glob("*.slnf")), [viewer.with_suffix(".Viewer.slnf")])
 
-    def test_retired_or_omitted_workspace_never_generates_a_filter(self):
+    def test_only_viewer_generates_a_filter(self):
         for suffix in FORMATS:
-            solution = self.write_solution(suffix, {
-                **ALL_PROJECTS, "apps/sandbox/origo-sandbox.vcxproj": ("Apps/Sandbox",),
-            })
-            for args in (("sandbox",), ("Sandbox",), ()):
+            solution = self.write_solution(suffix, ALL_PROJECTS)
+            for args in (("all",), ("sandbox",), ("Sandbox",), ("rhi",), ("rendergraph",), ()):
                 with self.subTest(suffix=suffix, args=args):
                     result = self.run_tool(GENERATOR, solution, *args)
                     self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertIn("Sandbox workspace is retired" if args else "workspace", result.stderr)
+                    if args and args[0].casefold() == "sandbox":
+                        self.assertIn("Sandbox workspace is retired", result.stderr)
+                    else:
+                        self.assertIn("workspace", result.stderr)
                     self.assertFalse(list(solution.parent.glob("*.slnf")))
 
     @unittest.skipUnless(os.name == "nt", "Windows batch launcher")
     def test_launcher_rejects_retired_workspace_before_studio_detection(self):
-        for args in (["sandbox"], ["Sandbox", "--preset", "windows-x64"]):
+        for args in (["sandbox"], ["Sandbox", "--preset", "windows-x64"],
+                     ["rhi"], ["rendergraph", "--preset", "windows-vs2026-x64"]):
             with self.subTest(args=args):
                 result = subprocess.run(
                     ["cmd.exe", "/d", "/c", "open-vs.bat", *args],
@@ -197,7 +162,22 @@ class TestGenerateVsFilter(unittest.TestCase):
                     timeout=10,
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("Sandbox workspace is retired", result.stderr)
+                self.assertIn("Use all", result.stderr)
+                if args[0].casefold() == "sandbox":
+                    self.assertIn("Sandbox workspace is retired", result.stderr)
+
+    @unittest.skipUnless(os.name == "nt", "Windows batch launcher")
+    def test_launcher_offers_only_all_and_viewer(self):
+        # Unsupported keys followed by EOF must leave the menu without looking for VS.
+        result = subprocess.run(
+            ["cmd.exe", "/d", "/c", "open-vs.bat"],
+            cwd=TOOLS.parent,
+            env={**os.environ, "PROGRAMFILES(X86)": str(self.directory)},
+            input="34", capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1. All\n2. Viewer", result.stdout)
+        self.assertIn("[1-2, Enter for All]", result.stdout)
 
     def test_checker_rejects_wrong_solution_layout_and_hub_dependencies(self):
         for suffix in FORMATS:
@@ -208,7 +188,7 @@ class TestGenerateVsFilter(unittest.TestCase):
                 ({**ALL_PROJECTS, BOOTSTRAP: ("Build Infrastructure/Header Verification",)},
                  "Header Verification"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub",)}, "expected app folders"),
-                ({**ALL_PROJECTS, HUB: ("Apps/Hub", VIEWER, READBACK)}, "unexpected test dependency"),
+                ({**ALL_PROJECTS, HUB: ("Apps/Hub", VIEWER, OUTPUT)}, "unexpected test dependency"),
                 ({**ALL_PROJECTS, "apps/sandbox/origo-sandbox.vcxproj": ("Apps/Sandbox",)},
                  "expected app folders"),
             ):
@@ -225,46 +205,44 @@ class TestGenerateVsFilter(unittest.TestCase):
 
     def test_checker_rejects_incomplete_or_retired_filters(self):
         for suffix in FORMATS:
-            solution, _ = self.generate_workspaces(suffix)
-            for name, missing in (("RHI", READBACK), ("RenderGraph", RECORDED)):
-                with self.subTest(suffix=suffix, missing=missing):
-                    # Regenerate from the broken solution: a simple freshness check would pass.
-                    self.write_solution(suffix, {**ALL_PROJECTS, missing: ("Tests/Other",)})
-                    result = self.run_tool(GENERATOR, solution, name.lower())
-                    self.assertEqual(result.returncode, 0, result.stderr)
+            solution, viewer = self.generate_workspaces(suffix)
+            for name in ("Sandbox", "RHI", "RenderGraph"):
+                with self.subTest(suffix=suffix, name=name):
+                    retired = solution.with_suffix(f".{name}.slnf")
+                    retired.write_text("{}", encoding="utf-8")
                     result = self.run_tool(CHECKER, solution)
                     self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn("missing projects", result.stderr)
-                    self.assertIn(Path(missing).stem, result.stderr)
-                    self.write_solution(suffix, ALL_PROJECTS)
-                    result = self.run_tool(GENERATOR, solution, name.lower())
-                    self.assertEqual(result.returncode, 0, result.stderr)
-            solution.with_suffix(".Sandbox.slnf").write_text("{}", encoding="utf-8")
+                    self.assertIn("retired filter", result.stderr)
+                    retired.unlink()
+            path = viewer.with_suffix(".Viewer.slnf")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["solution"]["projects"].remove(str(PureWindowsPath(CAPTURE)))
+            path.write_text(json.dumps(data), encoding="utf-8")
             result = self.run_tool(CHECKER, solution)
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("retired filter", result.stderr)
+            self.assertIn("stale filter", result.stderr)
 
     def test_failures_preserve_existing_filter(self):
-        missing_root = {**ALL_PROJECTS, GRAPH: ("Engine/RenderGraph",)}
-        del missing_root[RHI]
+        missing_root = VIEWER_PROJECTS.copy()
+        del missing_root[VIEWER]
         cases = (
-            ("missing root", missing_root, "expected one origo_rhi.vcxproj, found 0"),
-            ("duplicate root", {**ALL_PROJECTS, "other/origo_rhi.vcxproj": (None,)},
-             "expected one origo_rhi.vcxproj, found 2"),
-            ("missing dependency", {**ALL_PROJECTS, PREPARE: (None, "build/missing.vcxproj")},
+            ("missing root", missing_root, "expected one origo-viewer.vcxproj, found 0"),
+            ("duplicate root", {**VIEWER_PROJECTS, "other/origo-viewer.vcxproj": (None,)},
+             "expected one origo-viewer.vcxproj, found 2"),
+            ("missing dependency", {**VIEWER_PROJECTS, RUNTIME: (None, "build/missing.vcxproj")},
              "depends on"),
         )
         for suffix in FORMATS:
             for name, projects, diagnostic in cases:
                 with self.subTest(suffix=suffix, failure=name):
-                    solution = self.write_solution(suffix, projects)
-                    output = solution.with_suffix(".RHI.slnf")
+                    solution = self.write_solution(suffix, projects, viewer=True)
+                    output = solution.with_suffix(".Viewer.slnf")
                     previous_filter = json.dumps({
                         "solution": {"path": solution.name, "projects": ["previous.vcxproj"]},
                     }).encode("utf-8")
                     output.write_bytes(previous_filter)
 
-                    result = self.run_tool(GENERATOR, solution, "rhi")
+                    result = self.run_tool(GENERATOR, solution, "viewer")
 
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(diagnostic, result.stderr)
@@ -273,16 +251,16 @@ class TestGenerateVsFilter(unittest.TestCase):
     def test_unchanged_filter_is_not_rewritten(self):
         for suffix in FORMATS:
             with self.subTest(suffix=suffix):
-                solution = self.write_solution(suffix, ALL_PROJECTS)
-                result = self.run_tool(GENERATOR, solution, "rhi")
+                solution = self.write_solution(suffix, VIEWER_PROJECTS, viewer=True)
+                result = self.run_tool(GENERATOR, solution, "viewer")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                output = solution.with_suffix(".RHI.slnf")
+                output = solution.with_suffix(".Viewer.slnf")
                 previous_filter = output.read_bytes()
                 old_time = 1_000_000_000_000_000_000
                 os.utime(output, ns=(old_time, old_time))
                 previous_mtime = output.stat().st_mtime_ns
 
-                result = self.run_tool(GENERATOR, solution, "rhi")
+                result = self.run_tool(GENERATOR, solution, "viewer")
 
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output.read_bytes(), previous_filter)

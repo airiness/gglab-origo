@@ -85,10 +85,10 @@ cannot be saved or the adapter preview fails. Hover a notice for details.
 
 ### Verification
 
-After generating All and each of the three filters with `open-vs.bat` for one VS
-version, check their startup targets and project dependencies from the repository
-root. This reads the generated files, including the separate Viewer workspace.
-Visual Studio can also remember a user's startup choice for each filter.
+Run `open-vs.bat all` and `open-vs.bat viewer` with the same VS preset.
+From the repository root, run the matching command below to check both solutions'
+startup projects, header verification folders, Hub dependencies and the Viewer
+filter. Visual Studio can remember a different startup project for each workspace.
 
 ```powershell
 python -B tools/check_vs_workspaces.py build/windows-vs2026-x64/Origo.slnx
