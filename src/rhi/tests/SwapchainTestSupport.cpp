@@ -16,32 +16,58 @@ namespace origo::rhi::tests
         constexpr uint64_t kAcquireTimeoutNs = 50'000'000;
         constexpr uint64_t kFrameWaitNs = 5'000'000'000;
         constexpr unsigned kAcquireAttempts = 20;
+    }
 
-        const char* GetFormatName(TextureFormat format)
+    void PrintAdapter(const Instance& instance, const AdapterInfo& adapter)
+    {
+        std::cout << "Selected adapter: " << adapter.name << " ("
+                  << (adapter.deviceUuid   ? FormatAdapterUuid(*adapter.deviceUuid)
+                      : adapter.deviceLuid ? FormatAdapterRequest(*adapter.deviceLuid)
+                                           : "no UUID or LUID")
+                  << ")\nBuild configuration: " << ORIGO_BUILD_CONFIGURATION;
+        if (adapter.driver)
         {
-            switch (format)
-            {
-            case TextureFormat::Rgba8Unorm:
-                return "RGBA8_UNORM";
-            case TextureFormat::Rgba8Srgb:
-                return "RGBA8_SRGB";
-            case TextureFormat::Bgra8Unorm:
-                return "BGRA8_UNORM";
-            case TextureFormat::Bgra8Srgb:
-                return "BGRA8_SRGB";
-            case TextureFormat::D32Float:
-                return "D32_FLOAT";
-            }
-            return "unknown format";
+            std::cout << "\nDriver: " << adapter.driver->name << " (" << adapter.driver->info
+                      << ')';
         }
-
-        void PrintAcquired(const AcquiredImage& image)
+        for (const auto& detail : adapter.backendDetails)
         {
-            std::cout << "Acquired window image: acquisition " << image.GetAcquisitionId()
-                      << ", generation " << image.GetGeneration() << ", image "
-                      << image.GetImageIndex() << std::endl;
+            std::cout << '\n' << detail.label << ": " << detail.value;
         }
+        for (const auto& detail : instance.GetBackendDetails())
+        {
+            std::cout << '\n' << detail.label << ": " << detail.value;
+        }
+        std::cout << std::endl;
+    }
 
+    const char* GetFormatName(TextureFormat format)
+    {
+        switch (format)
+        {
+        case TextureFormat::Rgba8Unorm:
+            return "RGBA8_UNORM";
+        case TextureFormat::Rgba8Srgb:
+            return "RGBA8_SRGB";
+        case TextureFormat::Bgra8Unorm:
+            return "BGRA8_UNORM";
+        case TextureFormat::Bgra8Srgb:
+            return "BGRA8_SRGB";
+        case TextureFormat::D32Float:
+            return "D32_FLOAT";
+        }
+        return "unknown format";
+    }
+
+    void PrintAcquired(const AcquiredImage& image)
+    {
+        std::cout << "Acquired window image: acquisition " << image.GetAcquisitionId()
+                  << ", generation " << image.GetGeneration() << ", image " << image.GetImageIndex()
+                  << std::endl;
+    }
+
+    namespace
+    {
         void PrintPresented(const char* color, const ImageRecord& image)
         {
             std::cout << "Presented " << color << ": image " << image.index
@@ -118,13 +144,25 @@ namespace origo::rhi::tests
                                     kAcquireOrder, kColorWrite});
     }
 
-    // Clears a color-attachment image and leaves it ready to present.
+    // Clear and optionally draw over the entire client area before presenting.
     std::optional<RhiError> FinishClear(CommandList& list, const AcquiredImage& image,
-                                        const ClearColor& color)
+                                        const ClearColor& color, const GraphicsPipelineHandle* draw,
+                                        Extent2D extent)
     {
         if (auto error = list.BeginRendering(image, color))
         {
             return error;
+        }
+        if (draw)
+        {
+            if (auto error = list.Draw(*draw, {},
+                                       {.vertexCount = 3,
+                                        .viewport = {0, 0, static_cast<float>(extent.width),
+                                                     static_cast<float>(extent.height)},
+                                        .scissor = {0, 0, extent.width, extent.height}}))
+            {
+                return error;
+            }
         }
         if (auto error = list.EndRendering())
         {

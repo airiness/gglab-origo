@@ -30,31 +30,19 @@ set "interactive=1"
 echo Origo Development Workspace
 echo.
 echo 1. All
-echo 2. Sandbox
-echo 3. RHI
-echo 4. RenderGraph
-echo 5. Viewer
+echo 2. Viewer
 echo.
-call :readMenuChoice 12345 "Select a workspace [1-5, Enter for All]"
-if errorlevel 6 exit /b 1
+call :readMenuChoice 12 "Select a workspace [1-2, Enter for All]"
+if errorlevel 3 exit /b 1
 if not errorlevel 1 exit /b 0
-if errorlevel 5 (
-    set "workspace=viewer"
-) else if errorlevel 4 (
-    set "workspace=rendergraph"
-) else if errorlevel 3 (
-    set "workspace=rhi"
-) else if errorlevel 2 (
-    set "workspace=sandbox"
-)
+if errorlevel 2 set "workspace=viewer"
 
 :selectStudio
-set "filterName="
-if "%workspace%"=="sandbox" set "filterName=Sandbox"
-if "%workspace%"=="rhi" set "filterName=RHI"
-if "%workspace%"=="rendergraph" set "filterName=RenderGraph"
-if "%workspace%"=="viewer" set "filterName=Viewer"
-if not "%workspace%"=="all" if not defined filterName goto usage
+if /i "%workspace%"=="sandbox" (
+    echo The Sandbox workspace is retired. Use all for graphics checks. 1>&2
+    exit /b 2
+)
+if not "%workspace%"=="all" if not "%workspace%"=="viewer" goto usage
 if defined requestedPreset (
     if not "%requestedPreset%"=="windows-vs2026-x64" if not "%requestedPreset%"=="windows-x64" goto usage
 )
@@ -97,12 +85,12 @@ set "solutionName=Origo.sln"
 echo Using CMake preset %preset%
 set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 set "buildDir=%~dp0build\%preset%"
+set "viewerOptions="
 if "%workspace%"=="viewer" (
     set "buildDir=%~dp0build\%preset%-viewer"
-    "%cmake%" --preset "%preset%" -S "%~dp0." -B "%~dp0build\%preset%-viewer" -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF
-) else (
-    "%cmake%" --preset "%preset%" -S "%~dp0."
+    set "viewerOptions=-DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF"
 )
+"%cmake%" --preset "%preset%" -S "%~dp0." -B "%buildDir%" %viewerOptions%
 if errorlevel 1 goto failed
 set "solution=%buildDir%\%solutionName%"
 if not exist "%solution%" (
@@ -110,7 +98,7 @@ if not exist "%solution%" (
     goto failed
 )
 set "openPath=%solution%"
-if not defined filterName goto open
+if "%workspace%"=="all" goto open
 
 set "pythonCommand=python"
 py -3 -c "import sys; sys.exit(sys.version_info < (3, 8))" >nul 2>&1
@@ -120,9 +108,9 @@ if errorlevel 1 (
     echo Install Python 3.8 or newer to generate the solution filter. 1>&2
     goto failed
 )
-%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" "%workspace%"
+%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" viewer
 if errorlevel 1 goto failed
-set "openPath=%buildDir%\Origo.%filterName%.slnf"
+set "openPath=%buildDir%\Origo.Viewer.slnf"
 
 :open
 echo Opening "%openPath%"
@@ -162,8 +150,9 @@ popd
 exit /b 0
 
 :usage
-echo Usage: open-vs.bat [all ^| sandbox ^| rhi ^| rendergraph ^| viewer] [--preset ^<preset^>] 1>&2
+echo Usage: open-vs.bat [all ^| viewer] [--preset ^<preset^>] 1>&2
 echo        open-vs.bat ^<preset^> 1>&2
+echo Use all for module projects and tests. 1>&2
 echo Presets: windows-vs2026-x64, windows-x64 1>&2
 exit /b 2
 

@@ -1,0 +1,17 @@
+{
+  "namespace": "ToolchainSample",
+  "programs": [
+    {
+      "name": "WriteBuffer",
+      "source": "WriteBuffer.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["ToolchainAbi::Transform", "ToolchainAbi::Nested", "uint"],
+      "sharedHeaders": ["SharedLayout.h"],
+      "variants": {
+        "Boosted": {
+          "ORIGO_SAMPLE_BOOSTED": "1"
+        }
+      }
+    }
+  ]
+}

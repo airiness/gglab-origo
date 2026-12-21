@@ -32,13 +32,18 @@ namespace origo::rhi::tests
     };
 
     ExitCode PrintWindowError(const RhiError& error);
+    void PrintAdapter(const Instance& instance, const AdapterInfo& adapter);
+    const char* GetFormatName(TextureFormat format);
+    void PrintAcquired(const AcquiredImage& image);
     void PrintSwapchain(const SwapchainInfo& info);
     ImageRecord DescribeImage(const PresentableImage& image, SyncPoint point);
     bool IsUsageError(const RhiError* error);
 
     std::optional<RhiError> BeginColorTarget(CommandList& list, const AcquiredImage& image);
     std::optional<RhiError> FinishClear(CommandList& list, const AcquiredImage& image,
-                                        const ClearColor& color);
+                                        const ClearColor& color,
+                                        const GraphicsPipelineHandle* draw = nullptr,
+                                        Extent2D extent = {});
     std::variant<CommandList, RhiError> RecordFrame(Queue& queue, AcquiredImage& image,
                                                     const ClearColor& color);
     std::variant<AcquiredImage, RhiError> AcquireImage(Swapchain& swapchain, const char* test);

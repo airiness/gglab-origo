@@ -1,8 +1,6 @@
 """Drive the Viewer through Win32 input and verify the presented frames and GPU probes."""
 
 import argparse
-import ctypes as c
-from ctypes import wintypes as w
 import json
 import math
 from pathlib import Path
@@ -11,14 +9,13 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sandbox" / "tests"))
-from win32_sandbox_window import SandboxWindow, bind, check
-
 from courtyard_reference import AMBER, FIXED, INSTANCES, verify_pose
 from viewer_test_support import (
     PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
     verify_work, work_options, work_request,
 )
+from tools.win32_window import MK_LBUTTON, Win32Window
+from tools.window_checks import WindowDriver
 
 
 RED = [255, 0, 0]
@@ -35,156 +32,12 @@ def project(publication, x, y, z=0):
     return round(width / 2 + pixels_per_meter * view_x), round(height / 2 - pixels_per_meter * view_y)
 
 
-class BitmapInfoHeader(c.Structure):
-    _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG),
-                ("planes", w.WORD), ("bit_count", w.WORD), ("compression", w.DWORD),
-                ("image_size", w.DWORD), ("x_pixels_per_meter", w.LONG),
-                ("y_pixels_per_meter", w.LONG), ("colors_used", w.DWORD),
-                ("colors_important", w.DWORD)]
-
-
-class ViewerWindow(SandboxWindow):
-    def __init__(self, pid):
-        super().__init__(pid, "OrigoViewerWindow")
-        user32 = c.WinDLL("user32", use_last_error=True)
-        gdi32 = c.WinDLL("gdi32", use_last_error=True)
-        self._print = bind(user32, "PrintWindow", w.BOOL, w.HWND, w.HDC, w.UINT)
-        self._create_dc = bind(gdi32, "CreateCompatibleDC", w.HDC, w.HDC)
-        self._create_bitmap = bind(gdi32, "CreateCompatibleBitmap", w.HBITMAP, w.HDC, c.c_int, c.c_int)
-        self._select = bind(gdi32, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
-        self._delete = bind(gdi32, "DeleteObject", w.BOOL, w.HANDLE)
-        self._delete_dc = bind(gdi32, "DeleteDC", w.BOOL, w.HDC)
-        self._get_dibits = bind(gdi32, "GetDIBits", c.c_int, w.HDC, w.HBITMAP,
-                               w.UINT, w.UINT, c.c_void_p, c.POINTER(BitmapInfoHeader), w.UINT)
-
-    def capture_rgb(self):
-        hwnd = self._handle()
-        width, height = self.client_extent()
-        screen = self._get_dc(None)
-        check(screen, "GetDC")
-        dc, bitmap, previous = None, None, None
-        try:
-            dc = self._create_dc(screen)
-            check(dc, "CreateCompatibleDC")
-            bitmap = self._create_bitmap(screen, width, height)
-            check(bitmap, "CreateCompatibleBitmap")
-            previous = self._select(dc, bitmap)
-            check(previous, "SelectObject")
-            # PW_CLIENTONLY | PW_RENDERFULLCONTENT captures the GPU-backed window even
-            # when another window covers it, unlike GetPixel on the screen DC.
-            if not self._print(hwnd, dc, 3):
-                return None
-            # GetDIBits requires a bitmap that is not selected into a device context. Request
-            # top-down, tightly packed BGRX rows and discard the undefined fourth byte.
-            check(self._select(dc, previous), "SelectObject (restore)")
-            previous = None
-            info = BitmapInfoHeader(c.sizeof(BitmapInfoHeader), width, -height, 1, 32)
-            buffer = c.create_string_buffer(width * height * 4)
-            if self._get_dibits(screen, bitmap, 0, height, buffer, c.byref(info), 0) != height:
-                return None
-            bgrx = buffer.raw
-            rgb = bytearray(width * height * 3)
-            rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
-            return (width, height), bytes(rgb)
-        finally:
-            if previous:
-                self._select(dc, previous)
-            if bitmap:
-                self._delete(bitmap)
-            if dc:
-                self._delete_dc(dc)
-            self._release_dc(None, screen)
-
-    def sample_pixels(self, points):
-        capture = self.capture_rgb()
-        if not capture:
-            return None
-        (width, height), rgb = capture
-        if any(not (0 <= x < width and 0 <= y < height) for x, y in points):
-            return None
-        samples = []
-        for x, y in points:
-            offset = 3 * (y * width + x)
-            samples.append({"client": [x, y], "rgb": list(rgb[offset:offset + 3])})
-        return samples
-
-    def type_number(self, number):
-        hwnd = self._handle()
-        for digit in str(number):
-            check(self._post(hwnd, 0x0102, ord(digit), 1), "PostMessageW (WM_CHAR)")
-        check(self._post(hwnd, 0x0100, 0x0D, 1), "PostMessageW (Return down)")
-        check(self._post(hwnd, 0x0101, 0x0D, 0xC0000001), "PostMessageW (Return up)")
-
-    @staticmethod
-    def position(x, y):
-        return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
-
-    def drag(self, start, end, pan=False):
-        hwnd = self._handle()
-        down, up, button = (0x0207, 0x0208, 0x0010) if pan else (0x0201, 0x0202, 0x0001)
-        check(self._post(hwnd, down, button, self.position(*start)), "PostMessageW (drag start)")
-        check(self._post(hwnd, 0x0200, button, self.position(*end)), "PostMessageW (drag motion)")
-        check(self._post(hwnd, up, 0, self.position(*end)), "PostMessageW (drag end)")
-
-    def wheel(self, x, y, delta=120):
-        hwnd = self._handle()
-        point = w.POINT(x, y)
-        check(self._client_to_screen(hwnd, c.byref(point)), "ClientToScreen (wheel)")
-        check(self._post(hwnd, 0x020A, delta << 16, self.position(point.x, point.y)),
-              "PostMessageW (wheel)")
-
-
-class Driver:
+class Driver(WindowDriver):
     def __init__(self, process, stream, window_pixels):
-        self.process = process
-        self.stream = stream
+        super().__init__(process, stream, Win32Window(process.pid, "OrigoViewerWindow"), PREFIX,
+                         frame_event="window-output", frames_per_action=3, poll_interval=0.02)
         self.window_pixels = window_pixels
         self.samples = {}
-        self.records = []
-        self.window = ViewerWindow(process.pid)
-
-    def collect(self):
-        while True:
-            offset = self.stream.tell()
-            line = self.stream.readline()
-            if not line.endswith(b"\n"):
-                self.stream.seek(offset)
-                return
-            text = line.decode("utf-8", errors="replace").strip()
-            if text.startswith(PREFIX):
-                self.records.append(json.loads(text[len(PREFIX):]))
-
-    def wait(self, description, predicate, timeout=10):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.collect()
-            result = predicate()
-            if result:
-                return result
-            require(self.process.poll() is None,
-                    f"Viewer exited with {self.process.returncode} while waiting for {description}")
-            time.sleep(0.02)
-        raise ValueError(f"timed out waiting for {description}")
-
-    def event(self, kind, start=0, match=lambda _: True):
-        return next((record for record in self.records[start:]
-                     if record["event"] == kind and match(record)), None)
-
-    def click(self, name):
-        self.collect()
-        controls = [record for record in self.records
-                    if record["event"] == "control" and record["name"] == name]
-        require(controls, f"missing ImGui control {name}")
-        x0, y0, x1, y1 = controls[-1]["rect"]
-        start = len(self.records)
-        self.window.click(int((x0 + x1) / 2), int((y0 + y1) / 2))
-        self.wait_frames(start, name)
-
-    def wait_frames(self, start, name):
-        # Wait for the input queue to consume both edges before issuing another action.
-        self.wait(f"output after {name}", lambda: len([
-            event for event in self.records[start:] if event["event"] == "window-output"
-        ]) >= 3)
 
     def probe_group(self, publication, right_x, right_visible=True, right_material_override=False):
         seq = publication["sequence"]
@@ -570,7 +423,7 @@ class Driver:
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend and self.window.client_extent() == (1000, 780),
                 "unexpected backend or profiler layout")
-        self.wait("settled courtyard", lambda: self.event(
+        settled = self.wait("settled courtyard", lambda: self.event(
             "window-publication", match=lambda e: e["sequence"] >= 12))
         self.click("Profiler")
         self.wait("profiler", lambda: self.event("profile-ui"))
@@ -584,19 +437,29 @@ class Driver:
             self.wait_frames(len(self.records), name)
             return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
 
+        def record_next(role, y):
+            start = len(self.records)
+            selection = click("record next " + role, 554, y)
+            publication = self.event("profile-graph", start)
+            require(publication, f"no {role} graph published before Jump")
+            require(publication["role"] == role, f"expected {role} graph, recorded {publication['role']}")
+            require(publication["graph"], f"{role} graph was not retained")
+            return selection, publication["operation"]
+
+        tab_y, record_y, jump_y = 514, 550, 568
         held = click("hold", 755, 128)
         click("focus", 60, 473)
-        click("scene", 78, 514)
+        click("scene", 78, tab_y)
         selected = click("consume work", 120, 687)
         require(selected["selection"] == "Hold" and selected["scenePass"] == 7
                 and selected["operation"] == held["operation"], "unexpected timed pass")
-        click("track pass", 656, 550)
-        previous = click("record next scene", 554, 550)
+        click("track pass", 656, record_y)
+        previous, scene_op = record_next("scene", record_y)
         require(previous["operation"] == held["operation"] and previous["scenePass"] == 7,
                 "graph request replaced the source")
-        scene = click("jump to retained graph", 514, 568)
-        require(scene["operation"] > held["operation"] and scene["scenePass"] is None,
-                "jump reused the original execution or pass")
+        scene = click("jump to retained graph", 514, jump_y)
+        require(scene["operation"] == scene_op > held["operation"] and scene["scenePass"] is None,
+                "Jump did not select the new scene or reused the original pass")
         first = click("first recorded node", 578, 680)
         require(first["scenePass"] == 0, "recorded node did not select its timing")
         consume = click("consume time", 112, 721)
@@ -610,21 +473,33 @@ class Driver:
         frozen = click("freeze", 117, 449)
         require(frozen["selection"] == "Freeze" and frozen["scenePass"] == 7
                 and frozen["sceneGraph"] == consume["sceneGraph"], "round trip changed execution")
-        click("output", 161, 514)
-        previous = click("record next output", 556, 550)
+        # Freeze adds a snapshot size line until Record next graph replaces the selection result.
+        snapshot_row = 17  # Default ImGui font height plus item spacing.
+        click("output", 161, tab_y + snapshot_row)
+        previous, output_op = record_next("output", record_y + snapshot_row)
         require(previous["selection"] == "Freeze" and previous["operation"] == scene["operation"],
                 "next output discarded Freeze")
-        output = click("jump to output", 514, 568)
-        require(output["operation"] > scene["operation"] and output["version"] == held["version"],
-                "output navigation changed timing configuration")
+        output = click("jump to output", 514, jump_y)
+        require(output["operation"] == output_op > scene["operation"], "Jump did not select the new output")
+        require(output["version"] == held["version"], "output navigation changed timing configuration")
         click("select composite", 120, 569)
-        changed = click("time this occurrence", 770, 550)
+        changed = click("time this occurrence", 770, record_y)
         require(changed["version"] == held["version"] + 1, "explicit Selected plan not applied")
         click("show tracked history", 52, 474)
         tracked = click("older consume work instance", 719, 602)
         require(tracked["scenePass"] == 7 and tracked["outputPass"] is None
                 and held["operation"] < tracked["operation"] < output["operation"]
                 and tracked["version"] == changed["version"], "track lost the selected instance")
+        self.click("Profiler")
+        hidden = len(self.records)
+        self.wait_frames(hidden, "hidden recording")
+        require(not self.event("profile-ui", hidden), "hidden profiler still drew controls")
+        start = self.click("Profiler")
+        reopened = self.wait("reopened track", lambda: self.event("profile-ui", start))
+        require(reopened["recording"] and reopened["history"] > tracked["history"]
+                and not reopened["height"] and all(reopened[k] == tracked[k] for k in
+                    ("run", "version", "selection", "operation", "sceneGraph", "scenePass",
+                     "outputGraph", "outputPass", "tracked")), "hiding retargeted the tracked pass")
         self.finish()
         rows = [e for e in self.records if e["event"] == "window-profile"]
         scenes = [r for r in rows if r["sceneGraphRetained"]]
@@ -635,15 +510,23 @@ class Driver:
         for event in ("window-publication", "window-output"):
             require(sum(e["graph"] for e in self.records if e["event"] == event) == 1,
                     "implicit graph recording")
-        require(not any(e["probeStatus"] for e in self.records
-                        if e["event"] == "window-publication" and e["sequence"] > 12),
-                "historical navigation triggered probes")
-        require(all(not r["pending"] and r["scenePoint"] == r["producerPoint"] and
-                    ((r["scenePassCount"] > 7 and r["outputPassCount"] == 2)
-                     if r["configuration"] == held["version"] else
-                     (not r["sceneTimed"] and r["outputPassCount"] == 1 and r["outputTimed"]))
-                    for r in rows) and rows[-1]["configuration"] == changed["version"],
-                "unexpected timing request, color pairing or incomplete collection")
+        require(all(not e["probeStatus"] and e["worldToView"] == settled["worldToView"]
+                    and e["revision"] == settled["revision"] for e in self.records
+                    if e["event"] == "window-publication" and e["sequence"] > 12),
+                "historical navigation triggered probes or edited the view")
+        for row in rows:
+            operation = row["operation"]
+            require(not row["pending"], f"incomplete collection for operation {operation}")
+            require(row["scenePoint"] == row["producerPoint"], f"wrong color source for operation {operation}")
+            if row["configuration"] == held["version"]:
+                expected = row["scenePassCount"] > 7 and row["outputPassCount"] == 2
+            else:
+                expected = (row["configuration"] == changed["version"] and not row["sceneTimed"]
+                            and row["outputPassCount"] == 1 and row["outputTimed"])
+            require(expected, f"unexpected pass timings for operation {operation}: "
+                    f"version={row['configuration']}, scene={row['scenePassCount']}, "
+                    f"output={row['outputPassCount']}, workBudgetFull={row['workBudgetFull']}")
+        require(rows[-1]["configuration"] == changed["version"], "Selected plan never reached history")
 
     def check_measurement(self, backend, cwd, output):
         from run_measurement import verify, window_negatives
@@ -759,7 +642,13 @@ class Driver:
         start = len(self.records)
         self.click("Export JSON")
         self.wait("existing path", lambda: self.event("measurement-export-error", start))
-        require(path.read_bytes() == (output / "complete.json").read_bytes(), "export overwrote report")
+        self.wait_frames(len(self.records), "export error")
+        original = (output / "complete.json").read_bytes()
+        require(not self.event("measurement-export", start) and path.read_bytes() == original
+                and not path.with_suffix(".json.partial").exists(), "failed export published a report")
+        path.rename(cwd / "original.json")
+        _, retried = export(receipt, "complete", "retry")
+        require(retried == path and retried.read_bytes() == original, "retry changed the frozen report")
 
         for stop in ("stopped", "configuration-changed", "deadline"):
             self.wait_frames(len(self.records), "review")
@@ -870,10 +759,9 @@ class Driver:
         interact("freeze", lambda: self.window.click(119, 449))
         frozen = ui()
         require(frozen["selection"] == "Freeze", "could not freeze a history point")
-        hwnd = self.window._handle()
-        for msg, button, y in ((0x0201, 1, 432), (0x0200, 1, 355), (0x0202, 0, 355)):
-            interact("resize profiler", lambda: check(self.window._post(
-                hwnd, msg, button, self.window.position(665, y)), "PostMessageW (splitter)"))
+        interact("press splitter", lambda: self.window.press(665, 432))
+        interact("resize profiler", lambda: self.window.move_pointer(665, 355, MK_LBUTTON))
+        interact("release splitter", lambda: self.window.release(665, 355))
         self.wait("splitter at release", lambda: abs(ui()["height"] - 425) <= 1)
         self.click("Profiler")
         start = len(self.records)

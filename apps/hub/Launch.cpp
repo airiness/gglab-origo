@@ -3,7 +3,6 @@
 #include "Console.h"
 
 #include <origo/rhi/RhiError.h>
-#include <origo/sandbox/Run.h>
 #include <origo/viewer/Run.h>
 
 #include <format>
@@ -16,6 +15,7 @@ namespace origo::hub
         std::vector<const char*> Pointers(const std::vector<std::string>& args)
         {
             std::vector<const char*> pointers;
+            pointers.reserve(args.size());
             for (const auto& arg : args)
             {
                 pointers.push_back(arg.c_str());
@@ -31,18 +31,13 @@ namespace origo::hub
 
     const char* ApplicationName(Choice choice)
     {
-        return IsConsole(choice) ? "Console" : IsViewer(choice) ? "Viewer" : "Sandbox";
+        return IsConsole(choice) ? "Console" : "Viewer";
     }
 
     bool IsShot(Choice choice)
     {
         return choice == Choice::Overview || choice == Choice::Reverse ||
                choice == Choice::ReverseEdited;
-    }
-
-    bool IsViewer(Choice choice)
-    {
-        return choice == Choice::Courtyard || choice == Choice::Fixture || IsShot(choice);
     }
 
     const char* Title(Choice choice)
@@ -59,12 +54,6 @@ namespace origo::hub
             return "Reverse Edited";
         case Choice::Fixture:
             return "Raster Fixture";
-        case Choice::Clear:
-            return "Clear";
-        case Choice::Triangle:
-            return "Triangle";
-        case Choice::Menu:
-            return "Interactive Menu";
         case Choice::List:
             return "List adapters";
         case Choice::Interactive:
@@ -87,7 +76,6 @@ namespace origo::hub
 
     Command MakeCommand(const Request& request, bool background)
     {
-        const bool viewer = IsViewer(request.choice);
         Command command{request,
                         {Command::ExecutableName(request.choice), "--backend",
                          request.backend == rhi::BackendKind::Vulkan ? "vulkan" : "d3d12"}};
@@ -122,34 +110,16 @@ namespace origo::hub
         case Choice::Watch:
             args.insert(args.end(), {"--console", ConsoleMode(request.choice)});
             return command;
-        case Choice::Clear:
-            break;
-        case Choice::Triangle:
-            args.emplace_back("--draw-triangle");
-            break;
-        case Choice::Menu:
-            args.emplace_back("--graph-overlay");
-#if ORIGO_HUB_MENU_PROFILING
-            if (background)
-            {
-                args.emplace_back("--profile-diagnostics");
-            }
-#endif
-            break;
         }
-        if (viewer && request.work != WorkMode::None)
+        if (request.work != WorkMode::None)
         {
             args.emplace_back("--geometry-work");
             auto& value = args.emplace_back(request.work == WorkMode::Detailed ? "detailed:" : "");
             value += request.workCapacity ? std::to_string(*request.workCapacity) : "auto";
         }
-        if (viewer && (request.diagnostics || background))
+        if (request.diagnostics || background)
         {
             args.emplace_back("--window-diagnostics");
-        }
-        if (!viewer && background)
-        {
-            args.emplace_back("--background");
         }
         return command;
     }
@@ -162,8 +132,25 @@ namespace origo::hub
         }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
-        return IsViewer(request.choice) ? viewer::ValidateWindow(argc, argv.data())
-                                        : sandbox::ValidateWindow(argc, argv.data());
+        return viewer::ValidateWindow(argc, argv.data());
+    }
+
+    std::string ValidateLaunch(const Command& command, const std::optional<Adapters>& adapters)
+    {
+        const auto& request = command.request;
+        if (!Available(request.backend))
+        {
+            return std::format("{} is not compiled into this build.", BackendName(request.backend));
+        }
+        if (request.adapter && (!adapters || !adapters->Match(*request.adapter)))
+        {
+            if (adapters && !adapters->error.empty())
+            {
+                return adapters->error;
+            }
+            return "Adapter missing or ambiguous. Refresh or select another adapter.";
+        }
+        return command.Error();
     }
 
     app::RunResult Command::Run(const QuitQuery& consumeQuit) const
@@ -174,8 +161,7 @@ namespace origo::hub
         }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
-        return IsViewer(request.choice) ? viewer::Run(argc, argv.data(), app::RunMode::WindowOnly)
-                                        : sandbox::Run(argc, argv.data(), app::RunMode::WindowOnly);
+        return viewer::Run(argc, argv.data(), app::RunMode::WindowOnly);
     }
 
     std::string Command::Preview() const

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <string>
 
 namespace
 {
@@ -185,26 +186,6 @@ namespace
                 s.valid = false;
                 s.sceneGraph.graph.nanoseconds = std::numeric_limits<double>::quiet_NaN();
             });
-
-        History history(kRun, 1, kBudget);
-        MeasurementWindow window(history, {1, 0, 1, 10});
-        window.Observe(history.Append(Member(1)).value());
-        Require(window.Collect(1), "Expected a ready member");
-        std::ofstream(partial) << "previous";
-        bool blocked = false;
-        try
-        {
-            Write(path, window, true);
-        }
-        catch (const std::runtime_error&)
-        {
-            blocked = true;
-        }
-        Require(blocked && std::filesystem::file_size(partial) == 8,
-                "Removed another attempt's partial file");
-        std::filesystem::remove(partial);
-        Write(path, window, true);
-        std::filesystem::remove(path);
     }
 
     void CheckCoverage(const std::filesystem::path& directory)
@@ -278,7 +259,38 @@ namespace
         graph.passes[0] = {{'A'}, 7, 1, 0, {252, 2, 6}, 2};
         window.Observe(history.Append(sample).value());
         Require(window.Collect(2), "Independent submission did not seal");
-        Write(directory / "independent.json", window, true, "selected");
+        const auto path = directory / "independent.json";
+        const auto partial = directory / "independent.json.partial";
+        Require(!std::filesystem::exists(path) && !std::filesystem::exists(partial),
+                "Expected a fresh directory for the export collision test");
+        for (const auto& occupied : {partial, path})
+        {
+            std::ofstream(occupied) << "previous";
+            bool blocked = false;
+            try
+            {
+                Write(path, window, true, "selected");
+            }
+            catch (const std::runtime_error&)
+            {
+                blocked = true;
+            }
+            std::ifstream original(occupied, std::ios::binary);
+            std::string contents;
+            std::getline(original, contents, '\0');
+            Require(blocked && original.eof() && contents == "previous" &&
+                        !std::filesystem::exists(occupied == path ? partial : path),
+                    "Export overwrote an existing file or left a competing report");
+            original.close();
+            std::filesystem::remove(occupied);
+        }
+        // Evict the original before retrying. The report reader checks the frozen submission.
+        for (size_t i = 1; i <= kBudget.history; ++i)
+        {
+            Require(history.Append(Member(i + 1)).has_value(), "Could not advance live history");
+        }
+        Write(path, window, true, "selected");
+        Require(!std::filesystem::exists(partial), "Successful retry left a partial report");
     }
 
     // Export the same members at two cutoffs. Both windows consume the original handles.

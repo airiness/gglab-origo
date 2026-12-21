@@ -1,5 +1,5 @@
 add_executable(origo-app-entry-tests RunTests.cpp)
-target_link_libraries(origo-app-entry-tests PRIVATE origo::viewer origo::sandbox)
+target_link_libraries(origo-app-entry-tests PRIVATE origo::viewer)
 if(ORIGO_ENABLE_D3D12)
     origo_deploy_agility_sdk(origo-app-entry-tests)
 endif()

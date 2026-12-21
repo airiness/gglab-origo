@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.24)
+project(OrigoShaderConsumer LANGUAGES CXX)
+enable_testing()
+
+cmake_path(SET origoRoot NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
+set(consumer "shaders" CACHE STRING "Consumer fixture: shaders, reader, math, rhi, or fixture-tool")
+if(consumer STREQUAL "fixture-tool")
+    include("${origoRoot}/cmake/ShaderVersions.cmake")
+    add_executable(shaderc-fixture ShadercFixture.cpp)
+    origo_configure_shader_versions(shaderc-fixture)
+    target_compile_features(shaderc-fixture PRIVATE cxx_std_20)
+    return()
+endif()
+
+if(consumer STREQUAL "math")
+    set(ORIGO_BUILD_MATH ON)
+endif()
+add_subdirectory("${origoRoot}" origo)
+if(consumer STREQUAL "shaders")
+    add_executable(consumer ../ToolchainTests.cpp)
+    add_library(triangle-shaders INTERFACE)
+    target_link_libraries(consumer PRIVATE origo::core origo::shader triangle-shaders)
+    get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+    target_compile_definitions(consumer PRIVATE
+        "ORIGO_TOOLCHAIN_SPIRV=$<IN_LIST:spirv_1_6,${shaderProfiles}>"
+        "ORIGO_TOOLCHAIN_DXIL=$<IN_LIST:sm_6_6,${shaderProfiles}>"
+    )
+    set_target_properties(consumer PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/custom runtime/$<CONFIG>"
+    )
+    set(options)
+    if(NOT defaultDeployment)
+        set(options DEPLOY_DIRECTORY "custom runtime/$<CONFIG>/shader payload")
+    endif()
+    origo_add_shaders(consumer MANIFEST ../shaders/programs.json ${options})
+    origo_add_shaders(triangle-shaders
+        MANIFEST "${origoRoot}/src/rhi/tests/triangle/shaders/programs.json" ${options})
+    get_property(deployment TARGET consumer PROPERTY ORIGO_SHADER_DEPLOY_DIRECTORY)
+    add_test(NAME load-deployed-shaders COMMAND consumer
+        "${deployment}/ToolchainSample/WriteBuffer.orsc"
+        "${deployment}/ToolchainSample/DrawTriangle.orsc")
+elseif(consumer STREQUAL "reader")
+    add_executable(consumer Reader.cpp)
+    target_link_libraries(consumer PRIVATE origo::shader)
+    add_test(NAME use-container-reader COMMAND consumer)
+elseif(consumer STREQUAL "math")
+    add_executable(consumer "${origoRoot}/src/math/tests/MathTests.cpp")
+    target_link_libraries(consumer PRIVATE origo::math)
+    add_test(NAME use-math COMMAND consumer)
+elseif(consumer STREQUAL "rhi")
+    add_executable(consumer Rhi.cpp)
+    target_link_libraries(consumer PRIVATE origo::rhi)
+    add_test(NAME use-rhi COMMAND consumer)
+else()
+    message(FATAL_ERROR "Unknown consumer fixture '${consumer}'")
+endif()

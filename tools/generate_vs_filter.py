@@ -1,4 +1,4 @@
-"""Generate an Origo solution filter from a CMake-generated Visual Studio solution."""
+"""Generate the Viewer filter from its CMake-generated Visual Studio solution."""
 
 import argparse
 import json
@@ -8,12 +8,8 @@ from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
 
 
-WORKSPACES = {
-    "sandbox": ("Sandbox", "origo-sandbox.vcxproj", None),
-    "viewer": ("Viewer", "origo-viewer.vcxproj", PureWindowsPath("Tests/Viewer")),
-    "rhi": ("RHI", "origo_rhi.vcxproj", PureWindowsPath("Tests/RHI")),
-    "rendergraph": ("RenderGraph", "origo_rendergraph.vcxproj", PureWindowsPath("Tests/RenderGraph")),
-}
+VIEWER_PROJECT = "origo-viewer.vcxproj"
+VIEWER_TESTS = PureWindowsPath("Tests/Viewer")
 SOLUTION_FOLDER = "{2150e333-8fdc-42a3-9474-1a3956d46de8}"
 SLN_PROJECT = re.compile(
     r'^Project\("([^"]+)"\) = "[^"]+", "([^"]+)", "([^"]+)"\n(.*?)^EndProject[ \t]*$',
@@ -133,10 +129,18 @@ def write_filter(output, content):
             temporary.unlink(missing_ok=True)
 
 
+def workspace_name(value):
+    if value.casefold() == "sandbox":
+        raise argparse.ArgumentTypeError(
+            "the Sandbox workspace is retired. Use open-vs.bat all for graphics checks."
+        )
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("solution", type=Path, help="path to Origo.sln or Origo.slnx")
-    parser.add_argument("workspace", nargs="?", choices=WORKSPACES, default="sandbox")
+    parser.add_argument("workspace", type=workspace_name, choices=("viewer",))
     args = parser.parse_args()
     solution = args.solution
     readers = {".sln": read_sln, ".slnx": read_slnx}
@@ -145,15 +149,14 @@ def main():
         parser.error("solution must have a .sln or .slnx extension")
 
     try:
-        name, primary, test_folder = WORKSPACES[args.workspace]
         projects, project_folders = reader(solution)
-        selected = select_projects(projects, project_folders, primary, test_folder)
-        output = solution.with_suffix(f".{name}.slnf")
+        selected = select_projects(projects, project_folders, VIEWER_PROJECT, VIEWER_TESTS)
+        output = solution.with_suffix(".Viewer.slnf")
         data = {"solution": {"path": solution.name, "projects": selected}}
         write_filter(output, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         parser.exit(1, f"{solution}: {error}\n")
-    print(f"{name} filter: {output} ({len(selected)} projects)")
+    print(f"Viewer filter: {output} ({len(selected)} projects)")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,6 @@ From the repository root on Windows, with the VS 2026 toolchain:
 ```powershell
 cmake --preset windows-vs2026-x64 -B build/viewer-standalone `
     -DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF `
-    -DORIGO_BUILD_SANDBOX=OFF -DORIGO_BUILD_SHADER_SAMPLE=OFF `
     -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON
 cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe
@@ -59,8 +58,8 @@ cmake --build build/viewer-standalone --config Develop --target origo-viewer
 .\build\viewer-standalone\Develop\origo-viewer.exe --raster-fixture
 ```
 
-Use the `windows-x64` configure preset for VS 2022. Both Windows presets enable Hub,
-which requires Sandbox. Disable Hub when configuring a standalone Viewer.
+Use the `windows-x64` configure preset for VS 2022. Both Windows presets enable Hub.
+Disable Hub when configuring a standalone Viewer.
 `open-vs.bat viewer` already does this in a separate build directory and opens the
 Viewer workspace with `origo-viewer` as its startup target.
 Keep at least one RHI backend enabled; `--backend` defaults to Vulkan when built, otherwise D3D12.
@@ -70,7 +69,7 @@ relative to the executable. Keep both directories next to the executable along w
 `D3D12/` deployment when that backend is built.
 
 For an offscreen-only Viewer, use the same standalone configure command in a fresh
-directory with `-DORIGO_BUILD_VIEWER_WINDOW=OFF`. Keep Hub and Sandbox disabled.
+directory with `-DORIGO_BUILD_VIEWER_WINDOW=OFF`. Keep Hub disabled.
 Build the same `origo-viewer` target and pass an explicit action such as
 `--list-adapters` or `--measure-offscreen`. This build only needs the scene shaders
 and the selected backend. It omits the window host, ImGui and Graph Inspector.
@@ -297,7 +296,14 @@ after sealing the report. A deadline, missing required result, validation failur
 export error produces a nonzero exit code. A `.partial` file is never a published report.
 
 The Viewer writes `origo.measurement/3`. The standalone reader also accepts v2
-reports and v1 courtyard files. The header identifies the host, membership
+reports and v1 courtyard reports with the final v1 dictionary. Earlier v1 exports
+without the `ui` scope are rejected as `incomplete host dictionary`.
+For archived `sandbox-window` reports (v2 or v3), use the same `--report` command;
+no Sandbox installation is needed. A verified report prints its member count, stop
+reason and success flag. Only success returns 0. A valid partial report returns 1;
+an invalid file returns 1 with a diagnostic on stderr instead of a verified summary.
+
+The header identifies the host, membership
 anchor, warm-up and attempt limits, and separate requirements for primary graph time,
 output time and work. Each definition includes its kind, value type and aggregation.
 Read 64-bit member IDs, ticks and integer counter values as decimal strings. Floating
@@ -420,9 +426,11 @@ CTest. For the actual window, use
 `python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
 --profiler --geometry-work 3 --window-pixels --output <new-directory>`.
 Use `--profiler-graphs` in place of `--profiler --geometry-work 3 --window-pixels`
-to exercise the linked courtyard views and single-graph requests.
+to exercise linked courtyard views, single-graph requests and the tracked pass
+across hiding and reopening the panel.
 Use `--profiler-measure` instead to check Start, hidden collection, ranked
-member lookup, partial results, write failures and a CPU-only output window.
+member lookup, partial results, a byte-identical retry after a blocked export
+and a CPU-only output window.
 This check also runs the independent reader with reversed member order.
 
 For a live window, add

@@ -1,4 +1,4 @@
-"""Vulkan test-layer configuration and evidence required from a sandbox process."""
+"""Vulkan test-layer configuration and evidence from a native process."""
 
 import os
 import re
@@ -31,12 +31,19 @@ def layer_environment(settings):
 
 
 def check_layers(text, mode):
+    text = text.replace("\r\n", "\n")
     layers = re.findall(r'Insert(?:ed)? device layer "([^"]+)"', text)
     expected, excluded = ((VALIDATION_LAYER, API_DUMP_LAYER) if mode == "sync" else (API_DUMP_LAYER, VALIDATION_LAYER))
     if expected not in layers or re.search(rf'Insert(?:ed)? (?:instance|device) layer "{excluded}"', text):
         raise ValueError(f"Expected only {expected} of the two test layers")
-    if mode == "sync" and not re.search(r"^ +-[ \t]+Synchronization[ \t]*$", text, re.MULTILINE):
-        raise ValueError("Synchronization validation was not reported enabled")
+    if mode == "sync":
+        # Earlier Khronos releases list the enabled VkValidationFeatureEnableEXT values.
+        enabled = re.search(r"^ +-[ \t]+Synchronization[ \t]*$", text, re.MULTILINE)
+        legacy = re.search(r"^vkCreateInstance\(\): Khronos Validation Layer Active:\n"
+                           r"[ \t]+Current Enables: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT\.$",
+                           text, re.MULTILINE)
+        if not enabled and not legacy:
+            raise ValueError("Synchronization validation was not reported enabled")
     check_diagnostics(text)
     return list(dict.fromkeys(layers))
 

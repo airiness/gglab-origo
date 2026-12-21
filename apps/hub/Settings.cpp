@@ -21,11 +21,13 @@ namespace origo::hub
         constexpr size_t kMaxBytes = 1024 * 1024;
 
         constexpr std::pair<Choice, const char*> kChoices[] = {
-            {Choice::Courtyard, "courtyard"},    {Choice::Overview, "overview"},
-            {Choice::Reverse, "reverse"},        {Choice::ReverseEdited, "reverse-edited"},
-            {Choice::Fixture, "raster-fixture"}, {Choice::Clear, "clear"},
-            {Choice::Triangle, "triangle"},      {Choice::Menu, "menu"},
-            {Choice::List, "console-list"},      {Choice::Interactive, "console-interactive"},
+            {Choice::Courtyard, "courtyard"},
+            {Choice::Overview, "overview"},
+            {Choice::Reverse, "reverse"},
+            {Choice::ReverseEdited, "reverse-edited"},
+            {Choice::Fixture, "raster-fixture"},
+            {Choice::List, "console-list"},
+            {Choice::Interactive, "console-interactive"},
             {Choice::Watch, "console-watch"}};
 
         std::string EncodeAdapter(const std::optional<rhi::AdapterRequest>& adapter)
@@ -76,32 +78,39 @@ namespace origo::hub
             return result;
         }
 
-        Request Decode(const Json& value)
+        SavedRequest Decode(const Json& value)
         {
-            Request request;
-            const auto mode = value.at("mode").get<std::string>();
-            bool found = false;
+            const auto& mode = value.at("mode").get_ref<const std::string&>();
+            const auto& backend = value.at("backend").get_ref<const std::string&>();
+            Require(backend == "Vulkan" || backend == "D3D12", "Invalid backend");
+            const auto kind =
+                backend == "Vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+            const auto adapter = DecodeAdapter(value.at("adapter"));
+            const bool diagnostics = value.value("diagnostics", false);
+            if (mode == "clear" || mode == "triangle" || mode == "menu")
+            {
+                Require(!diagnostics && !value.contains("geometryWork") &&
+                            !value.contains("workCapacity") && !value.contains("animationTime"),
+                        "Invalid options for retired mode");
+                return Retired{mode, kind, adapter};
+            }
+            std::optional<Choice> selected;
             for (const auto& [choice, id] : kChoices)
             {
                 if (mode == id)
                 {
-                    request.choice = choice;
-                    found = true;
+                    selected = choice;
                     break;
                 }
             }
-            Require(found, "Unknown launch mode");
-            const auto backend = value.at("backend").get<std::string>();
-            Require(backend == "Vulkan" || backend == "D3D12", "Invalid backend");
-            request.backend =
-                backend == "Vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
-            request.adapter = DecodeAdapter(value.at("adapter"));
-            request.diagnostics = value.value("diagnostics", false);
-            Require(!request.diagnostics || IsViewer(request.choice), "Invalid diagnostics option");
+            Require(selected.has_value(), "Unknown launch mode");
+            Request request{*selected, kind, adapter};
+            request.diagnostics = diagnostics;
+            Require(!diagnostics || !IsConsole(*selected), "Invalid diagnostics option");
             if (value.contains("geometryWork"))
             {
                 const auto& work = value.at("geometryWork");
-                Require(IsViewer(request.choice) && (work == "statistics" || work == "detailed"),
+                Require(!IsConsole(*selected) && (work == "statistics" || work == "detailed"),
                         "Invalid geometry work mode");
                 request.work = work == "detailed" ? WorkMode::Detailed : WorkMode::Statistics;
             }
@@ -115,6 +124,7 @@ namespace origo::hub
             }
             if (value.contains("animationTime"))
             {
+                Require(value.at("animationTime").is_number(), "Invalid animation time");
                 const auto seconds = value.at("animationTime").get<double>();
                 Require(request.choice == Choice::Courtyard && std::isfinite(seconds) &&
                             seconds >= 0,
@@ -145,11 +155,19 @@ namespace origo::hub
             loaded.last = Decode(json.at("last"));
             loaded.otherAdapter = DecodeAdapter(json.at("otherAdapter"));
             Require(json.at("favorites").is_array(), "Expected a favorites list");
+            bool retired = std::holds_alternative<Retired>(loaded.last);
             for (const auto& value : json.at("favorites"))
             {
                 loaded.favorites.push_back(Decode(value));
+                retired |= std::holds_alternative<Retired>(loaded.favorites.back());
             }
             saved = std::move(loaded);
+            if (retired)
+            {
+                writable = false;
+                warning = "origo-hub.json contains retired modes. Changes are session only. "
+                          "Move the file aside to save new settings.";
+            }
         }
         catch (const std::exception& error)
         {
@@ -171,10 +189,10 @@ namespace origo::hub
             Json favorites = Json::array();
             for (const auto& request : saved.favorites)
             {
-                favorites.push_back(Encode(request));
+                favorites.push_back(Encode(std::get<Request>(request)));
             }
             const Json json{{"version", kVersion},
-                            {"last", Encode(saved.last)},
+                            {"last", Encode(std::get<Request>(saved.last))},
                             {"otherAdapter", EncodeAdapter(saved.otherAdapter)},
                             {"favorites", std::move(favorites)}};
             const auto data = json.dump(2) + "\n";

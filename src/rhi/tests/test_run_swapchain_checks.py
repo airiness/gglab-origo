@@ -251,15 +251,15 @@ class SwapchainChecksTests(unittest.TestCase):
     def test_timeout_and_unrelated_exit_keep_logs_without_passing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            sandbox = root / "sandbox.exe"
-            sandbox.write_bytes(b"sandbox fixture")
-            args = SimpleNamespace(test_program=sandbox, output=root / "run", backend="vulkan", adapter=None,
+            program = root / "swapchain.exe"
+            program.write_bytes(b"swapchain fixture")
+            args = SimpleNamespace(test_program=program, output=root / "run", backend="vulkan", adapter=None,
                                    timeout=1, api_dump=False, case=[runner.NATIVE_REBUILD, runner.NATIVE_SHUTDOWN])
 
             def run(command, *, stdout, timeout, **kwargs):
                 if command[-1] == "--list-cases":
                     return subprocess.CompletedProcess(command, 0, "\n".join(runner.CASES).encode())
-                stdout.write(b"partial sandbox log\n")
+                stdout.write(b"partial swapchain log\n")
                 if command[-1] == runner.NATIVE_REBUILD:
                     raise subprocess.TimeoutExpired(command, timeout)
                 return subprocess.CompletedProcess(command, 1)
@@ -274,13 +274,13 @@ class SwapchainChecksTests(unittest.TestCase):
             self.assertEqual(unrelated["testExitCode"], unrelated["expectedTestExitCode"])
             self.assertEqual(unrelated["status"], "failed")
             for case in report["runs"]:
-                self.assertEqual((args.output / case["log"]).read_bytes(), b"partial sandbox log\n")
+                self.assertEqual((args.output / case["log"]).read_bytes(), b"partial swapchain log\n")
 
     def test_default_cases_follow_the_test_program_list(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            sandbox = root / "sandbox.exe"
-            sandbox.write_bytes(b"sandbox fixture")
+            program = root / "swapchain.exe"
+            program.write_bytes(b"swapchain fixture")
             listed = [b"cancel-acquire-close\nforeign-objects\n"]
 
             def run(command, *, stdout, timeout, **kwargs):
@@ -289,7 +289,7 @@ class SwapchainChecksTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1)
 
             def args(name, case=None):
-                return SimpleNamespace(test_program=sandbox, output=root / name, backend="vulkan", adapter=None,
+                return SimpleNamespace(test_program=program, output=root / name, backend="vulkan", adapter=None,
                                        timeout=1, api_dump=False, case=case)
 
             with mock.patch.object(runner.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):

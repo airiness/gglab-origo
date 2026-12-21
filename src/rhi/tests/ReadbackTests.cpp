@@ -1,3 +1,4 @@
+#include "ReadbackDiagnostics.h"
 #include "TestExitCode.h"
 
 #include <origo/core/Require.h>
@@ -9,7 +10,6 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -70,6 +70,46 @@ namespace
         auto record = rhi::tests::Take(list.CopyTextureToBuffer(target, buffer, layout));
         rhi::tests::Check(list.Barrier(buffer, kCopyWrite, kHostRead));
         return record;
+    }
+
+    void CaptureClears(rhi::Device& device, const rhi::tests::ReadbackOptions& options)
+    {
+        const rhi::TextureDesc desc{7, 5, rhi::TextureFormat::Rgba8Unorm};
+        const auto footprint =
+            rhi::tests::Take(device.GetCopyFootprint(desc, options.rowAlignment));
+        const rhi::BufferImageLayout layout{
+            options.backend == rhi::BackendKind::D3D12 ? footprint.offsetAlignment : 0,
+            footprint.rowPitchBytes};
+        auto target = rhi::tests::Take(device.CreateTexture(desc));
+        auto buffer =
+            rhi::tests::Take(device.CreateReadbackBuffer(layout.offsetBytes + footprint.sizeBytes));
+        auto& queue = device.GetGraphicsQueue();
+        for (size_t i = 0; i < options.colors.size(); ++i)
+        {
+            auto list = rhi::tests::Take(queue.Begin());
+            rhi::tests::Check(list.Barrier(
+                target.GetHandle(),
+                {i == 0 ? ImageLayout::Undefined : ImageLayout::CopySource,
+                 ImageLayout::ColorAttachment, i == 0 ? kNoAccess : kCopyRead, kColorWrite}));
+            rhi::tests::Check(list.BeginRendering(target.GetHandle(), options.colors[i]));
+            rhi::tests::Check(list.EndRendering());
+            rhi::tests::Check(list.Barrier(
+                target.GetHandle(),
+                {ImageLayout::ColorAttachment, ImageLayout::CopySource, kColorWrite, kCopyRead}));
+            const auto record = Copy(list, target.GetHandle(), buffer.GetHandle(), layout);
+            auto submitted = queue.Submit(std::move(list));
+            if (auto* rejected = std::get_if<rhi::NotEnqueued>(&submitted))
+            {
+                rhi::tests::CheckError(rejected->error);
+            }
+            const auto point = rhi::tests::Take(std::move(submitted));
+            Wait(queue, point);
+            const auto mapping = rhi::tests::Take(device.MapReadback(buffer.GetHandle(), record));
+            origo::core::Require(mapping.GetLayout().offsetBytes == layout.offsetBytes &&
+                                     mapping.GetLayout().rowPitchBytes == layout.rowPitchBytes,
+                                 "Mapped layout differs from recorded clear copy");
+            rhi::tests::ReportFrame(i, point, mapping);
+        }
     }
 
     void CheckPixels(const rhi::ReadbackBufferMapping& mapped, rhi::BufferImageLayout expected)
@@ -591,70 +631,75 @@ namespace
 
 int main(int argc, char** argv)
 {
+    using Scenario = rhi::tests::ReadbackScenario;
+    using rhi::tests::ExitCode;
+    rhi::tests::ReadbackOptions options;
     try
     {
-        rhi::InstanceDesc desc;
-        desc.backend = ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
-        enum class Scenario
-        {
-            Readback,
-            Linear,
-            TextureTransfer,
-            ShaderBarriers
-        };
-        auto scenario = Scenario::Readback;
-        std::optional<rhi::AdapterRequest> adapter;
-        for (int index = 1; index < argc; ++index)
-        {
-            const std::string_view arg = argv[index];
-            if (arg == "--d3d12")
-            {
-                desc.backend = rhi::BackendKind::D3D12;
-            }
-            else if (arg == "--linear")
-            {
-                scenario = Scenario::Linear;
-            }
-            else if (arg == "--texture-transfer")
-            {
-                scenario = Scenario::TextureTransfer;
-            }
-            else if (arg == "--shader-barriers")
-            {
-                scenario = Scenario::ShaderBarriers;
-            }
-            else if (arg == "--adapter" && index + 1 < argc)
-            {
-                adapter = rhi::ParseAdapterRequest(argv[++index]);
-                origo::core::Require(adapter.has_value(),
-                                     "Expected an adapter UUID or luid:<16 hex digits>");
-            }
-            else
-            {
-                throw std::runtime_error(
-                    "Usage: origo-rhi-readback-tests [--d3d12] "
-                    "[--linear|--texture-transfer|--shader-barriers] [--adapter ID]");
-            }
-        }
-        auto instance = rhi::tests::Take(rhi::Instance::Create(desc));
+        options = rhi::tests::ParseReadbackOptions(argc, argv);
+    }
+    catch (const std::invalid_argument& error)
+    {
+        std::cerr << error.what()
+                  << "\nUsage: origo-rhi-readback-tests "
+                     "[--backend vulkan|d3d12 | --d3d12] [--adapter ID] "
+                     "[--linear|--texture-transfer|--shader-barriers|--list-adapters|"
+                     "--capture-clears R G B A R G B A [--readback-row-alignment BYTES]]\n";
+        return static_cast<int>(ExitCode::InvalidArguments);
+    }
+    try
+    {
+        const auto scenario = options.scenario;
+        auto instance = rhi::tests::Take(rhi::Instance::Create({options.backend}));
         std::optional<rhi::BindlessDesc> bindless;
         if (scenario == Scenario::ShaderBarriers)
         {
             bindless = rhi::BindlessDesc{2, 4};
         }
         auto selection = rhi::SelectAdapters(
-            rhi::tests::Take(instance.EnumerateAdapters({.bindless = bindless})), adapter);
+            rhi::tests::Take(instance.EnumerateAdapters({.bindless = bindless})), options.adapter);
+        if (scenario == Scenario::ListAdapters || scenario == Scenario::CaptureClears ||
+            options.adapter)
+        {
+            rhi::tests::PrintAdapters(instance, selection);
+            if (scenario == Scenario::ListAdapters)
+            {
+                return 0;
+            }
+        }
+        origo::core::Require(!rhi::tests::HasAmbiguousUuid(selection),
+                             "Requested adapter UUID matches more than one adapter");
         size_t tested = 0;
         for (const auto index : selection.attempts)
         {
             const auto& candidate = selection.candidates[index];
-            auto created = instance.CreateDevice(candidate.id, {.bindless = bindless});
-            if (std::holds_alternative<rhi::AdapterRejection>(created))
+            if (scenario == Scenario::CaptureClears || options.adapter)
             {
+                std::cout << "Attempt: candidate " << index << " (" << candidate.adapter.name
+                          << ")\n";
+            }
+            auto created = instance.CreateDevice(candidate.id, {.bindless = bindless});
+            if (const auto* rejected = std::get_if<rhi::AdapterRejection>(&created))
+            {
+                for (const auto& reason : rejected->reasons)
+                {
+                    std::cout << "Rejected " << candidate.adapter.name << ": " << reason << '\n';
+                }
                 continue;
             }
-            std::cout << "Adapter: " << candidate.adapter.name << std::endl;
             auto device = rhi::tests::Take(std::move(created));
+            const auto& actual = device.GetAdapterInfo();
+            std::cout << "Adapter: " << actual.name << std::endl;
+            origo::core::Require(actual.deviceUuid == candidate.adapter.deviceUuid &&
+                                     actual.deviceLuid == candidate.adapter.deviceLuid,
+                                 "Created device differs from the selected candidate");
+            if (scenario == Scenario::CaptureClears)
+            {
+                rhi::tests::ReportDevice(instance, actual);
+                CaptureClears(device, options);
+                rhi::tests::Check(std::move(device).Shutdown());
+                return 0;
+            }
             if (scenario == Scenario::Linear)
             {
                 CheckLinearReadback(device);
@@ -685,8 +730,16 @@ int main(int argc, char** argv)
         if (!tested)
         {
             const auto error = rhi::DescribeSelectionFailure(selection, "readback device");
-            std::cout << error.message << '\n';
-            return static_cast<int>(origo::rhi::tests::ExitCode::NoAdapter);
+            std::cout << rhi::FormatError(error) << '\n';
+            if (options.adapter)
+            {
+                return static_cast<int>(ExitCode::Failure);
+            }
+            if (scenario == Scenario::CaptureClears)
+            {
+                std::cout << "ORIGO_READBACK no-adapter\n";
+            }
+            return static_cast<int>(ExitCode::NoAdapter);
         }
         return 0;
     }

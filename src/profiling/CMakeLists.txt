@@ -7,6 +7,7 @@ target_sources(origo_profiling_api PUBLIC
         include/origo/profiling/Definition.h
 )
 origo_source_tree(origo_profiling_api .)
+origo_verify_interface_headers(origo_profiling_api)
 
 set(recorderSources Dictionary.cpp History.cpp MeasurementSummary.cpp MeasurementWindow.cpp Recorder.cpp Session.cpp)
 set(recorderHeaders include/origo/profiling/History.h include/origo/profiling/MeasurementWindow.h
@@ -20,6 +21,7 @@ if(ORIGO_BUILD_PROFILING)
     target_link_libraries(origo_profiling PUBLIC origo::profiling_api PRIVATE origo::core)
     origo_set_msvc_options(origo_profiling)
     origo_source_tree(origo_profiling .)
+    origo_verify_interface_headers(origo_profiling)
 else()
     origo_exclude_sources(${recorderSources} ${recorderHeaders})
 endif()

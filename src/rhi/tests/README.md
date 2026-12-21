@@ -26,6 +26,14 @@ for the build, Core and Extended selections and acceptance recipes.
   cover retries after fence wait timeouts and resetting command storage
   while it is still recording. Debug and Develop builds also remove one of two
   devices on the same adapter.
+- **Offscreen recipes.** `origo-rhi-recipe-reader` checks the file and diagnostic
+  contracts on the CPU. `origo-rhi-clear-<backend>` captures and reopens two
+  frames. Extended adds `origo-rhi-adapters-<backend>` and
+  `origo-rhi-clear-padded-<backend>` with 256-byte row alignment. The padded
+  D3D12 test requires Debug Layer evidence when that layer is deployed.
+- **DrawTriangle.** With matching shader profiles, Core checks the manual path
+  or compares both paths in `origo-rendergraph-triangle-<backend>`. Extended
+  covers isolated deployments and GPU timing. See [DrawTriangle and graph timing](#drawtriangle-and-graph-timing).
 - **Timestamps.** `ctest -R '^origo-rhi-timestamp-'` checks clock arithmetic,
   unsupported queues, page lifetime, submission and read failures with the fake
   backend. The native tests reuse two pages, check adjacent intervals and verify
@@ -45,6 +53,11 @@ for the build, Core and Extended selections and acceptance recipes.
   `origo-rhi-d3d12-swapchain-*` cover the same six cancellation scenarios, FIFO
   rebuild, MAILBOX rejection and object ownership, and check their logs through
   the same runner.
+- **Window lifecycle.** `origo-rhi-window-clear-<backend>` and
+  `origo-rhi-window-triangle-<backend>` drive a Win32 window on a temporary
+  desktop without switching the input desktop. See
+  [Win32 lifecycle and settlement](#win32-lifecycle-and-settlement) for desktop
+  pixel checks and native traces.
 
 Configure with `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` to deploy the matching
 Agility SDK Debug Layer next to the test programs. The D3D12 swapchain tests
@@ -54,6 +67,130 @@ queue test programs directly, set `ORIGO_D3D12_DEBUG_LAYER=1` to collect both
 native diagnostic queues.
 
 ## Validation evidence
+
+### Offscreen recipes
+
+Build `origo-rhi-readback-tests`. This path requires neither an application,
+shader compilation nor RenderGraph. From the repository
+root, use a fresh output directory for each run. For example, in PowerShell:
+
+```powershell
+$exe = "$build/$config/origo-rhi-readback-tests.exe"
+$runner = "src/rhi/tests/run_clear_recipe.py"
+& $exe --backend vulkan --list-adapters
+& $exe --backend d3d12 --list-adapters
+# Replace this value with the unique LUID printed for the desired adapter.
+$gpu = "luid:0011223344556677"
+foreach ($api in "vulkan", "d3d12") {
+    $run = "$build/clear-$api"
+    python -B $runner --exe $exe --backend $api --adapter $gpu --row-alignment 256 `
+        --strict-validation --output $run
+    python -B $runner --verify $run --strict-validation
+}
+```
+
+Use only built backends. Basic enumeration checks graphics requirements without
+a surface or Bindless request. The capture selects the first usable device on
+Auto; omit `--adapter` to use it. An explicit UUID (Vulkan) or LUID must identify
+one candidate, including rejected candidates in the uniqueness check. Compare
+backends on the same single-node Windows adapter only when the LUID is unique
+on both lists during the same boot. On Linux, use the Vulkan executable without
+the `.exe` suffix and select by UUID.
+
+The native `--capture-clears R G B A R G B A` option takes eight normalized
+channels. The Python runner passes the clears from `recipes/red-cyan.json`,
+checks each actual graphics completion point, and exports both 7×5 RGBA8
+readbacks as `uint8[5,7,4]` NPY files. `--row-alignment` maps to the native
+`--readback-row-alignment`; omit it for the backend default. D3D12 also uses
+a nonzero placed-footprint offset. Keep `manifest.json`, both arrays and
+`loader.log` or `d3d12.log` together. The first mismatch includes the frame,
+pixel coordinates, expected and observed RGBA.
+
+`--strict-validation` requires Khronos synchronization validation or the
+deployed D3D12 Debug Layer with probe, device and DXGI queue reports. A normal
+capture cannot satisfy a strict request. Verification rechecks recorded strict
+evidence even if the flag is omitted. The automatic CTest runs use temporary
+directories. Only `--ctest` can return 77, on a confirmed lack of a suitable
+automatic selection. Explicit selections, unavailable backends, unconfirmed
+teardown and child failures fail the run. Success returns 0, run or file
+errors return 1, and invalid CLI arguments return 2.
+
+`--verify` reads manifest versions 1–3 without an executable, GPU, SDK or
+NumPy. It accepts historical Sandbox captures. Keep the exact recipe bytes
+that produced the digest; supply `--recipe` for an early `step0-clear/v1`
+file or for DrawTriangle. For example:
+
+```powershell
+python -B $runner --verify "$archive/triangle" `
+    --recipe src/rhi/tests/recipes/draw-triangle.json --execution graph
+```
+
+Use `--execution manual` for a handwritten triangle.
+
+### DrawTriangle and graph timing
+
+Enable `BUILD_TESTING`. Supply a compatible `ORIGO_SHADERC_EXECUTABLE` or set
+`ORIGO_BUILD_SHADERC=ON` on Windows x64. The CPU recipe reader is registered
+even without a compiler in native RHI test builds. The program manifest lives in
+`src/rhi/tests/triangle/shaders/programs.json`. For standalone deployment
+checks with `--shaderc`, pass this path as `--manifest` as well.
+Each backend needs its matching profile:
+`spirv_1_6` for Vulkan on Windows or Linux, `sm_6_6` for D3D12 on Windows.
+
+Build `origo-rhi-triangle-tests` for the handwritten submission. With
+`ORIGO_BUILD_RENDERGRAPH=ON`, also build `origo-rendergraph-triangle-tests`.
+The two executables use the same deployed `shaders/ToolchainSample/DrawTriangle.orsc`.
+Build `origo-rhi-readback-tests` for the independent clear in deployment checks.
+
+```powershell
+ctest @tests -R '^origo-(rhi-triangle-|rendergraph-(triangle-|gpu-timing-))'
+ctest @tests -R '^origo-rendergraph-gpu-timing-vulkan$'
+```
+
+With the graph disabled, Core registers `origo-rhi-triangle-<backend>`.
+With it enabled, one combined check runs both programs through PATH from
+separate working directories. Each process draws three vertices over a black
+7×5 RGBA8 target. Its first graphics submission must complete at value 1.
+All 35 pixels must match `[0, 128, 255, 255]` with tolerance 1 on green only.
+After checking the backend, device identity and copy footprint, the runner
+compares every channel exactly and reports the first differing coordinate.
+The recorded graph must transition the color target from Undefined to
+ColorAttachment to CopySource and make the copied buffer visible to HostRead.
+
+To keep evidence, use fresh output directories. Set `$gpu` as in
+[Offscreen recipes](#offscreen-recipes). Omit `--graph` on the first capture
+for a manual-only run. Check its `manual` subdirectory with
+`run_clear_recipe.py --verify` and the triangle recipe as shown above.
+
+```powershell
+$triangle = "src/rhi/tests/run_triangle.py"
+$manual = "$build/$config/origo-rhi-triangle-tests.exe"
+$graph = "$build/$config/origo-rendergraph-triangle-tests.exe"
+foreach ($api in "vulkan", "d3d12") {
+    $capture = @("--backend", $api, "--adapter", $gpu, "--strict-validation")
+    $pair = "$build/triangle-$api"
+    python -B $triangle @capture --manual $manual --graph $graph --output $pair
+    python -B $triangle --verify $pair --strict-validation
+    python -B $triangle @capture --graph $graph --timing --output "$pair-timing"
+    python -B $triangle --verify "$pair-timing" --timing --strict-validation
+}
+```
+
+`--verify` reopens `manual` and `graph`, or `off`, `graph`, `draw` and `all`
+with `--timing`. Keep each directory's manifest, NPY and native log together.
+Timing adds zero, two, four or six markers: none, the graph, then DrawTriangle,
+then ReadColor. The runner compares the device, graph, barriers, submission,
+layout and pixels across modes. It checks the queue clock and recomputes
+each interval from raw ticks, including valid-bit wrap and the recorded upper
+bound. Durations can differ across runs. Repeat with `ORIGO_ENABLE_PROFILING=OFF`
+to exercise GPU timing independently of CPU instrumentation.
+
+`origo-rhi-triangle-deployment-<backend>` moves the valid shader into the
+working directory as a decoy. It checks missing and truncated files for each
+executable and runs a clear without a shader. When both profiles are configured,
+it also builds a valid container containing only the other profile. A build
+with one usable backend must reject the other backend before opening the file.
+`origo-rhi-triangle-reader` exercises the pixel and timing failure cases on the CPU.
 
 ### Timestamp checks
 
@@ -115,13 +252,71 @@ descriptor capacity. The small-capacity run checks creation rollback once
 and tests retirement with both aligned and one-byte-offset shader views.
 It holds submitted work behind a queue gate, rejects new work using retired
 handles and verifies one native destruction per pipeline after completion.
-The shader sample's `WriteBuffer` cases separately check compute readback for
+The Shader module's `WriteBuffer` cases separately check compute readback for
 both variants without a queue gate.
 
 `origo-rhi-bindless-artifact` checks the container keys and compiler rejections.
 It uses the locked DXC validator and disassembler for DXIL. Make `spirv-val`
 and `spirv-dis` available through `VULKAN_SDK` or `PATH` to check the native
 SPIR-V ABI in the same test.
+
+### Win32 lifecycle and settlement
+
+Build `origo-rhi-swapchain-tests` for clear. Add `origo-rhi-triangle-tests`
+for the sample draw, with the [matching shader profile](#drawtriangle-and-graph-timing).
+Neither needs an application or RenderGraph. Each program accepts
+`--window --backend vulkan|d3d12 [--adapter ID]` and exits on Escape or a close
+request. The clear starts red and switches to cyan on restore.
+
+Run the background checks from the repository root. Use a fresh output
+directory for each run. The default programs are in `build/windows-vs2026-x64/Develop`;
+override `--test-program` with the corresponding executable for other builds.
+Pin a Vulkan UUID or D3D12 `luid:<16 hex digits>` with `--adapter` for qualification.
+On selection failure the host lists the detected adapters and their rejection
+reasons. A pinned request cannot fall back to a different adapter.
+
+```powershell
+$runner = "src/rhi/tests/run_window_checks.py"
+python $runner --output build/runs/clear-vk --api-dump
+python $runner --output build/runs/draw-vk --api-dump --draw-triangle
+python $runner --output build/runs/clear-dx --backend d3d12
+python $runner --output build/runs/draw-dx --backend d3d12 --draw-triangle
+```
+
+The runner and host join a temporary Win32 desktop by default. If either
+cannot attach, the check stops. The window stays off the input desktop.
+The manifest records `desktop-pixels` under `notRun` for these checks.
+
+For visible pixel acceptance, repeat with `--desktop-pixels` and fresh output
+directories. Keep the desktop unlocked and run one check at a time. The runner
+raises the window on the current desktop without activating it and samples the
+composed desktop at five interior points and near the bottom-right edge.
+
+`resize-minimize-restore`
+resizes before minimizing, restores, resizes twice more and sends Escape.
+`close-minimized` sends `WM_CLOSE` while minimized. Use `--case` to isolate one.
+Check `manifest.json` and the logs for the adapter, driver, layer evidence,
+client sizes, samples, frame identities, pipeline reuse and generation releases.
+Vulkan runs synchronization validation and, with `--api-dump`, a separate trace
+of acquisition, command pools, recording, submission, presentation and retirement.
+D3D12 requires the deployed Debug Layer and checks the DXGI release order.
+
+The Extended CTest entries run both sequences on a temporary desktop, check
+the host logs and enable the D3D12 Debug Layer when deployed. They leave
+visible pixels and Vulkan layer evidence to the commands above. Core runs
+`origo-rhi-window-logs` and
+`origo-rhi-contract-window-host-settlement` without a GPU. The latter drives
+the same hand-written frame through failed Begin, rejected submission, return
+and presentation retries.
+
+For graph or host changes, include `origo-rendergraph-execution`,
+`origo-viewer-window-settlement`, `origo-hub-frame` and
+`origo-viewer-offscreen-settlement` in builds that provide them. The last
+test also runs with the Viewer window disabled. For changes to cancellation,
+host shutdown or timeout policy, run the Extended
+`origo-viewer-offscreen-cancel-timeout` as well. It requires a controlled
+child exit with a protected pending batch and the cancellation diagnostic.
+An outer timeout, an unwound batch, a crash or ordinary success fails the check.
 
 ### Swapchain checks
 

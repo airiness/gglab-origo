@@ -1,6 +1,7 @@
 #include "OffscreenCheck.h"
 
 #include "OffscreenProfile.h"
+#include "OffscreenSubmission.h"
 #if ORIGO_VIEWER_PROFILING
 #include "BenchmarkCoverage.h"
 #include "ProfileExport.h"
@@ -49,8 +50,8 @@ namespace origo::viewer
 #endif
         };
         using ErrorKind = render::SceneSessionErrorKind;
-        constexpr auto kTimeout = std::chrono::seconds(5);
-        constexpr auto kRetryInterval = std::chrono::milliseconds(5);
+        constexpr auto kTimeout = kOffscreenTimeout;
+        constexpr auto kRetryInterval = kOffscreenRetry;
         constexpr uint64_t kRetryWaitNs = 5'000'000;
         constexpr uint64_t kWaitNs = 5'000'000'000;
         constexpr rhi::Extent2D kExtent{7, 5};
@@ -65,13 +66,6 @@ namespace origo::viewer
                 throw std::runtime_error(
                     std::format("timeout at graphics point {}", point.GetValue()));
             }
-        }
-
-        [[noreturn]] void StopWithPendingWork(const char* description)
-        {
-            // Stack owners still hold unsettled GPU credentials; do not unwind them.
-            std::cerr << "Origo Viewer: " << description << std::endl;
-            std::_Exit(EXIT_FAILURE);
         }
 
         render::SceneSettlement Collect(render::SceneSession& session,
@@ -193,47 +187,6 @@ namespace origo::viewer
                 }
                 std::this_thread::sleep_for(kRetryInterval);
             }
-        }
-
-        void CancelOutput(rg::ExecutionBatch& batch)
-        {
-            const auto deadline = Clock::now() + kTimeout;
-            while (batch.HasPendingList())
-            {
-                const auto error = batch.Cancel();
-                if (error && Clock::now() >= deadline && batch.HasPendingList())
-                {
-                    std::cerr << "output submission cancellation: " << rhi::FormatError(*error)
-                              << '\n';
-                    StopWithPendingWork("timeout settling the output batch");
-                }
-                if (error && batch.HasPendingList())
-                {
-                    std::this_thread::sleep_for(kRetryInterval);
-                }
-            }
-        }
-
-        rhi::SyncPoint SubmitOutput(rg::ExecutionBatch& batch,
-                                    std::vector<rg::RecordedReadback>& readbacks,
-                                    std::vector<rg::CaptureReadback>& captures,
-                                    rg::ExecutionObservation* observation = nullptr)
-        {
-            if (const auto& error = batch.GetRecordingError())
-            {
-                CancelOutput(batch);
-                throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
-            }
-            auto result = batch.Submit(readbacks, captures, observation);
-            if (const auto* submitted = std::get_if<rhi::SyncPoint>(&result))
-            {
-                return *submitted;
-            }
-            CancelOutput(batch);
-            const auto* rejection = std::get_if<rg::SubmitNotEnqueued>(&result);
-            throw std::runtime_error(
-                "submit output submission: " +
-                rhi::FormatError(rejection ? rejection->error : std::get<rhi::RhiError>(result)));
         }
 
         rg::WriteResult<rg::TextureRange> AddBackground(rg::Graph& graph, rg::TextureVersion target)

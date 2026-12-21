@@ -10,12 +10,14 @@ it is there, otherwise it downloads the SHA-256-pinned package. Builds with
 
 ## Diagnostics
 
-From a build with the D3D12 backend enabled, run the sandbox to report the
-requested and loaded SDK versions, the actual `D3D12Core.dll` path, adapter
-LUIDs, and any adapter rejection reasons:
+With `BUILD_TESTING` and D3D12 enabled, build the RHI readback test and
+inspect the requested and loaded SDK versions, the actual `D3D12Core.dll`
+path, adapter LUIDs and rejection reasons. This checks basic graphics
+support, not presentation or the Viewer's additional binding requirements.
 
 ```powershell
-.\build\windows-vs2026-x64\Develop\origo-sandbox.exe --backend d3d12 --list-adapters
+cmake --build --preset vs2026-develop --target origo-rhi-readback-tests
+.\build\windows-vs2026-x64\Develop\origo-rhi-readback-tests.exe --backend d3d12 --list-adapters
 ```
 
 The [RHI test guide](../../src/rhi/tests/README.md) describes how to run the

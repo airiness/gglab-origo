@@ -1,0 +1,10 @@
+{
+  "namespace": "ToolchainSample",
+  "programs": [
+    {
+      "name": "DrawTriangle",
+      "source": "DrawTriangle.slang",
+      "binding": "bindless"
+    }
+  ]
+}

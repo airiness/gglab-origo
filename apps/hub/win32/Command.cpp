@@ -21,9 +21,7 @@ namespace origo::hub
 
     const char* Command::ExecutableName(Choice choice)
     {
-        return IsConsole(choice)  ? "origo-hub.exe"
-               : IsViewer(choice) ? "origo-viewer.exe"
-                                  : "origo-sandbox.exe";
+        return IsConsole(choice) ? "origo-hub.exe" : "origo-viewer.exe";
     }
 
     std::string Command::CopyText(const std::filesystem::path& directory) const

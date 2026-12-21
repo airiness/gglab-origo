@@ -94,31 +94,37 @@ if(ORIGO_BUILD_SHADERC)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
-    option(ORIGO_BUILD_SHADER_SAMPLE "Build the offline shader toolchain sample" OFF)
-    if(ORIGO_BUILD_SHADER_SAMPLE)
-        add_subdirectory(apps/shader-sample)
+    # Compose the test assets after the host tool, profiles and optional backends are known.
+    # Windows also checks both programs without an RHI device.
+    if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND
+       (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
+        set(origoTestShaderDirectory "${PROJECT_BINARY_DIR}/test-shaders/$<CONFIG>")
+        if(WIN32)
+            add_subdirectory(src/shader/tests/shaders)
+        endif()
+        if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ORIGO_ENABLE_VULKAN))
+            add_subdirectory(src/rhi/tests/triangle/shaders)
+        endif()
     endif()
+    add_subdirectory(src/shader/tests)
+    add_subdirectory(src/rhi/tests/triangle)
 endif()
 
-set(origoSandboxDefault OFF)
-if(PROJECT_IS_TOP_LEVEL AND TARGET origo_rhi)
-    set(origoSandboxDefault ON)
-endif()
-option(ORIGO_BUILD_SANDBOX "Build the Origo sandbox application" ${origoSandboxDefault})
-option(ORIGO_BUILD_SANDBOX_OVERLAY "Build the sandbox RenderGraph debug overlay" OFF)
 option(ORIGO_BUILD_VIEWER "Build the standalone Origo reference viewer" OFF)
 include(CMakeDependentOption)
 cmake_dependent_option(ORIGO_BUILD_VIEWER_WINDOW "Include the interactive Viewer and its UI"
     ON "ORIGO_BUILD_VIEWER" OFF)
 option(ORIGO_BUILD_HUB "Build the Origo developer hub" OFF)
-if(ORIGO_BUILD_HUB AND (NOT WIN32 OR NOT ORIGO_BUILD_VIEWER_WINDOW OR NOT ORIGO_BUILD_SANDBOX))
-    message(FATAL_ERROR "ORIGO_BUILD_HUB requires Windows, the windowed Viewer and ORIGO_BUILD_SANDBOX")
+if(ORIGO_BUILD_HUB AND (NOT WIN32 OR NOT ORIGO_BUILD_VIEWER_WINDOW))
+    message(FATAL_ERROR "ORIGO_BUILD_HUB requires Windows and the windowed Viewer")
 endif()
 if(TARGET origo_render AND (ORIGO_BUILD_VIEWER OR (PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)))
     add_subdirectory(apps/viewer/geometry)
 endif()
-if(WIN32 AND (ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER_WINDOW))
+if(WIN32 AND ORIGO_BUILD_VIEWER_WINDOW)
     add_subdirectory(src/platform)
+elseif(WIN32 AND TARGET origo_rhi_window_test_support)
+    add_subdirectory(src/platform EXCLUDE_FROM_ALL)
 else()
     origo_exclude_sources(src/platform/include/origo/platform/ConsoleInput.h
         src/platform/win32/ConsoleInput.cpp
@@ -126,21 +132,21 @@ else()
         src/platform/include/origo/platform/WindowEvent.h
         src/platform/win32/Win32Window.cpp)
 endif()
-if(ORIGO_BUILD_SANDBOX OR ORIGO_BUILD_VIEWER)
-    add_subdirectory(src/app)
+# Integration checks need only a graph backend and a host shader compiler.
+set(origoGraphChecks)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND TARGET origo_rendergraph
+   AND TARGET origo_rhi AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
+    get_property(graphCheckProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+    origo_get_shader_backends(origoGraphChecks "${graphCheckProfiles}")
 endif()
-if(ORIGO_BUILD_SANDBOX)
-    if(NOT TARGET origo_rhi)
-        message(FATAL_ERROR "ORIGO_BUILD_SANDBOX requires a graphics backend. "
-                            "Enable ORIGO_ENABLE_VULKAN or ORIGO_ENABLE_D3D12.")
-    endif()
-    if(ORIGO_BUILD_SANDBOX_OVERLAY)
-        if(NOT WIN32 OR NOT TARGET origo_rendergraph OR NOT TARGET origo-toolchain-sample-shaders)
-            message(FATAL_ERROR "The sandbox overlay requires Windows, RenderGraph and the shader sample")
-        endif()
-        add_subdirectory(src/devtools)
-    endif()
-    add_subdirectory(apps/sandbox)
+option(ORIGO_BUILD_COMPOSITION_TESTS "Build ImGui composition tests without a windowed application" OFF)
+if(ORIGO_BUILD_COMPOSITION_TESTS AND NOT origoGraphChecks)
+    message(WARNING "ORIGO_BUILD_COMPOSITION_TESTS is ON but no composition tests will be built. "
+        "Use a native top-level build with BUILD_TESTING, ORIGO_BUILD_RENDERGRAPH, an enabled RHI "
+        "backend with a matching shader profile, and ORIGO_BUILD_SHADERC or ORIGO_SHADERC_EXECUTABLE.")
+endif()
+if(ORIGO_BUILD_VIEWER OR origoGraphChecks)
+    add_subdirectory(src/app)
 endif()
 
 if(ORIGO_BUILD_VIEWER)
@@ -159,57 +165,65 @@ if(ORIGO_BUILD_VIEWER)
        (ORIGO_ENABLE_D3D12 AND NOT "d3d12" IN_LIST viewerShaderBackends))
         message(FATAL_ERROR "ORIGO_BUILD_VIEWER requires spirv_1_6 for Vulkan and sm_6_6 for D3D12; set ORIGO_SHADER_PROFILES accordingly or leave it empty")
     endif()
-    if(NOT TARGET origo_imgui_renderer AND (ORIGO_BUILD_VIEWER_WINDOW OR
-       (PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)))
-        add_subdirectory(src/devtools)
-    endif()
+endif()
+
+# Headless Viewer tests use profile inspection without the ImGui renderer.
+if(ORIGO_BUILD_VIEWER_WINDOW OR (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS) OR
+   (ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING))
+    add_subdirectory(src/devtools)
+endif()
+if(ORIGO_BUILD_VIEWER)
     add_subdirectory(apps/viewer)
 endif()
 
-if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
-    AND ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo::sandbox)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
+    AND (ORIGO_BUILD_VIEWER_WINDOW OR TARGET origo_rhi_window_test_support))
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME origo-win32-window-tools
+        COMMAND "${Python3_EXECUTABLE}" -B -E -S -m unittest tools.tests.test_win32_window
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(origo-win32-window-tools PROPERTIES LABELS "core;tools" TIMEOUT 60)
+    add_custom_target(origo-win32-window-tests
+        COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
+            -R "^origo-win32-window-tools$"
+        SOURCES tools/win32_window.py tools/window_checks.py tools/window_lifecycle.py tools/tests/test_win32_window.py
+        VERBATIM)
+    set_property(TARGET origo-win32-window-tests PROPERTY FOLDER "Tests/Tools")
+    origo_source_tree(origo-win32-window-tests tools/tests)
+endif()
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
+    AND ORIGO_BUILD_VIEWER_WINDOW)
     add_subdirectory(src/app/tests)
 else()
     origo_exclude_sources(src/app/tests/RunTests.cpp)
 endif()
 
-if(TARGET origo_imgui_renderer)
-    # Both applications inherit the same per-configuration runtime directory.
-    set(imguiRuntimeApp origo-viewer)
-    if(TARGET origo-sandbox-overlay-runtime)
-        set(imguiRuntimeApp origo-sandbox)
-    endif()
+add_subdirectory(src/app/tests/graphs)
+
+if(ORIGO_BUILD_VIEWER_WINDOW)
+    # Hub and Viewer share one deployment per configuration.
     get_target_property(imguiShaders origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
     add_custom_target(origo-imgui-runtime-shader
         COMMAND "${CMAKE_COMMAND}"
             "-DINPUT=${imguiShaders}/DevtoolsOverlay/ImGui.orsc"
-            "-DOUTPUT=$<TARGET_FILE_DIR:${imguiRuntimeApp}>/shaders/DevtoolsOverlay/ImGui.orsc"
+            "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/DevtoolsOverlay/ImGui.orsc"
             -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
         VERBATIM)
     set_property(TARGET origo-imgui-runtime-shader PROPERTY FOLDER "Build Infrastructure/Shaders")
     add_dependencies(origo-imgui-runtime-shader origo_imgui_renderer-deploy)
-    if(TARGET origo-sandbox-overlay-runtime)
-        add_dependencies(origo-sandbox-overlay-runtime origo-imgui-runtime-shader)
-    endif()
-    if(ORIGO_BUILD_VIEWER_WINDOW)
-        add_dependencies(origo-viewer-shaders origo-imgui-runtime-shader)
-    endif()
+    add_dependencies(origo-viewer-shaders origo-imgui-runtime-shader)
 endif()
 
 if(ORIGO_BUILD_HUB)
     add_subdirectory(apps/hub)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-hub)
-elseif(ORIGO_BUILD_SANDBOX)
-    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-sandbox)
-elseif(ORIGO_BUILD_VIEWER AND NOT TARGET origo-sandbox)
+elseif(ORIGO_BUILD_VIEWER)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-viewer)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
     include(cmake/ModuleBoundaries.cmake)
-    if(TARGET origo-sandbox)
-        set_property(TARGET origo-sandbox PROPERTY FOLDER "Apps/Sandbox")
-    endif()
     foreach(library IN ITEMS origo_core origo_math origo_platform origo_platform_process)
         if(TARGET ${library})
             set_property(TARGET ${library} PROPERTY FOLDER "Engine/Foundation")
