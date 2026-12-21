@@ -10,10 +10,12 @@ import subprocess
 import tempfile
 import time
 
-from run_handoff import Driver, SandboxWindow, click_control, require
+from run_handoff import click_control, require
 from run_measurement import verify
-from run_profile_window import Driver as Menu
+from run_window_check import Driver
 from viewer_test_support import validation_environment, validation_evidence
+from tools.win32_window import WM_KILLFOCUS, WM_SETFOCUS, Win32Window
+from tools.window_checks import WindowDriver
 
 
 def verify_report(path, review):
@@ -54,10 +56,6 @@ class Courtyard(Driver):
         self.wait_frames(start, label)
         return start
 
-    def post(self, msg, mask, x=0, y=0):
-        require(self.window._post(self.window._handle(), msg, mask, self.window.position(x, y)),
-                "Win32 input failed")
-
     def at(self, name, x, y):
         self.act(name, lambda: self.window.wheel(x, y, 0))
         self.act(name, lambda: self.window.click(x, y))
@@ -85,8 +83,8 @@ class Courtyard(Driver):
     def graphs(self):
         # A right click holds the completed maximum in the track, before the next history update.
         self.act("scene hover", lambda: self.window.wheel(755, 157, 0))
-        self.act("scene high", lambda: self.post(0x0204, 2, 755, 157))
-        self.act("release", lambda: self.post(0x0205, 0, 755, 157))
+        self.act("scene high", lambda: self.window.press(755, 157, right=True))
+        self.act("release", lambda: self.window.release(755, 157, right=True))
         high = self.event("profile-ui", match=lambda e: e["selection"] == "Hold")
         require(high and high["sceneNs"] and not high["sceneRetained"],
                 "no completed maximum")
@@ -190,11 +188,11 @@ class Courtyard(Driver):
         require(self.latest()["popup"], "recording popup missing")
         self.act("popup blocks viewport", lambda: win.wheel(480, 315))
         self.act("dismiss", lambda: win.click(480, 315))
-        self.act("start UI drag", lambda: self.post(0x0201, 1, 530, 555))
-        self.act("lost focus", lambda: self.post(0x0008, 0))
-        self.act("focus", lambda: self.post(0x0007, 0))
-        self.act("abandoned drag", lambda: self.post(0x0200, 0, 602, 218))
-        self.act("release", lambda: self.post(0x0202, 0, 602, 218))
+        self.act("start UI drag", lambda: win.press(530, 555))
+        self.act("lost focus", lambda: win.post(WM_KILLFOCUS, 0, 0))
+        self.act("focus", lambda: win.post(WM_SETFOCUS, 0, 0))
+        self.act("abandoned drag", lambda: win.move_pointer(602, 218))
+        self.act("release", lambda: win.release(602, 218))
         stable = self.latest("window-publication")
         require(all(stable[k] == before[k] for k in ("revision", "worldToView", "rasterDraws", "triangles")),
                 "UI input reached camera or scene")
@@ -279,10 +277,10 @@ class Handoff:
 
     def window(self, app, marker):
         self.number += 1
-        current = SandboxWindow(self.child.pid, "Origo" + app + "Window")
+        current = Win32Window(self.child.pid, "Origo" + app + "Window")
         start = f"Hub run {self.number} begin {app}"
         self.wait(lambda text: marker in text.partition(start)[2] and current.find(), start)
-        thread = current._owner(current._handle(), None)
+        thread = current.thread_id()
         require(thread and (not self.thread or thread == self.thread), "changed UI thread")
         self.thread = thread
         return current
@@ -294,8 +292,9 @@ class Handoff:
         reader.seek(0, 2)
         click_control(hub, self.log, "run")
         if controls[0] == "menu":
-            self.window("Sandbox", "presented output")
-            return Menu(self.child, reader)
+            window = self.window("Sandbox", "presented output")
+            return WindowDriver(self.child, reader, window, "ORIGO_SANDBOX ",
+                                frame_event="profile-ui", frames_per_action=5, poll_interval=0.01)
         self.window("Viewer", '"status":"presented"')
         return Courtyard(self.child, reader, False)
 
@@ -314,36 +313,39 @@ class Handoff:
 
     def sandbox(self, reader, repeat):
         app = self.launch(reader, "menu", self.backend)
-        app.wait("menu", app.window.find)
+
+        def ui():
+            return next(r for r in reversed(app.records) if r["event"] == "profile-ui")
+
         require(app.window.client_extent() == (640, 360), "unexpected Sandbox default size")
         app.click("Profiler", (350, 48))
-        fresh = app.ui()
+        fresh = ui()
         require(not fresh["operation"] and fresh["live"] and fresh["pass"] is None
                 and not fresh["recording"], "stale Sandbox selection")
         app.click("Record")
         app.window.resize(1000, 780)
         app.wait("menu resize", lambda: any("extent=1000x780" in x for x in app.lines))
-        app.frames(len(app.rows), "new layout")
-        app.click("hold independent", (755, 128))
+        app.wait_frames(len(app.records), "new layout")
+        app.click("hold independent", (755, 128), separate_edges=True)
         app.click("focus", (60, 473))
-        app.click("independent", (92, 514))
-        app.click("timed pass", (110, 568))
-        held = app.ui()
+        app.click("independent", (92, 514), separate_edges=True)
+        app.click("timed pass", (110, 568), separate_edges=True)
+        held = ui()
         require(not held["live"] and held["retained"] and held["pass"] == 0 and
                 held["point"] < held["outputPoint"], "no retained independent graph")
         linked = None
         if not repeat:
             app.click("color link", (800, 533))
-            app.click("timed pass", (110, 568))
-            require(app.ui()["outputPass"] == 0 and app.ui()["pass"] == 0, "wrong output link")
-            linked = app.ui()
+            app.click("timed pass", (110, 568), separate_edges=True)
+            require(ui()["outputPass"] == 0 and ui()["pass"] == 0, "wrong output link")
+            linked = ui()
             app.click("graph link", (780, 533))
-            app.click("timed pass", (110, 585))
-            require(app.ui()["pass"] == 0 and app.ui()["outputPass"] == 0,
+            app.click("timed pass", (110, 585), separate_edges=True)
+            require(ui()["pass"] == 0 and ui()["outputPass"] == 0,
                     "graph link left the output graph active")
             app.click("Clear", (33, 48))
             app.click("Triangle", (96, 48))
-            require(app.ui()["operation"] == held["operation"] and app.ui()["pass"] == 0,
+            require(ui()["operation"] == held["operation"] and ui()["pass"] == 0,
                     "case change retargeted original graph")
             app.wait("late delivery", lambda: app.event("delivery", match=lambda r:
                      r["workload"].startswith("Clear") and r["nextCase"] == "Triangle"))

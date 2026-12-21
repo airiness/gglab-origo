@@ -1,16 +1,16 @@
 """Exercise the Sandbox profiler on the real menu and independently check its reports."""
 
 import argparse
-from ctypes import byref, wintypes
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
-import time
 
-from run_graph_overlay import SandboxWindow, check_layers, d3d12_evidence, environment
+from run_graph_overlay import check_layers, d3d12_evidence, environment
 from apps.viewer.tests.run_measurement import NO_SCOPE, verify, window_negatives
+from tools.win32_window import Win32Window
+from tools.window_checks import WindowDriver
 
 
 def require(ok, reason):
@@ -18,74 +18,13 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-class Driver:
+class Driver(WindowDriver):
     def __init__(self, child, stream):
-        self.child = child
-        self.stream = stream
-        self.window = SandboxWindow(child.pid)
-        self.rows = []
-        self.lines = []
-
-    def read(self):
-        while True:
-            position = self.stream.tell()
-            data = self.stream.readline()
-            if not data.endswith(b"\n"):
-                self.stream.seek(position)
-                break
-            line = data.decode("utf-8", errors="replace").strip()
-            if line.startswith("ORIGO_SANDBOX "):
-                self.rows.append(json.loads(line.removeprefix("ORIGO_SANDBOX ")))
-            else:
-                self.lines.append(line)
-
-    def wait(self, description, check, timeout=10):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.read()
-            value = check()
-            if value:
-                return value
-            require(self.child.poll() is None, f"Sandbox exited while waiting for {description}")
-            time.sleep(.01)
-        raise ValueError("timed out waiting for " + description)
-
-    def event(self, name, start=0, match=lambda r: True):
-        return next((r for r in self.rows[start:] if r["event"] == name and match(r)), None)
-
-    def frames(self, start, label):
-        self.wait(label, lambda: sum(r["event"] == "profile-ui" for r in self.rows[start:]) >= 5)
-
-    def click(self, label, point=None):
-        self.read()
-        if not point:
-            record = next((r for r in reversed(self.rows)
-                           if r["event"] == "control" and r["name"] == label), None)
-            require(record, "missing control " + label)
-            x, y, right, bottom = record["rect"]
-            point = (int((x + right) / 2), int((y + bottom) / 2))
-        if label not in ("hold independent", "independent", "timed pass"):
-            start = len(self.rows)
-            self.window.click(*point)
-            self.frames(start, label)
-            return start
-        # Resolve hover, press and release on separate frames, including capture loss on button-up.
-        x, y = point
-        hwnd = self.window._handle()
-        screen = wintypes.POINT(x, y)
-        require(self.window._client_to_screen(hwnd, byref(screen)), "ClientToScreen")
-        require(self.window._post(hwnd, 0x020A, 0, (screen.x & 0xffff) | ((screen.y & 0xffff) << 16)),
-                "WM_MOUSEWHEEL")
-        self.frames(len(self.rows), label + " hover")
-        start = len(self.rows)
-        require(self.window._post(hwnd, 0x0201, 1, x | (y << 16)), "WM_LBUTTONDOWN")
-        self.frames(start, label + " press")
-        require(self.window._post(hwnd, 0x0202, 0, x | (y << 16)), "WM_LBUTTONUP")
-        self.frames(len(self.rows), label)
-        return start
+        super().__init__(child, stream, Win32Window(child.pid, "OrigoSandboxWindow"), "ORIGO_SANDBOX ",
+                         frame_event="profile-ui", frames_per_action=5, poll_interval=0.01)
 
     def ui(self):
-        return next(r for r in reversed(self.rows) if r["event"] == "profile-ui")
+        return next(r for r in reversed(self.records) if r["event"] == "profile-ui")
 
     def check(self, output, backend):
         self.wait("window", self.window.find)
@@ -97,12 +36,12 @@ class Driver:
         start = self.click("Record")
         diagnostics = "Graph diagnostics"
         self.wait("timed graph", lambda: self.event("delivery", start))
-        self.click("hold independent", (755, 128))
+        self.click("hold independent", (755, 128), separate_edges=True)
         held = self.ui()
         require(not held["live"] and held["retained"] and held["height"], "no independent graph held")
         self.click("focus", (60, 473))
-        self.click("independent", (92, 514))
-        self.click("timed pass", (110, 568))
+        self.click("independent", (92, 514), separate_edges=True)
+        self.click("timed pass", (110, 568), separate_edges=True)
         held = self.ui()
         require(held["pass"] == 0 and held["workload"].startswith(diagnostics),
                 "wrong independent pass selected")
@@ -122,7 +61,7 @@ class Driver:
         partial = self.wait("switch cutoff", lambda: self.event("review", start))
         require(partial["case"] == diagnostics and 0 < partial["members"] < 300
                 and partial["pending"] > 0 and not partial["success"], "missing in-flight cutoff")
-        self.frames(len(self.rows), "partial report")
+        self.wait_frames(len(self.records), "partial report")
         self.export(output, backend, partial, "configuration-changed")
         self.click("New measurement")
         self.click("Triangle", (96, 48))
@@ -132,29 +71,29 @@ class Driver:
         require(complete["case"] == "Triangle" and complete["success"]
                 and complete["members"] == 300 and complete["attempts"] == 302,
                 "unexpected hidden measurement result")
-        recent = self.rows[:self.rows.index(complete)][-300:]
+        recent = self.records[:self.records.index(complete)][-300:]
         require(not any(r["event"] == "profile-ui" for r in recent)
                 and sum(r["event"] == "operation" for r in recent) >= 90, "panel stayed open")
         self.click("reopen", (350, 48))
         require(not self.ui()["height"], "expected compact mode")
         self.click("Measure")
         doc = self.export(output, backend, complete, "complete")
-        self.frames(len(self.rows), "export path")
+        self.wait_frames(len(self.records), "export path")
         start = self.click("Graph ns P95")
         selected = self.wait("P95 selection", lambda: self.event("member", start))
         require(selected["operation"] == int(doc["summary"]["sceneNs"]["p95Operation"])
                 and selected["workload"].startswith("Triangle"), "wrong frozen member")
         self.window.close()
-        require(self.child.wait(timeout=10) == 0, "Sandbox close failed")
-        self.read()
+        require(self.process.wait(timeout=10) == 0, "Sandbox close failed")
+        self.collect()
         settled = self.event("settled")
         require(settled and not any(settled[k] for k in ("pending", "timings", "rejected")),
                 "unsettled profiler on close")
         window_negatives(doc)
-        operations = {r["operation"]: r for r in self.rows if r["event"] == "operation"}
+        operations = {r["operation"]: r for r in self.records if r["event"] == "operation"}
         seen = set()
         switches = set()
-        for r in self.rows:
+        for r in self.records:
             if r["event"] != "delivery":
                 continue
             original = operations[r["operation"]]

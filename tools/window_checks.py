@@ -1,4 +1,4 @@
-"""Swapchain log, Vulkan trace and manifest checks shared by the window runners."""
+"""Input, swapchain log, Vulkan trace and manifest checks shared by the window runners."""
 
 import hashlib
 import json
@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
 import uuid
 
@@ -29,6 +30,81 @@ RELEASED = (r"Released swapchain generation (?P<generation>\d+): "
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+class WindowDriver:
+    """Synchronize input with a child process's newline-delimited window diagnostics."""
+
+    def __init__(self, process, stream, window, prefix, *, frame_event, frames_per_action, poll_interval):
+        self.process = process
+        self.stream = stream
+        self.window = window
+        self.records = []
+        self.lines = []
+        self._prefix = prefix
+        self._frame_event = frame_event
+        self._frames_per_action = frames_per_action
+        self._poll_interval = poll_interval
+
+    def collect(self):
+        while True:
+            offset = self.stream.tell()
+            line = self.stream.readline()
+            if not line.endswith(b"\n"):
+                # A writer can be partway through a UTF-8 character or JSON record.
+                self.stream.seek(offset)
+                return
+            text = line.decode("utf-8", errors="replace").strip()
+            if text.startswith(self._prefix):
+                self.records.append(json.loads(text[len(self._prefix):]))
+            else:
+                self.lines.append(text)
+
+    def wait(self, description, predicate, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.collect()
+            result = predicate()
+            if result:
+                return result
+            require(self.process.poll() is None,
+                    f"Child exited with {self.process.returncode} while waiting for {description}")
+            time.sleep(self._poll_interval)
+        raise ValueError(f"timed out waiting for {description}")
+
+    def event(self, kind, start=0, match=lambda _: True):
+        return next((record for record in self.records[start:]
+                     if record["event"] == kind and match(record)), None)
+
+    def wait_frames(self, start, name):
+        # Let the input queue consume both edges before issuing another action.
+        self.wait(f"output after {name}", lambda: sum(
+            event["event"] == self._frame_event for event in self.records[start:]
+        ) >= self._frames_per_action)
+
+    def click(self, name, point=None, *, separate_edges=False):
+        self.collect()
+        if point is None:
+            control = next((r for r in reversed(self.records)
+                            if r["event"] == "control" and r["name"] == name), None)
+            require(control, f"missing ImGui control {name}")
+            x0, y0, x1, y1 = control["rect"]
+            point = (int((x0 + x1) / 2), int((y0 + y1) / 2))
+
+        if separate_edges:
+            # Resolve hover, press and capture loss on release on distinct frames.
+            self.window.wheel(*point, delta=0)
+            self.wait_frames(len(self.records), name + " hover")
+            start = len(self.records)
+            self.window.press(*point)
+            self.wait_frames(start, name + " press")
+            self.window.release(*point)
+            self.wait_frames(len(self.records), name)
+        else:
+            start = len(self.records)
+            self.window.click(*point)
+            self.wait_frames(start, name)
+        return start
 
 
 def lines(text, pattern):

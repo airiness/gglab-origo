@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[3]
 if not __package__:  # Allow direct execution as well as python -m.
     sys.path.insert(0, str(ROOT))
 
-from apps.sandbox.tests.win32_sandbox_window import SandboxWindow
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_VALIDATION, d3d12_evidence
 from tools.rhi_diagnostics import check_teardown
 from tools.vulkan_layers import check_layers, layer_environment
+from tools.win32_window import Win32Window
 from tools.window_checks import (ACQUIRED, CLEANUP, OUT_OF_DATE, PRESENTED, RELEASED, SWAPCHAIN,
                                  api_calls, check_api_dump, check_releases, frame_record,
                                  lines, read_completed_frames, read_identity, read_log,
@@ -244,7 +244,7 @@ def drive_window_lifecycle(command, env, log, log_path, run, timeout, desktop_pi
     initial_color, restored_color = ("triangle", "triangle") if triangle else ("red", "cyan")
     with subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
         try:
-            window = SandboxWindow(process.pid)
+            window = Win32Window(process.pid, "OrigoSandboxWindow")
 
             def wait(label, predicate):
                 run["windowPhase"] = label

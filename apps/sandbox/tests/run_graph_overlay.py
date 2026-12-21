@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[3]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from apps.sandbox.tests.win32_sandbox_window import SandboxWindow
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
+from tools.win32_window import Win32Window
 
 
 FRAME_SUBMISSIONS = r"Graph overlay presented output submission (\d+) after scene submission (\d+) with "
@@ -69,7 +69,7 @@ def check_samples(samples, colors):
 
 
 def check_window(child, log, desktop_pixels, unavailable=None):
-    window = SandboxWindow(child.pid)
+    window = Win32Window(child.pid, "OrigoSandboxWindow")
 
     def text():
         return log.read_text(encoding="utf-8", errors="replace")

@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-from run_handoff import SandboxWindow, check, click_control, is_window, post_thread, require
+from run_handoff import click_control, is_window, post_thread, require
+from tools.win32_window import WM_QUIT, Win32Window, check
 
 
 class Key(c.Structure):
@@ -61,7 +62,7 @@ def drive(child, handle, original, log, backend):
             time.sleep(0.05)
 
     def hub(number):
-        window = SandboxWindow(child.pid, "OrigoHubWindow")
+        window = Win32Window(child.pid, "OrigoHubWindow")
         marker = f"Hub run {number} begin Hub"
         # The first presented frame can precede completion of ImGui focus setup.
         wait(lambda text: text.partition(marker)[2].count("passes 2") >= 5 and window.find(), marker)
@@ -69,7 +70,7 @@ def drive(child, handle, original, log, backend):
         return window
 
     window = hub(1)
-    owner = window._owner(window._handle(), None)
+    owner = window.thread_id()
     for number, (task, command) in enumerate((
             ("list", None),
             ("interactive", "ba\tck\rlist\rback\r"),
@@ -80,7 +81,7 @@ def drive(child, handle, original, log, backend):
             click_control(window, log, "console", wait)
             click_control(window, log, backend, wait)
         click_control(window, log, task, wait)
-        previous = window._handle()
+        previous = window.handle()
         click_control(window, log, "run")
         marker = f"Hub run {2 * number} begin Console"
 
@@ -101,7 +102,7 @@ def drive(child, handle, original, log, backend):
             else:
                 type_keys(handle, command)
         window = hub(2 * number + 1)
-        require(window._owner(window._handle(), None) == owner, "Changed dispatch thread")
+        require(window.thread_id() == owner, "Changed dispatch thread")
         result = output(log.read_text(errors="replace"))
         require(f"\nHub run {2 * number} end Console exit=0 threadQuit=0 cleanupFailed=0" in result,
                 "Unexpected console result")
@@ -114,7 +115,7 @@ def drive(child, handle, original, log, backend):
     click_control(window, log, "run")
     wait(lambda text: "Commands:" in text.partition("Hub run 12 begin Console")[2],
          "final interactive task")
-    check(post_thread(owner, 0x0012, 0, 0), "PostThreadMessageW(WM_QUIT)")
+    check(post_thread(owner, WM_QUIT, 0, 0), "PostThreadMessageW(WM_QUIT)")
     require(child.wait(timeout=15) == 0, "Hub did not exit normally")
     text = log.read_text(errors="replace")
     require("\nHub run 12 end Console exit=0 threadQuit=1 cleanupFailed=0" in text
@@ -123,6 +124,8 @@ def drive(child, handle, original, log, backend):
 
 def run(args):
     private_console(os.getpid())
+    # A launcher can ignore Ctrl+C even in a new console. Hub inherits this flag at creation.
+    check(kernel.SetConsoleCtrlHandler(None, False), "enable Ctrl+C for the Hub child")
     source = args.hub.parent
     log = args.output / "console.log"
     with tempfile.TemporaryDirectory(dir=args.output) as directory:

@@ -13,16 +13,15 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "apps/sandbox/tests"))
 sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 sys.path.insert(0, str(ROOT))
-from win32_sandbox_window import SandboxWindow, bind, check
 from courtyard_reference import verify_courtyard_data
 from run_courtyard_capture import VIEW_FIELDS, adapter_id, verify_view
 from run_window_check import Driver
 from viewer_test_support import PREFIX, validation_evidence, verify_work
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
+from tools.win32_window import WM_QUIT, Win32Window, bind, check
 
 USER32 = c.WinDLL("user32", use_last_error=True)
 is_window = bind(USER32, "IsWindow", w.BOOL, w.HWND)
@@ -216,19 +215,18 @@ def drive(child, log, case, root, cross, backend):
 
     def window(number, app, marker):
         nonlocal previous, thread
-        current = SandboxWindow(child.pid, f"Origo{app}Window")
+        current = Win32Window(child.pid, f"Origo{app}Window")
         start = f"Hub run {number} begin {app}"
         wait(lambda text: marker in text.partition(start)[2] and current.find(), start)
         require(not previous or not is_window(previous), "Previous window survived the handoff")
-        previous = current._handle()
-        owner = current._owner(previous, None)
+        previous = current.handle()
+        owner = current.thread_id()
         require(owner and (not thread or owner == thread), "Changed UI thread")
         thread = owner
         return current
 
     def placement(current):
-        rect = w.RECT()
-        check(current._outer_rect(current._handle(), c.byref(rect)), "GetWindowRect")
+        rect = current.outer_rect()
         return rect.left, rect.top, current.client_extent()
 
     hub = window(1, "Hub", "passes 2")
@@ -266,7 +264,7 @@ def drive(child, log, case, root, cross, backend):
                     and saved_request["last"]["mode"] == "reverse-edited"
                     and saved_request["last"]["backend"].lower() == cross, "Setup not saved before entry")
         if case == "quit":
-            check(post_thread(thread, 0x0012, 0, 0), "PostThreadMessageW (WM_QUIT)")
+            check(post_thread(thread, WM_QUIT, 0, 0), "PostThreadMessageW (WM_QUIT)")
             return
         viewer.close()
     hub = window(3, "Hub", "passes 2")
@@ -293,16 +291,11 @@ def drive(child, log, case, root, cross, backend):
         hub = window(5, "Hub", "passes 2")
         require(placement(hub) == saved, "Hub placement changed after Sandbox")
         # A held key from the previous window cannot start a second run. A fresh Enter can.
-        def enter(repeat):
-            hwnd = hub._handle()
-            check(hub._post(hwnd, 0x0100, 0x0D, 0x40000001 if repeat else 1), "WM_KEYDOWN")
-            check(hub._post(hwnd, 0x0101, 0x0D, 0xC0000001), "WM_KEYUP")
-
         frames = log.read_text(errors="replace").count("passes 2")
-        enter(True)
+        hub.enter(repeat=True)
         wait(lambda text: text.count("passes 2") >= frames + 5,
              "Hub frames after held Enter")
-        enter(False)
+        hub.enter()
         window(6, "Sandbox", "Swapchain generation 1:").close()
         hub = window(7, "Hub", "passes 2")
         if cross:

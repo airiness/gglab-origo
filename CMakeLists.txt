@@ -166,6 +166,22 @@ if(ORIGO_BUILD_VIEWER)
     add_subdirectory(apps/viewer)
 endif()
 
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
+    AND ORIGO_BUILD_VIEWER_WINDOW)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME origo-win32-window-tools
+        COMMAND "${Python3_EXECUTABLE}" -B -E -S -m unittest tools.tests.test_win32_window
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(origo-win32-window-tools PROPERTIES LABELS "core;tools" TIMEOUT 60)
+    add_custom_target(origo-win32-window-tests
+        COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure --no-tests=error
+            -R "^origo-win32-window-tools$"
+        SOURCES tools/win32_window.py tools/window_checks.py tools/tests/test_win32_window.py
+        VERBATIM)
+    set_property(TARGET origo-win32-window-tests PROPERTY FOLDER "Tests/Tools")
+    origo_source_tree(origo-win32-window-tests tools/tests)
+endif()
+
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     AND ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo::sandbox)
     add_subdirectory(src/app/tests)
