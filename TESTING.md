@@ -60,6 +60,7 @@ Also run the affected checks outside CTest:
 | Adapter selection, clear capture or archived NPY files | [RHI clear and offline recipe checks](src/rhi/tests/README.md#offscreen-recipes), including strict validation on each available backend |
 | DrawTriangle, shader deployment or graph timestamps | [Manual and RenderGraph triangle checks](src/rhi/tests/README.md#drawtriangle-and-graph-timing), including a graph-disabled build and the four timing modes with CPU instrumentation disabled |
 | Independent submissions, delayed GPU timings or Inspector composition | [Independent graph and composition](#independent-graph-and-composition), including the no-UI build and the private desktop checks |
+| Profiler selection, measurement or archived reports | [Standalone reader](apps/viewer/README.md#measuring-a-fixed-set-of-submissions), [Viewer `--profiler-graphs` and `--profiler-measure`](apps/viewer/README.md#interactive-profiler), and [Hub re-entry](apps/hub/README.md#verification) |
 | Window resizing, image return, graph cancellation or shutdown deadlines | [Win32 lifecycle and settlement](src/rhi/tests/README.md#win32-lifecycle-and-settlement), including the Viewer cancellation timeout when the shutdown policy changes |
 | Desktop input, presentation or deployment | [Sandbox](apps/sandbox/README.md), [Viewer](apps/viewer/README.md#verification), [Hub handoff and console](apps/hub/README.md#verification) |
 | Courtyard, work delivery, drawing or capture | [Full three-shot matrix for the affected modes](apps/viewer/README.md#offscreen-courtyard-regression) |

@@ -265,6 +265,61 @@ namespace
                 "Failed recording was silently retried");
     }
 
+    void CheckIndependentRelease()
+    {
+        rhi::test::TestDevice device;
+        const auto first = MakeGraph(device);
+        const auto competing = MakeGraph(device);
+        const auto next = MakeGraph(device);
+        auto budget = kBudget;
+        budget.history = 1;
+        budget.pins = 2;
+        p::History history(7, 1, budget);
+        ProfileInspection host(history, {1, kBytes});
+        host.RequestGraph(GraphRole::Independent);
+        Require(host.BeginGraph() == GraphRole::Independent, "Independent request not admitted");
+        p::Sample sample;
+        sample.key = {7, 1, 1};
+        sample.workload = {'A'};
+        sample.attempt = sample.sceneGraph.attempt = p::Attempt::Submitted;
+        sample.sceneGraph.id = {1, 1, first.recorded->point->GetValue(), 1, 1};
+        const auto original = history.Append(sample).value();
+        const auto key = host.Preview(original).scene.key;
+        Require(host.Publish(original, key, first) == GraphRetention::Retained,
+                "Independent graph not retained");
+        host.FinishGraph(original);
+        Require(host.Request().result == GraphRetention::Retained && host.Request().key == key &&
+                    host.Hold(original).Accepted(),
+                "Could not inspect the requested independent graph");
+
+        sample.workload = {'B'};
+        sample.key.operation = 2;
+        sample.sceneGraph.id = {2, 2, competing.recorded->point->GetValue(), 1, 1};
+        const auto latest = history.Append(sample).value();
+        host.Live();
+        const auto live = host.Selected();
+        Require(live.mode == ProfileMode::Live && live.handle == latest &&
+                    host.Publish(latest, live.scene.key, competing) == GraphRetention::Busy &&
+                    host.Request().stage == GraphRequest::Stage::Finished &&
+                    host.Preview(original).scene.plan == first.plan.get() &&
+                    host.Preview(original).sample->Workload() == "A" &&
+                    history.PinsAvailable() == 1,
+                "Live released the explicit request or kept the investigation pin");
+        host.CancelGraph();
+        Require(!host.Preview(original).sample &&
+                    host.Hold(original).refusal == p::Refusal::Invalid &&
+                    host.Selected().handle == live.handle && history.PinsAvailable() == budget.pins,
+                "Released graph remained selectable after history eviction");
+        sample.key.operation = 3;
+        sample.sceneGraph.id = {3, 3, next.recorded->point->GetValue(), 1, 1};
+        const auto replacement = history.Append(sample).value();
+        Require(host.Publish(replacement, key, first) == GraphRetention::Invalid &&
+                    host.Publish(replacement, host.Selected().scene.key, next) ==
+                        GraphRetention::Retained &&
+                    host.Selected().scene.recorded == next.recorded.get(),
+                "Stale independent key displaced the new execution or leaked its graph slot");
+    }
+
     void CheckByteEviction()
     {
         rhi::test::TestDevice device;
@@ -408,6 +463,7 @@ try
     CheckLateIndependentTiming();
     CheckRefusals();
     CheckGraphRequests();
+    CheckIndependentRelease();
     CheckByteEviction();
     const auto frozen = CheckGraphs();
     origo::core::Require(frozen.View().scene.plan->passes.front().name == "Same pass" &&

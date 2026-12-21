@@ -3,6 +3,7 @@
 #include "AllocationProbe.h"
 #include <origo/core/Require.h>
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <limits>
@@ -32,6 +33,17 @@ namespace
         sample.sceneGraph.state = Availability::Available;
         sample.sceneGraph.graph = {10, 20, 10};
         sample.work = {Availability::Available, index, 1, 1, 1, 1};
+        return sample;
+    }
+
+    Sample Independent(uint64_t index, std::string_view label)
+    {
+        auto sample = Frame(index);
+        sample.scene = sample.sequence = sample.revision = 0;
+        sample.work = {};
+        sample.color = index;
+        sample.sceneGraph.attempt = Attempt::Submitted;
+        std::ranges::copy(label, sample.workload.begin());
         return sample;
     }
 
@@ -629,6 +641,103 @@ namespace
                 "A boundary without another submission lost the original stop reason");
     }
 
+    void CheckIndependentChanges()
+    {
+        auto budget = kBudget;
+        budget.pins = 3;
+        History history(kRun, kGeneration, budget);
+        MeasurementWindow cancelled(history, {1, 0, 1, 10, Anchor::Independent});
+        cancelled.ConfigurationChanged();
+        const auto red = history.Append(Independent(1, "Clear / Red")).value();
+        cancelled.Observe(red);
+        Require(cancelled.Reason() == StopReason::ConfigurationChanged && !cancelled.Attempts() &&
+                    !cancelled.Size() && !AnalyzeMeasurement(cancelled).Success(),
+                "A cancelled start admitted the first operation under new conditions");
+
+        MeasurementWindow warming(history, {1, 1, 2, 10, Anchor::Independent});
+        MeasurementWindow recording(history, {2, 0, 2, 10, Anchor::Independent});
+        warming.Observe(red);
+        recording.Observe(red);
+        auto changed = Independent(2, "Quadrants");
+        ++changed.configuration;
+        const auto next = history.Append(changed).value();
+        warming.Observe(next);
+        recording.Observe(next);
+        Require(warming.Reason() == StopReason::ConfigurationChanged && warming.Warmed() == 1 &&
+                    warming.Attempts() == 1 && !warming.Size(),
+                "A workload switch reused another workload's warmup");
+        const auto review = AnalyzeMeasurement(recording);
+        const auto* member = review.Find(red.key);
+        Require(review.stop == StopReason::ConfigurationChanged && !review.Success() &&
+                    recording.Attempts() == 1 && recording.Size() == 1 && member &&
+                    member->Workload() == "Clear / Red" && !review.Find(next.key),
+                "A partial measurement lost the original workload or included its replacement");
+    }
+
+    void CheckIndependentCutoffs()
+    {
+        auto budget = kBudget;
+        budget.pins = 4;
+        History history(kRun, kGeneration, budget);
+        MeasurementWindow early(history, {2, 1, 4, 10, Anchor::Independent, true, true});
+        MeasurementWindow late(history, {2, 1, 4, 20, Anchor::Independent, true, true});
+        const auto publish = [&](const Sample& sample)
+        {
+            const auto handle = history.Append(sample).value();
+            early.Observe(handle);
+            late.Observe(handle);
+            return handle;
+        };
+        publish(Frame(1));
+        Require(early.State() == WindowState::Warmup && !early.Warmed() && early.Failures() == 1,
+                "A scene submission warmed an independent measurement");
+        publish(Independent(2, "Clear / Red"));
+        auto red = Independent(3, "Clear / Red");
+        red.acquireSkip = AcquireSkip::NotReady;
+        publish(red);
+        auto cyan = Independent(4, "Clear / Cyan");
+        cyan.outputGraph = cyan.sceneGraph;
+        cyan.outputGraph.id = {10, 11, kRun + 5, 1, 1};
+        cyan.producerPoint = cyan.sceneGraph.id.point;
+        cyan.producerColor = cyan.color;
+        cyan.presentation = Presentation::Presented;
+        cyan.outputGraph.state = Availability::Pending;
+        cyan.outputGraph.graph = {};
+        const auto last = publish(cyan);
+        Require(early.State() == WindowState::Collecting && early.Warmed() == 1 &&
+                    early.Attempts() == 4 && early.Failures() == 1 && early.Size() == 2 &&
+                    early.Progress().pending == 1 && early.Progress().failed == 1,
+                "Changing color or skipping output displaced an independent member");
+        const auto cutoff = history.Head();
+        Require(!early.Collect(9) && early.Collect(10) && !late.Collect(10),
+                "Pending output did not respect the two collection deadlines");
+        auto output = cyan.outputGraph;
+        output.state = Availability::Available;
+        output.graph = {20, 27, 7};
+        Require(history.DeliverGpu(last, true, output) && late.Collect(11) && early.Collect(11),
+                "Output did not settle the open window");
+        const auto before = AnalyzeMeasurement(early);
+        const auto after = AnalyzeMeasurement(late);
+        for (const auto* review : {&before, &after})
+        {
+            const auto& rows = review->snapshot->members;
+            Require(rows.size() == 2 && rows[0].key == red.key && rows[1].key == cyan.key &&
+                        rows[0].presentation == Presentation::NoOutput &&
+                        !rows[0].outputGraph.id.point && rows[0].Workload() == "Clear / Red" &&
+                        rows[1].Workload() == "Clear / Cyan" && review->coverage.scene == 2 &&
+                        !review->Success(),
+                    "A required but absent output must leave a hole in both independent reports");
+        }
+        Require(before.stop == StopReason::Deadline && before.snapshot->cutoff == cutoff &&
+                    before.coverage.expired == 1 && before.coverage.missingRequired == 2 &&
+                    before.snapshot->members[1].outputGraph.state == Availability::Pending &&
+                    !before.outputNs.count && after.stop == StopReason::Complete &&
+                    after.snapshot->cutoff == history.Head() && after.coverage.expired == 0 &&
+                    after.coverage.missingRequired == 1 && after.outputNs.count == 1 &&
+                    after.outputNs.maximum->key == cyan.key && after.outputNs.maximum->value == 7,
+                "Late output rewrote a sealed report or filled the wrong member");
+    }
+
     void CheckReservations()
     {
         auto budget = kBudget;
@@ -767,18 +876,47 @@ namespace
     void CheckAnchors()
     {
         History history(kRun, kGeneration, kBudget);
-        MeasurementWindow outputs(history, {1, 0, 2, 10, Anchor::Output});
-        auto skipped = Frame(1);
-        outputs.Observe(history.Append(skipped).value());
-        auto submitted = Frame(2);
-        submitted.outputGraph.id = {6, 7, 8, 1, 1};
+        auto rejected = Independent(1, "Clear / Red");
+        rejected.sceneGraph = {};
+        rejected.color = 0;
+        rejected.attempt = Attempt::Rejected;
+        rejected.valid = false;
+        const auto attempt = history.Append(rejected).value();
+        MeasurementWindow operations(history, {1, 0, 1, 10, Anchor::Operation, false});
+        operations.Observe(attempt);
+        Require(operations.Collect(1) && operations.Size() == 1 &&
+                    operations.Report().data->members.front().key == attempt.key &&
+                    AnalyzeMeasurement(operations).coverage.excluded == 1,
+                "An operation without a graph was dropped or counted as valid");
+        MeasurementWindow outputs(history, {1, 0, 3, 10, Anchor::Output});
+        MeasurementWindow independent(history, {1, 0, 2, 10, Anchor::Independent});
+        outputs.Observe(attempt);
+        independent.Observe(attempt);
+        auto skipped = Independent(2, "Clear / Red");
+        skipped.acquireSkip = AcquireSkip::NotReady;
+        const auto graph = history.Append(skipped).value();
+        outputs.Observe(graph);
+        independent.Observe(graph);
+        Require(independent.Collect(1) && independent.Attempts() == 2 &&
+                    independent.Failures() == 1 && independent.Size() == 1 &&
+                    independent.Report().data->members.front().key == graph.key &&
+                    AnalyzeMeasurement(independent).Success(),
+                "An independent submission required an output or counted a missing graph");
+        auto submitted = Independent(3, "Clear / Red");
+        submitted.outputGraph.id = {8, 9, kRun + 4, 1, 1};
+        submitted.outputGraph.attempt = Attempt::Submitted;
+        submitted.producerPoint = submitted.sceneGraph.id.point;
+        submitted.producerColor = submitted.color;
+        submitted.presentation = Presentation::Presented;
         submitted.work.state = Availability::BudgetFull;
         outputs.Observe(history.Append(submitted).value());
-        Require(outputs.Collect(1) && outputs.Failures() == 1 && outputs.Size() == 1 &&
+        Require(outputs.Collect(1) && outputs.Attempts() == 3 && outputs.Failures() == 2 &&
+                    outputs.Size() == 1 &&
+                    outputs.Report().data->members.front().key == submitted.key &&
                     Summarize(*outputs.Report().data, outputs.Plan()).complete,
                 "Missing optional work or absent output changed the anchor");
         MeasurementWindow exhausted(history, {1, 0, 1, 10, Anchor::Independent});
-        exhausted.Observe(history.Append(Frame(3)).value());
+        exhausted.Observe(history.Append(Frame(4)).value());
         Require(exhausted.Reason() == StopReason::AttemptLimit && !exhausted.Size(),
                 "An unrelated graph extended an exhausted window");
     }
@@ -805,6 +943,8 @@ try
     CheckRankLookup();
     CheckFailedPresentation();
     CheckCutoff();
+    CheckIndependentChanges();
+    CheckIndependentCutoffs();
     CheckReservations();
     CheckPinTransfer();
     for (bool holdFirst : {true, false})

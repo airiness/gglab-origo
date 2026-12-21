@@ -9,6 +9,39 @@ import tempfile
 from run_measurement import reject, require, verify
 
 
+def check_offline(root):
+    # Original one-member export from the v2 writer. No Sandbox build or graphics imports.
+    legacy = Path(__file__).with_name("sandbox-window-v2.json").resolve()
+    reader = Path(__file__).with_name("run_measurement.py").resolve()
+
+    def review(path):
+        return subprocess.run([sys.executable, "-I", "-S", reader, "--report", path],
+                              cwd=root, capture_output=True, text=True, timeout=15)
+
+    complete = review(legacy)
+    require(complete.returncode == 0 and "stop=complete, success=True" in complete.stdout,
+            f"legacy independent graph rejected: {complete.stderr}")
+    partial = review(root / "changed.json")
+    require(partial.returncode == 1 and "stop=configuration-changed, success=False" in partial.stdout
+            and not partial.stderr, "partial report was not verified")
+
+    def corrupted(change, reason):
+        doc = json.loads(legacy.read_bytes())
+        change(doc)
+        path = root / "corrupt.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        result = review(path)
+        require(result.returncode == 1 and not result.stdout and reason in result.stderr,
+                f"expected {reason}: {result.stdout} {result.stderr}")
+
+    corrupted(lambda d: d["header"].update(host="viewer"), "unknown measurement source")
+    corrupted(lambda d: d["header"]["definitions"][0].update(version=2), "wrong host definition: operation")
+    corrupted(lambda d: d["header"].update(anchor="scene-submission"), "wrong sandbox plan")
+    corrupted(lambda d: d["summary"]["sceneNs"].update(p95Operation="0"), "wrong ranked member")
+    corrupted(lambda d: d["summary"].update(missingRequired=1), "incorrect coverage or success")
+    corrupted(lambda d: d["header"].update(schema="origo.measurement/3"), "kind")
+
+
 def check(root):
     def read(name, anchor, stop, success=False):
         doc = json.loads((root / (name + ".json")).read_text(encoding="utf-8"))
@@ -161,3 +194,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run([sys.argv[1], directory], check=True)
         check(Path(directory))
+        check_offline(Path(directory).resolve())

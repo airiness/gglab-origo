@@ -423,7 +423,7 @@ class Driver(WindowDriver):
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend and self.window.client_extent() == (1000, 780),
                 "unexpected backend or profiler layout")
-        self.wait("settled courtyard", lambda: self.event(
+        settled = self.wait("settled courtyard", lambda: self.event(
             "window-publication", match=lambda e: e["sequence"] >= 12))
         self.click("Profiler")
         self.wait("profiler", lambda: self.event("profile-ui"))
@@ -490,6 +490,16 @@ class Driver(WindowDriver):
         require(tracked["scenePass"] == 7 and tracked["outputPass"] is None
                 and held["operation"] < tracked["operation"] < output["operation"]
                 and tracked["version"] == changed["version"], "track lost the selected instance")
+        self.click("Profiler")
+        hidden = len(self.records)
+        self.wait_frames(hidden, "hidden recording")
+        require(not self.event("profile-ui", hidden), "hidden profiler still drew controls")
+        start = self.click("Profiler")
+        reopened = self.wait("reopened track", lambda: self.event("profile-ui", start))
+        require(reopened["recording"] and reopened["history"] > tracked["history"]
+                and not reopened["height"] and all(reopened[k] == tracked[k] for k in
+                    ("run", "version", "selection", "operation", "sceneGraph", "scenePass",
+                     "outputGraph", "outputPass", "tracked")), "hiding retargeted the tracked pass")
         self.finish()
         rows = [e for e in self.records if e["event"] == "window-profile"]
         scenes = [r for r in rows if r["sceneGraphRetained"]]
@@ -500,9 +510,10 @@ class Driver(WindowDriver):
         for event in ("window-publication", "window-output"):
             require(sum(e["graph"] for e in self.records if e["event"] == event) == 1,
                     "implicit graph recording")
-        require(not any(e["probeStatus"] for e in self.records
-                        if e["event"] == "window-publication" and e["sequence"] > 12),
-                "historical navigation triggered probes")
+        require(all(not e["probeStatus"] and e["worldToView"] == settled["worldToView"]
+                    and e["revision"] == settled["revision"] for e in self.records
+                    if e["event"] == "window-publication" and e["sequence"] > 12),
+                "historical navigation triggered probes or edited the view")
         for row in rows:
             operation = row["operation"]
             require(not row["pending"], f"incomplete collection for operation {operation}")
@@ -631,7 +642,13 @@ class Driver(WindowDriver):
         start = len(self.records)
         self.click("Export JSON")
         self.wait("existing path", lambda: self.event("measurement-export-error", start))
-        require(path.read_bytes() == (output / "complete.json").read_bytes(), "export overwrote report")
+        self.wait_frames(len(self.records), "export error")
+        original = (output / "complete.json").read_bytes()
+        require(not self.event("measurement-export", start) and path.read_bytes() == original
+                and not path.with_suffix(".json.partial").exists(), "failed export published a report")
+        path.rename(cwd / "original.json")
+        _, retried = export(receipt, "complete", "retry")
+        require(retried == path and retried.read_bytes() == original, "retry changed the frozen report")
 
         for stop in ("stopped", "configuration-changed", "deadline"):
             self.wait_frames(len(self.records), "review")

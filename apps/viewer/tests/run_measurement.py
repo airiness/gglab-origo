@@ -1092,9 +1092,12 @@ def main():
     parser.add_argument("--work", default="detailed:auto", help="none or a Viewer --geometry-work value")
     args = parser.parse_args()
     if args.report:
-        require(args.report.suffix == ".json", "expected a published .json report")
-        report = json.loads(args.report.read_text(encoding="utf-8"))
-        verify(report)
+        try:
+            require(args.report.suffix == ".json", "expected a published .json report")
+            report = json.loads(args.report.read_text(encoding="utf-8"))
+            verify(report)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Cannot verify {args.report}: {error}\n")
         summary = report["summary"]
         print(f"Verified {summary['members']} members; stop={summary['stop']}, success={summary['success']}")
         return 0 if summary["success"] else 1

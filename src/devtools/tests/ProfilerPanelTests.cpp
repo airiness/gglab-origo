@@ -172,7 +172,7 @@ namespace
         MeasurementLimits limits{history, 300, true, true, false, 96, 8, false, false};
         Require(!limits.Refusal(settings), "Valid plan refused");
         limits.independent = true;
-        Require(limits.Refusal(settings), "Sandbox accepted Scene anchor");
+        Require(limits.Refusal(settings), "Independent host accepted Scene anchor");
         settings.anchor = p::Anchor::Independent;
         Require(!limits.Refusal(settings), "Independent graph refused");
         limits.independent = false;
@@ -226,6 +226,8 @@ namespace
         auto& io = ImGui::GetIO();
         std::string message;
         PanelLayout layout;
+        MeasurementView view{limits, &window, &summary, 0, 5, message};
+        MeasurementCommand command;
         const auto frame = [&](std::string_view name)
         {
             ImVec2 center{-1, -1};
@@ -233,15 +235,7 @@ namespace
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize({1000, 450});
             ImGui::Begin("Measurement");
-            const MeasurementView view{limits, &window, &summary, 0, 5, message};
-            if (name.empty())
-            {
-                (void)panel.Draw(view);
-            }
-            else
-            {
-                (void)panel.Draw(view, &layout);
-            }
+            command = panel.Draw(view, name.empty() ? nullptr : &layout);
             ImGui::End();
             ImGui::Render();
             if (!name.empty())
@@ -258,7 +252,7 @@ namespace
             }
             return center;
         };
-        const auto click = [&](const char* name)
+        const auto press = [&](const char* name)
         {
             frame("");
             const auto point = frame(name);
@@ -267,8 +261,16 @@ namespace
             frame("");
             io.AddMouseButtonEvent(0, true);
             frame("");
+        };
+        const auto release = [&]
+        {
             io.AddMouseButtonEvent(0, false);
             frame("");
+        };
+        const auto click = [&](const char* name)
+        {
+            press(name);
+            release();
         };
         click("Scene ns P50");
         Require(panel.Selected() == Frame(151).key, "P50 lost tie order");
@@ -282,6 +284,32 @@ namespace
         const auto* gap = summary.Find(panel.Selected());
         Require(gap && gap->sequence == 2 && gap->sceneGraph.state == State::Unsupported,
                 "Missing record did not survive eviction");
+        click("New measurement");
+        using Command = MeasurementCommand::Kind;
+        Require(command.kind == Command::Reset && !panel.Selected().operation,
+                "Reset retained the previous review member");
+
+        // The selected pass can disappear between pressing Start and releasing the button.
+        panel = MeasurementPanel(
+            {.anchor = p::Anchor::Independent, .timing = p::TimingDetail::Selected});
+        view.window = nullptr;
+        view.review = nullptr;
+        view.limits.independent = true;
+        view.limits.work = false;
+        view.limits.selectedScene = true;
+        press("Start measurement");
+        view.limits.selectedScene = false;
+        release();
+        Require(command.kind == Command::None, "Started without the required independent pass");
+        view.limits.selectedScene = true;
+        frame("");
+        Require(command.kind == Command::None, "Restoring the target replayed a stale Start");
+        click("Start measurement");
+        Require(command.kind == Command::Start &&
+                    command.settings.anchor == p::Anchor::Independent &&
+                    command.settings.timing == p::TimingDetail::Selected &&
+                    command.settings.requireScene && !command.settings.requireWork,
+                "Fresh independent Start lost its requirements");
     }
 
     void CheckSelection()
@@ -324,6 +352,94 @@ namespace
         Require(!action.ApplySelection(reader, true).Accepted() &&
                     reader.Request().stage != Stage::Pending && reader.Selected().handle == second,
                 "Failed hold still requested a graph");
+    }
+
+    p::Sample IndependentFrame(uint64_t step, char workload)
+    {
+        auto sample = Frame(step);
+        sample.workload = {workload};
+        auto& gpu = sample.sceneGraph;
+        sample.attempt = gpu.attempt = p::Attempt::Submitted;
+        gpu.state = State::Available;
+        gpu.requested = gpu.actual = p::TimingDetail::All;
+        gpu.page = gpu.generation = gpu.domain = 1;
+        gpu.stage = p::TimestampStage::AllCommands;
+        gpu.validBits = 8;
+        gpu.nanosecondsPerTick = 2;
+        gpu.upperBoundNs = 400;
+        gpu.graph = {100, 190, 180};
+        gpu.count = 1;
+        gpu.passes[0] = {{'P'}, 0, 0, 1, {107, 118, 22}};
+        return sample;
+    }
+
+    void CheckIndependentPanel()
+    {
+        p::History records(7, 1, Budget(2));
+        ProfileInspection reader(records, {});
+        const auto first = records.Append(IndependentFrame(1, 'A')).value();
+        const auto original = reader.Selected().scene.key;
+        ProfilerPanel panel;
+        auto& io = ImGui::GetIO();
+        const auto draw = [&](const ProfileInspection& source)
+        {
+            ImGui::NewFrame();
+            const auto action = panel.Draw(&source, {}, true);
+            ImGui::Render();
+            return action;
+        };
+        const auto click = [&](float x, float y)
+        {
+            io.AddMousePosEvent(x, y);
+            draw(reader);
+            io.AddMouseButtonEvent(0, true);
+            const auto down = draw(reader);
+            io.AddMouseButtonEvent(0, false);
+            draw(reader);
+            draw(reader);
+            return down;
+        };
+        // Default ImGui font, 1000 x 780 display, expanded panel at its initial height.
+        panel.Show(ProfilerDisplay::Expanded);
+        draw(reader);
+        click(60, 473); // Focus details
+        click(92, 514); // Independent GPU
+        const auto hold = click(110, 568);
+        Require(hold.kind == Kind::Hold && hold.handle == first &&
+                    hold.ApplySelection(reader, true).Accepted() &&
+                    panel.SelectedPass(original) == 0 &&
+                    !panel.SelectedPass(reader.Selected().output.key),
+                "Timed independent pass did not hold its own graph");
+        reader.RequestGraph(GraphRole::Independent);
+        const auto second = records.Append(IndependentFrame(2, 'B')).value();
+        draw(reader);
+        Require(reader.Selected().handle == first && panel.SelectedPass(original) == 0 &&
+                    !panel.SelectedPass(reader.Preview(second).scene.key),
+                "Same-name pass on the new workload moved the selection");
+        panel.Show(ProfilerDisplay::Hidden);
+        Require(draw(reader).kind == Kind::None && !panel.Contains(110, 568),
+                "Hidden panel consumed input");
+        panel.Show(ProfilerDisplay::Expanded);
+        draw(reader);
+        Require(reader.Selected().handle == first && panel.SelectedPass(original) == 0 &&
+                    reader.Request().stage == GraphRequest::Stage::Pending &&
+                    reader.Request().role == GraphRole::Independent,
+                "Reopening the panel changed the held pass or pending graph request");
+
+        panel.Show(ProfilerDisplay::Hidden);
+        p::History restarted(8, 1, Budget(2));
+        ProfileInspection reopened(restarted, {});
+        auto sample = IndependentFrame(1, 'A');
+        sample.key.run = 8;
+        const auto reused = restarted.Append(sample).value();
+        panel.Show(ProfilerDisplay::Expanded);
+        Require(draw(reopened).kind == Kind::None && !panel.SelectedPass(original) &&
+                    !panel.SelectedPass(reopened.Selected().scene.key) &&
+                    !hold.ApplySelection(reopened, true).Accepted() &&
+                    reopened.Selected().mode == ProfileMode::Live &&
+                    reopened.Selected().handle == reused &&
+                    reopened.Request().stage == GraphRequest::Stage::Idle,
+                "A new run inherited the old pass, request or stale click");
     }
 
     void CheckInput()
@@ -433,6 +549,7 @@ namespace
         Require(frame().kind == Kind::None && !panel.Contains(935, 570) &&
                     reader.Selected().handle == click.handle,
                 "Hidden changed selection");
+        CheckIndependentPanel();
         CheckMeasurement();
         ImGui::DestroyContext();
     }

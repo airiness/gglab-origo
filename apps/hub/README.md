@@ -121,9 +121,11 @@ while waiting at the prompt.
 With profiling, the Sandbox overlay and the courtyard shaders enabled, use a fresh
 output directory for the profiler handoff check. It requires strict validation and
 an interactive Windows desktop. Leave the windows untouched while it selects a
-Scene GPU peak, inspects a retained graph, checks two measurement exports and
-exercises input routing. It reopens both applications on the same thread and
-checks selection reset and final settlement. See `receipt.json` and `native.log`.
+Scene GPU peak, inspects a retained graph, compares two measurement exports and
+exercises input routing. It closes the Viewer during collection, reopens both
+applications on the same thread and checks selection reset and final settlement.
+On return it verifies a new export and ranked selections against the new Viewer run.
+See `receipt.json` and `native.log`.
 
 ```powershell
 python -B apps/hub/tests/run_profile_handoff.py --hub build/windows-vs2026-x64/Develop/origo-hub.exe `

@@ -71,6 +71,7 @@ class Courtyard(Driver):
         self.wait("compact", lambda: self.event("profile-ui"))
         initial = self.latest()
         require(initial["selection"] == "Live" and not initial["operation"]
+                and initial["scenePass"] is None and initial["outputPass"] is None
                 and not initial["recording"] and not initial["history"] and not initial["tracked"],
                 "Viewer inherited a previous session")
         self.click("Recording")
@@ -122,15 +123,17 @@ class Courtyard(Driver):
                 and live["sequence"] > graph["sequence"], "tracking did not follow live submissions")
         return {"high": high, "retained": graph, "graph": publication, "freezes": freezes, "live": live}
 
-    def measurements(self, root):
-        start = len(self.records)
-        self.click("Measure")
+    def measurements(self, root, *, compare=True):
+        run = self.latest()["run"]
+        start = self.click("Measure")
         self.wait("measurement controls", lambda: self.event(
             "control", start, lambda e: e["name"] == "Require work"))
+        require(run and not any(e["event"].startswith("measurement-") for e in self.records),
+                "Viewer inherited a measurement or selection")
         self.click("Require work")
         self.click("Output time")
         runs = []
-        for mode in ("graph", "all"):
+        for mode in (("graph", "all") if compare else ("graph",)):
             if runs:
                 start = len(self.records)
                 self.click("New measurement")
@@ -140,7 +143,8 @@ class Courtyard(Driver):
             start = len(self.records)
             self.click("Start measurement")
             review = self.wait(mode, lambda: self.event("measurement-review", start), 40)
-            require(review["success"] and review["joint"] == 300, "incomplete comparison")
+            require(review["run"] == run and review["success"] and review["joint"] == 300,
+                    "wrong Viewer run or incomplete measurement")
             self.wait_frames(len(self.records), "review")
             self.click("Export JSON")
             exported = self.wait("export", lambda: self.event("measurement-export", start))
@@ -169,7 +173,8 @@ class Courtyard(Driver):
                                      "draws", "triangles", "tableBytes")] +
                     [m["work"][k] for k in ("requested", "effective", "dropped")]
                     for m in doc["members"]]
-        require(signature(runs[0]) == signature(runs[1]), "workload changed between measurements")
+        if compare:
+            require(signature(runs[0]) == signature(runs[1]), "workload changed between measurements")
         return runs
 
     def input_matrix(self):
@@ -204,6 +209,8 @@ class Courtyard(Driver):
         require(moved["revision"] == before["revision"] and after["selection"] == selected["selection"]
                 and (selected["selection"] == "Live" or after["operation"] == selected["operation"]),
                 "camera drag edited scene or changed selection")
+        # A retained graph owns one pin. Drop the drag's Hold to leave room for all 300 members.
+        require(self.at("live", 22, 450)["selection"] == "Live", "drag still owns a history pin")
         self.click("Profiler")
         last = self.latest("window-publication")
         start = self.act("hidden wheel", lambda: win.wheel(830, 592))
@@ -305,8 +312,25 @@ class Handoff:
         verify_graph(proof)
         proof["comparisons"] = app.measurements(root)
         proof["idle"] = app.input_matrix()
+        # Close during a fresh collection, not just while looking at a completed report.
+        start = app.click("Profiler")
+        # Measure moves from the expanded history to the compact panel after reopening.
+        for name in ("Measure", "New measurement", "Start measurement"):
+            app.wait(name, lambda: app.event("control", start, lambda e: e["name"] == name))
+            app.wait_frames(len(app.records), name + " layout")
+            start = app.click(name)
+        app.wait("start before close", lambda: app.event("measurement-start", start))
+        app.wait("collecting", lambda: app.event("control", start, lambda e: e["name"] == "Stop measurement"))
+        app.wait_frames(len(app.records), "members before close")
+        require(not app.event("measurement-review", start), "measurement finished before close")
         app.window.close()
         proof["settled"] = app.wait("Viewer settlement", lambda: app.event("profile-settlement"))
+        closing = app.event("measurement-review", start)
+        require(closing and closing["run"] == proof["high"]["run"] == proof["settled"]["run"]
+                and not closing["success"] and 0 < closing["members"] < 300
+                and not app.event("measurement-export", start),
+                "closing Viewer lost or exported the active measurement")
+        proof["closing"] = closing
         require(not proof["settled"]["pending"] and not proof["settled"]["rejected"], "unsettled Viewer")
         verify_history(app, proof)
         return proof
@@ -360,14 +384,16 @@ class Handoff:
         second = self.sandbox(reader, True)
         again = self.launch(reader, "courtyard", self.backend, "work-detailed")
         fresh = again.open(self.backend)
+        returned = again.measurements(root, compare=False)
         again.window.close()
         final = again.wait("Viewer return", lambda: again.event("profile-settlement"))
-        require(not final["pending"] and not final["rejected"] and len({
+        require(final["run"] == fresh["run"] and not final["pending"] and not final["rejected"] and len({
             first["initial"]["run"], second["initial"]["run"], proof["high"]["run"], fresh["run"]
         }) == 4, "run identity leaked across launches")
         self.window("Hub", "passes 2").close()
         require(self.child.wait(timeout=20) == 0, "Hub shutdown failed")
-        return {"viewer": proof, "sandbox": [first, second], "viewerReturn": final}
+        return {"viewer": proof, "sandbox": [first, second], "viewerReturn": final,
+                "returnMeasurement": returned[0]}
 
 
 def run(args):

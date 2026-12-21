@@ -263,13 +263,37 @@ namespace
         gpu.targetOccurrence = 1;
         Require(ResolvePass(append(), target).state == Ambiguous,
                 "Selected timing hid a new duplicate");
-        s.scene = 0;
+        s.scene = s.sequence = s.revision = 0;
+        s.workCapacity.reset();
+        s.work = {};
         s.workload = {'A'};
+        gpu = s.outputGraph;
+        gpu.passes[1].body = {151, 171, 40};
         const auto independent = append();
+        const auto primary = IdentifyPass(independent, GraphRole::Independent, 2).value();
         const auto tracked = IdentifyPass(independent, GraphRole::Output, 2).value();
-        Require(ResolvePass(independent, tracked).state != Missing, "Original case lost");
+        Require(!IdentifyPass(independent, GraphRole::Scene, 2) &&
+                    ResolvePass(independent, primary).nanoseconds == 40 &&
+                    ResolvePass(independent, tracked).nanoseconds == 99,
+                "Same-name independent and output timings were interchanged");
         s.workload = {'B'};
-        Require(ResolvePass(append(), tracked).state == Missing, "Crossed Sandbox case boundary");
+        const auto other = append();
+        Require(ResolvePass(other, primary).state == Missing &&
+                    ResolvePass(other, tracked).state == Missing,
+                "Same-name passes crossed workloads");
+        auto stale = other;
+        stale.scene.key = independent.scene.key;
+        const auto current = IdentifyPass(other, GraphRole::Independent, 2).value();
+        Require(!IdentifyPass(stale, GraphRole::Independent, 2) &&
+                    ResolvePass(stale, current).state == Unknown &&
+                    ResolvePass(other, current).nanoseconds == 40,
+                "A previous operation supplied the current pass timing");
+        s.workload = {'A'};
+        gpu.passes[1].index = 6;
+        const auto returned = append();
+        Require(ResolvePass(returned, primary).index == 6 &&
+                    ResolvePass(returned, tracked).index == 2,
+                "Returning to a workload lost its occurrence or reused the wrong role");
         history.TrackPass({});
         history.Refresh(reader);
         Require(history.Tracks() == kTrackCount, "Pass track survived clearing");

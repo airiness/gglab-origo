@@ -297,7 +297,14 @@ after sealing the report. A deadline, missing required result, validation failur
 export error produces a nonzero exit code. A `.partial` file is never a published report.
 
 The Viewer writes `origo.measurement/3`. The standalone reader also accepts v2
-reports and v1 courtyard files. The header identifies the host, membership
+reports and v1 courtyard reports with the final v1 dictionary. Earlier v1 exports
+without the `ui` scope are rejected as `incomplete host dictionary`.
+For archived `sandbox-window` reports (v2 or v3), use the same `--report` command;
+no Sandbox installation is needed. A verified report prints its member count, stop
+reason and success flag. Only success returns 0. A valid partial report returns 1;
+an invalid file returns 1 with a diagnostic on stderr instead of a verified summary.
+
+The header identifies the host, membership
 anchor, warm-up and attempt limits, and separate requirements for primary graph time,
 output time and work. Each definition includes its kind, value type and aggregation.
 Read 64-bit member IDs, ticks and integer counter values as decimal strings. Floating
@@ -420,9 +427,11 @@ CTest. For the actual window, use
 `python -B apps/viewer/tests/run_window_check.py --viewer <exe> --backend vulkan
 --profiler --geometry-work 3 --window-pixels --output <new-directory>`.
 Use `--profiler-graphs` in place of `--profiler --geometry-work 3 --window-pixels`
-to exercise the linked courtyard views and single-graph requests.
+to exercise linked courtyard views, single-graph requests and the tracked pass
+across hiding and reopening the panel.
 Use `--profiler-measure` instead to check Start, hidden collection, ranked
-member lookup, partial results, write failures and a CPU-only output window.
+member lookup, partial results, a byte-identical retry after a blocked export
+and a CPU-only output window.
 This check also runs the independent reader with reversed member order.
 
 For a live window, add
