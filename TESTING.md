@@ -63,6 +63,7 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
 | RHI, queues, bindings, swapchains or Win32 lifecycle | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) (offscreen recipes, DrawTriangle and graph timing, timestamps, Bindless probes, swapchain and window checks) |
 | App frame pacing, independent graphs or composition | [App tests](src/app/tests/README.md) (standalone `origo::app_pacing`, independent graph submissions, private and desktop ImGui composition) |
 | Viewer scenes, pacing, profiling, measurements or capture | [Viewer tests](apps/viewer/tests/README.md) (window and offscreen checks, courtyard baselines and matrix, frame pacing, CPU/GPU profiling, measurement reports and display comparison) |
+| Offline capture archives | [Package tools, relocation and corruption checks](src/devtools/capture/README.md) |
 | Hub handoff, console or VS workspaces | [Hub verification](apps/hub/README.md#verification) (`tools/check_vs_workspaces.py`, Viewer re-entry, profiler handoff, console checks) |
 
 ## Exit codes
