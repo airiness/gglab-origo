@@ -12,7 +12,7 @@ import time
 from courtyard_reference import AMBER, FIXED, INSTANCES, verify_pose
 from viewer_test_support import (
     PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
-    verify_work, work_options, work_request,
+    verify_conditions, verify_work, work_options, work_request,
 )
 from tools.win32_window import MK_LBUTTON, Win32Window
 from tools.window_checks import WindowDriver
@@ -528,7 +528,7 @@ class Driver(WindowDriver):
                     f"output={row['outputPassCount']}, workBudgetFull={row['workBudgetFull']}")
         require(rows[-1]["configuration"] == changed["version"], "Selected plan never reached history")
 
-    def check_measurement(self, backend, cwd, output):
+    def check_measurement(self, backend, cwd, output, window_fps):
         from run_measurement import verify, window_negatives
 
         self.wait("Viewer window", self.window.find)
@@ -572,6 +572,13 @@ class Driver(WindowDriver):
             header, summary = doc["header"], doc["summary"]
             doc["members"].reverse()
             verify(doc)
+            workload = header["workload"]
+            verify_conditions(self.records, window_fps, workload)
+            # A resize can already have rebuilt the swapchain by the time we export.
+            index = max(i for i, e in enumerate(self.records) if e["event"] == "measurement-start")
+            surface = next(e for e in reversed(self.records[:index]) if e["event"] == "window-conditions")
+            require(workload["generation"] == surface["generation"] and workload["extent"] == surface["extent"],
+                    "export used the window at review time")
             require(header["schema"] == "origo.measurement/3" and summary["stop"] == stop and header["host"] == "viewer"
                     and header["workload"]["event"] == "viewer-window"
                     and header["device"]["backend"] == backend
@@ -605,14 +612,16 @@ class Driver(WindowDriver):
         self.click("Profiler")
         hidden = len(self.records)
         receipt = review(start)
-        require(not self.event("profile-ui", hidden) and receipt["success"]
-                and receipt["members"] == receipt["joint"] == 300
+        require(not self.event("profile-ui", hidden) and receipt["members"] == 300
                 and receipt["startSequence"] == request["sequence"], "hidden measurement failed")
         open_panel()
         control("Export JSON", hidden)
         require(not next(e for e in reversed(self.records)
                          if e["event"] == "profile-ui")["recording"], "recording not restored")
+        # Preserve the actual admission results even when the GPU ran out of timing pages.
         doc, path = export(receipt, "complete")
+        require(receipt["success"] and receipt["joint"] == 300,
+                f"incomplete hidden coverage, inspect complete.json: {receipt}")
         header, summary = doc["header"], doc["summary"]
         rows = {int(row["operation"]): row for row in doc["members"]}
         require(header["requireSceneTime"] and header["requireOutputTime"] and header["requireWork"]
@@ -674,10 +683,15 @@ class Driver(WindowDriver):
                 start = len(self.records)
                 self.click("Filter members")
                 gap = self.wait("missing member", lambda: self.event("measurement-selection", start))
-                record = next(row for row in partial["members"] if int(row["operation"]) == gap["operation"])
-                require(record["presentation"] == "pending" or any(
-                    record[channel]["state"] == "pending-at-cutoff"
-                    for channel in ("sceneGraph", "outputGraph", "work")), "lost pending member")
+                # All three channels are required here. A BudgetFull result can precede
+                # the pending tail. The filter selects the earliest issue of either kind.
+                def issue(row):
+                    return (not row["valid"] or row["presentation"] in ("pending", "failed")
+                            or any(row[key]["state"] != "available" for key in ("sceneGraph", "outputGraph", "work"))
+                            or not row["work"]["effective"])
+
+                first_issue = min(int(row["operation"]) for row in partial["members"] if issue(row))
+                require(gap["operation"] == first_issue, "filter skipped the first missing or excluded member")
         # Zero warm-up must include the very next output even with both GPU clocks off.
         start = len(self.records)
         self.click("New measurement")
@@ -858,13 +872,14 @@ def run(args):
             driver = Driver(child, reader, args.window_pixels)
             try:
                 if args.profiler_measure:
-                    driver.check_measurement(args.backend, Path(cwd), output)
+                    driver.check_measurement(args.backend, Path(cwd), output, args.window_fps)
                 elif args.profiler_graphs:
                     driver.check_profile_graphs(args.backend)
                 elif args.profiler:
                     driver.check_profiler(args.backend)
                 else:
                     driver.drive(args.backend, args.courtyard, args.geometry_work)
+                verify_conditions(driver.records, args.window_fps)
                 delivered = verify_work(driver.records, args.geometry_work)
                 if args.courtyard:
                     verify_interactive_work(driver.records, delivered)

@@ -16,8 +16,8 @@ namespace origo::devtools
         namespace p = profiling;
         using namespace detail;
         using Kind = ProfilerAction::Kind;
-        constexpr const char* kNames[] = {"Host interval", "CPU",       "Wait",      "Scene GPU",
-                                          "Output GPU",    "Requested", "Effective", "Dropped"};
+        constexpr const char* kNames[] = {"Host Interval", "CPU",       "Event Wait", "Scene GPU",
+                                          "Output GPU",    "Requested", "Effective",  "Dropped"};
         constexpr ImU32 kColors[] = {IM_COL32(181, 200, 222, 255), IM_COL32(100, 194, 255, 255),
                                      IM_COL32(255, 191, 98, 255),  IM_COL32(97, 230, 184, 255),
                                      IM_COL32(171, 153, 255, 255), IM_COL32(161, 203, 230, 255),
@@ -713,7 +713,8 @@ namespace origo::devtools
 
     ProfilerAction ProfilerPanel::Draw(const ProfileInspection* reader,
                                        const std::function<void()>& drawRecording, bool recording,
-                                       const std::function<void()>& drawMeasurement)
+                                       const std::function<void()>& drawMeasurement,
+                                       std::string_view pacing)
     {
         auto& s = *m_State;
         ProfilerAction action;
@@ -891,7 +892,8 @@ namespace origo::devtools
                 }
                 if (expanded && (!narrow || s.focusDetails))
                 {
-                    s.details.Draw(selected, s.history, action, reader->Request(), recording);
+                    s.details.Draw(selected, s.history, action, reader->Request(), recording,
+                                   pacing);
                     s.revealHistory |= action.revealHistory;
                     if (s.history.Tracks() != tracks)
                     {

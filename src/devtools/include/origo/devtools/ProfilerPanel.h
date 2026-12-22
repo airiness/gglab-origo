@@ -60,7 +60,8 @@ namespace origo::devtools
         [[nodiscard]] ProfilerAction Draw(const ProfileInspection* reader,
                                           const std::function<void()>& drawRecording = {},
                                           bool recording = false,
-                                          const std::function<void()>& drawMeasurement = {});
+                                          const std::function<void()>& drawMeasurement = {},
+                                          std::string_view pacing = {});
 
     private:
         struct State;

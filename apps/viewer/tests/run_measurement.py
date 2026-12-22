@@ -87,6 +87,16 @@ def native_definitions(host, version):
     return catalog
 
 
+def window_conditions(workload):
+    # Legacy window reports predate pacing. Never attribute the current default to them.
+    if not {"framePacing", "targetHz", "presentMode", "generation"}.intersection(workload):
+        return "framePacing=unknown, targetHz=unknown, presentMode=unknown"
+    mode, hz, present = workload["framePacing"], workload["targetHz"], workload["presentMode"]
+    require(((mode == "fixed-rate" and 0 < uint(hz) <= 10**9) or (mode == "uncapped" and hz is None))
+            and present == "fifo" and uint(workload["generation"]) > 0, "invalid window conditions")
+    return f"framePacing={mode}, targetHz={hz if hz is not None else 'none'}, presentMode={present}"
+
+
 def verify_source(header, rows, version):
     workload, device = header["workload"], header["device"]
     host = "viewer" if version == 1 else header["host"]
@@ -114,7 +124,8 @@ def verify_source(header, rows, version):
         "Driver version (raw)" if vulkan else "Driver version")
     require(text(adapter["details"][driver]), "missing driver version")
     if event == "courtyard-benchmark":
-        require("firstMember" not in workload and all("hostStartNs" not in r for r in rows),
+        require(not {"firstMember", "framePacing", "targetHz", "presentMode"}.intersection(workload)
+                and all("hostStartNs" not in r for r in rows),
                 "window members in a courtyard batch")
         return host
     require("frames" not in workload and "composites" not in workload and header["deadlineMs"]
@@ -128,6 +139,12 @@ def verify_source(header, rows, version):
                 and header["anchor"] != "scene-submission" and not header["requireWork"],
                 "wrong sandbox plan")
     else:
+        window_conditions(workload)
+        if "framePacing" in workload:
+            hz = workload["targetHz"]
+            period = (1_000_000_000 + hz - 1) // hz if hz else 0
+            require(all("hostStartNs" in row and (not i or number(row["hostIntervalNs"]) >= period)
+                        for i, row in enumerate(rows)), "missing origin or early window operation")
         require(workload["scene"] in ("courtyard", "raster-fixture")
                 and header["anchor"] != "independent-graph"
                 and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
@@ -853,6 +870,16 @@ def window_negatives(doc):
         index = d["members"][0]["counters"][0]["definition"]
         d["header"]["definitions"][index]["key"] = "work.unknown"
 
+    legacy = copy.deepcopy(doc)
+    for key in ("framePacing", "targetHz", "presentMode", "generation"):
+        legacy["header"]["workload"].pop(key)
+    verify(legacy)
+    require("targetHz=unknown" in window_conditions(legacy["header"]["workload"]), "assumed default rate")
+    for fields in ({"framePacing": "uncapped", "targetHz": 60}, {"framePacing": "fixed-rate", "targetHz": None},
+                   {"framePacing": "fixed-rate", "targetHz": 0}, {"presentMode": "invalid"}, {"generation": 0}):
+        reject(doc, lambda d: d["header"]["workload"].update(fields))
+    reject(doc, lambda d: d["header"]["workload"].pop("targetHz"))
+    reject(doc, lambda d: d["header"]["workload"].update(framePacing="fixed-rate", targetHz=1))
     reject(doc, reuse_points)
     reject(doc, rename_counter)
     reject(doc, lambda d: d["header"].update(definitions=[]))
@@ -931,7 +958,7 @@ def check_limits(base, env, root, args):
 
 def check_window(base, env, root, args):
     from run_window_check import Driver
-    from viewer_test_support import validation_evidence, verify_work
+    from viewer_test_support import validation_evidence, verify_conditions, verify_work
 
     path = root / "window.log"
     command = base + ["--profile-window", "all", "--window-diagnostics",
@@ -971,6 +998,7 @@ def check_window(base, env, root, args):
     begin, end = (records.index(driver.event(kind)) for kind in ("minimized", "restored"))
     require(not any(r["event"] in ("window-publication", "window-output") for r in records[begin:end]),
             "submitted while minimized")
+    verify_conditions(records, args.window_fps)
     verify_work(records, args.work)
     publications = {r["sequence"]: r for r in records if r["event"] == "window-publication"}
     outputs = {r["sceneSubmissionSequence"]: r for r in records if r["event"] == "window-output"}
@@ -1110,6 +1138,9 @@ def main():
             verify(report)
         except (OSError, ValueError) as error:
             parser.exit(1, f"Cannot verify {args.report}: {error}\n")
+        workload = report["header"]["workload"]
+        if workload["event"] == "viewer-window":
+            print(window_conditions(workload))
         summary = report["summary"]
         print(f"Verified {summary['members']} members; stop={summary['stop']}, success={summary['success']}")
         return 0 if summary["success"] else 1

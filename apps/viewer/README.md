@@ -32,6 +32,26 @@ and GPU availability can still limit throughput. Offscreen actions reject this o
 Input wakes the window without advancing the next frame. Minimizing pauses drawing and animation
 while outstanding submissions settle. Restoring starts a new interval without catching up.
 
+With profiling enabled, compare the same paused view on one adapter. Repeat with the other
+backend and a fresh output path. The driver posts movement to the background window without
+moving the desktop pointer.
+
+```powershell
+foreach ($rate in "60", "30", "uncapped") {
+    python -B apps/viewer/tests/run_frame_pacing.py --viewer $viewer --backend vulkan `
+        --adapter $adapter --window-fps $rate --output "build/pacing-vulkan-$rate"
+}
+```
+
+The check uses CPU recording with validation disabled. After warmup it samples 120 operations
+each before, during and after pointer movement, leaving gaps at the transitions. Keep
+`native.log` and `summary.json` together. The summary records the posted input, operation
+ranges, median and P95 host intervals, event waits, busy slots and submissions. The check
+matches the selected adapter and each scene to its output. A busy slot must leave room for
+its retry delay in addition to the frame period. Wait counts alone cannot identify which
+message woke the host. Run the separate input and measurement checks below with validation
+enabled.
+
 ## Inspect generated geometry work
 
 Without `--geometry-work`, the Viewer only draws the scene. Use `--geometry-work auto` or
@@ -365,7 +385,11 @@ history and details share the same area. **Show history** restores the tracks.
 
 - **CPU** shows elapsed time and self time. Expand a scope to see its direct children.
   Hover for raw ticks. Incomplete scopes keep their measured span where possible.
-  **Observation** breaks down the host interval; decode and delivery are part of Poll.
+- **Observation** shows **Fixed Rate** with the target in Hz or **Uncapped**, followed by
+  the selected operation's measured **Host Interval**. The first recorded start has no
+  preceding interval. **Event Wait** sums the actual time and calls spent waiting for
+  window events. It can be zero or include several early wakes. Decode and delivery are
+  included in Poll. Neither host starts nor presentation returns measure display refresh.
 - **Scene GPU** and **Output GPU** show measured pass bodies. Select a pass to hold
   its execution. Sorting and switching to **Timeline** keep the same pass selected.
   **Clock and submission** shows the graph ticks, clock, collection time and actual
@@ -443,11 +467,20 @@ member lookup, partial results, a byte-identical retry after a blocked export
 and a CPU-only output window.
 This check also runs the independent reader with reversed member order.
 
-For a live window, add
-`--window-diagnostics` to inspect the retained submissions and final pending count on
-close. The window reserves space for 300 measurement members and one independent
-selection. Each `window-profile` row timestamps the start immediately after the
-frame slot is ready. `hostIntervalNs` measures elapsed time since the previous
+With `--window-diagnostics` the Viewer emits `window-conditions` on creation and each
+successful rebuild, even without profiling. Match `generation` and `extent` to the output.
+A window measurement copies these fields into `header.workload` when sampling begins,
+alongside `framePacing` (`fixed-rate` or `uncapped`), `targetHz` (positive integer or null)
+and `presentMode` (currently `fifo`). Later resizes leave the saved conditions intact.
+`run_measurement.py --report` shows unknown conditions for older window reports. Offscreen
+measurements omit them.
+
+With recording and diagnostics enabled, inspect retained submissions and the pending count
+on close. The window reserves space for 300 measurement members and one independent
+selection. The Viewer checks the frame slot before polling so the poll can reclaim
+completed GPU timing pages before the next submission. Each `window-profile` row
+timestamps the start after this preflight and any required swapchain rebuild.
+`hostIntervalNs` measures elapsed time since the previous
 start, including pauses and retries. The first interval is null. Poll, presentation
 retries, frame slot queries and explicit event waits accumulate separately until
 the next start. A busy slot increments `frameNotReady` without starting an operation.
@@ -485,7 +518,10 @@ retention, extra work observation and interactive diagnostics stay off.
 
 Use an idle Windows desktop, an explicit adapter and a fresh output directory.
 The comparison starts with five hidden pairs, then runs two balanced blocks.
-It checks scene inputs and submission coverage across processes. Inspect the raw
+Pass `--window-fps` once to the script to set the same rate for all three layouts.
+The plan and each `display-measurement` header record the conditions. The script checks
+each import against its producing color revision within the run, then compares scene
+inputs, commands and submission coverage across runs. Inspect the raw
 logs, `noise.json` and `comparison.json` together. The intervals describe these
 blocks only.
 

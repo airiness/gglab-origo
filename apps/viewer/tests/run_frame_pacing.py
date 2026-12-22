@@ -1,0 +1,130 @@
+"""Compare quiet and moving-pointer intervals on a non-activating Viewer window."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import statistics
+import subprocess
+import time
+
+from run_window_check import Driver
+from viewer_test_support import (
+    artifact_hashes, measurement_environment, require, verify_conditions, verify_device,
+)
+
+
+# Leave several operations around both input transitions out of the distributions.
+WARMUP, MEMBERS, GUARD = 20, 120, 16
+MOVING = WARMUP + MEMBERS + GUARD
+STILL = MOVING + MEMBERS + GUARD
+# Viewer retries a busy slot no sooner than 2 ms after the failed check.
+SLOT_RETRY_NS = 2_000_000
+
+
+def summarize(rows):
+    intervals = sorted(r["hostIntervalNs"] for r in rows)
+    return {"operations": [rows[0]["operation"], rows[-1]["operation"]],
+            "sequences": [rows[0]["sequence"], rows[-1]["sequence"]], "count": len(rows),
+            "medianNs": statistics.median(intervals), "p95Ns": intervals[math.ceil(.95 * len(rows)) - 1],
+            "scenes": sum(bool(r["scenePoint"]) for r in rows),
+            "outputs": sum(bool(r["outputPoint"]) for r in rows),
+            **{k: sum(r[k] for r in rows) for k in
+               ("eventWaits", "eventWaitNs", "frameNotReady", "presentRetries", "pollCalls")}}
+
+
+def check(records, fps):
+    verify_conditions(records, fps)
+    surface, = [r for r in records if r["event"] == "window-conditions"]
+    settled, = [r for r in records if r["event"] == "profile-settlement"]
+    rows = [r for r in records if r["event"] == "window-profile"]
+    scenes = [r for r in records if r["event"] == "window-publication"]
+    outputs = [r for r in records if r["event"] == "window-output"]
+    require(not settled["pending"] and not settled["rejected"] and
+            settled["retained"] == len(rows) == len(scenes) == len(outputs) >= STILL + MEMBERS
+            and rows[0]["hostIntervalNs"] is None, "incomplete or evicted window history")
+    hz = surface["targetHz"]
+    period = (1_000_000_000 + hz - 1) // hz if hz else 0
+    for i, (row, scene, output) in enumerate(zip(rows, scenes, outputs)):
+        require(not scene["animationPlaying"] and scene["animationPhaseSeconds"] == 0
+                and scene["revision"] == scenes[0]["revision"] == output["sceneRevision"]
+                and row["extent"] == scene["extent"] == surface["extent"] == [1000, 780]
+                and row["worldToView"] == scene["worldToView"] == rows[0]["worldToView"],
+                f"changed workload at {i + 1}")
+        require(row["sequence"] == scene["sequence"] == output["sceneSubmissionSequence"] == i + 1
+                and row["scenePoint"] == scene["point"] == row["producerPoint"] == output["sceneSubmissionPoint"]
+                and row["colorRevision"] == scene["colorRevision"] == output["colorRevision"]
+                and row["outputPoint"] == output["outputSubmissionPoint"] and output["status"] == "presented"
+                and row["run"] == settled["run"] and row["configuration"] == 1 and not row["pending"],
+                f"lost submission at {i + 1}")
+        if not i:
+            continue
+        delta = row["hostStartNs"] - rows[i - 1]["hostStartNs"]
+        measured = sum(row[k] for k in ("eventWaitNs", "frameCheckNs", "presentRetryNs", "pollNs"))
+        require(delta == row["hostIntervalNs"] >= period + row["frameNotReady"] * SLOT_RETRY_NS
+                and 0 <= measured <= delta and row["frameNotReady"] <= row["frameChecks"]
+                and (row["eventWaits"] or not row["eventWaitNs"]), f"inconsistent operation {i + 1}")
+        if not row["frameNotReady"] and not row["presentRetries"]:
+            require(row["pollCalls"] == 1 and row["frameChecks"] <= 1, "extra preflight on input wake")
+            require(hz or not row["eventWaits"], "unblocked uncapped operation waited")
+    result = {"device": next(r for r in records if r["event"] == "device"), "conditions": surface,
+              "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:])}
+    for name, start in (("before", WARMUP), ("moving", MOVING), ("after", STILL)):
+        result[name] = summarize(rows[start:start + MEMBERS])
+    return result
+
+
+def run(args):
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    viewer = args.viewer.resolve()
+    command = [str(viewer), "--backend", args.backend, "--adapter", args.adapter, "--window-diagnostics",
+               "--courtyard", "--animation-time", "0", "--profile-window", "cpu"]
+    if args.window_fps:
+        command.extend(("--window-fps", args.window_fps))
+    log = output / "native.log"
+    moves = []
+    with log.open("wb") as writer, log.open("rb") as stream:
+        child = subprocess.Popen(command, cwd=output, env=measurement_environment(),
+                                 stdout=writer, stderr=subprocess.STDOUT)
+        try:
+            driver = Driver(child, stream, False)
+            driver.wait("Viewer", driver.window.find)
+            driver.wait("first output", lambda: driver.event("window-output"))
+            require(not driver.window.is_foreground(), "diagnostic window took focus")
+            deadline = time.monotonic() + 45
+            while True:
+                driver.collect()
+                latest = next(r["sceneSubmissionSequence"] for r in reversed(driver.records)
+                              if r["event"] == "window-output")
+                if latest >= STILL + MEMBERS:
+                    break
+                require(child.poll() is None and time.monotonic() < deadline, "sampling stalled")
+                if WARMUP + MEMBERS <= latest < MOVING + MEMBERS + GUARD // 2:
+                    x, y = 665 + len(moves) % 100, 264
+                    moves.append([latest, time.perf_counter_ns(), x, y])
+                    driver.window.move_pointer(x, y)
+                time.sleep(.002)
+            driver.finish()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    require(moves and moves[0][0] < MOVING and moves[-1][0] >= MOVING + MEMBERS,
+            "pointer traffic did not span the moving sample")
+    result = check(driver.records, args.window_fps)
+    verify_device(result["device"], args.backend, args.adapter)
+    result.update(command=command, sha256=artifact_hashes(viewer, overlay=True), moves=moves)
+    (output / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(args.backend, args.window_fps or "default", result["checked"], "intervals verified,",
+          len(moves), "pointer messages posted")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--viewer", required=True, type=Path)
+    parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
+    parser.add_argument("--adapter", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--window-fps", choices=("30", "60", "uncapped"))
+    run(parser.parse_args())

@@ -162,8 +162,9 @@ namespace origo::viewer
             measure = [this, sequence] { m_Measurement.Draw(*m_Profile, sequence); };
         }
         const auto action = m_Profiler.Draw(
-            m_Inspection ? &*m_Inspection : nullptr, [this, workEnabled]
-            { DrawRecording(workEnabled); }, m_Profile && m_Profile->Enabled(), measure);
+            m_Inspection ? &*m_Inspection : nullptr,
+            [this, workEnabled] { DrawRecording(workEnabled); }, m_Profile && m_Profile->Enabled(),
+            measure, m_PacingLabel);
         if (m_OpenMeasure)
         {
             m_Profiler.Show(devtools::ProfilerDisplay::Expanded);

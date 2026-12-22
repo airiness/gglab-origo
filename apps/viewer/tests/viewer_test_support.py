@@ -18,6 +18,39 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def verify_device(device, backend, adapter):
+    ids = device["adapter"]
+    require(device["backend"] == backend and any(
+        adapter.lower() == ids.get(key, "").lower() for key in ("uuid", "luid")),
+        "window ran on a different backend or adapter")
+
+
+def expected_conditions(window_fps):
+    hz = None if window_fps == "uncapped" else int(window_fps or 60)
+    return {"framePacing": "uncapped" if hz is None else "fixed-rate",
+            "targetHz": hz, "presentMode": "fifo"}
+
+
+def verify_conditions(records, window_fps, workload=None):
+    expected = expected_conditions(window_fps)
+    surfaces = {}
+    generation = 0
+    for row in records:
+        if row["event"] == "window-conditions":
+            require(row["generation"] > generation and expected.items() <= row.items(),
+                    f"incorrect window conditions: {row}")
+            generation = row["generation"]
+            surfaces[generation] = row["extent"]
+        elif row["event"] == "window-output":
+            require(row["generation"] == generation and surfaces.get(generation) == row["extent"],
+                    "output does not match the active surface")
+    require(surfaces, "missing window conditions")
+    if workload is not None:
+        require(expected.items() <= workload.items()
+                and surfaces.get(workload["generation"]) == workload["extent"],
+                "window report differs from launch or diagnostics")
+
+
 def add_work_options(parser, fixed_shots=False):
     parser.add_argument("--geometry-work", help="auto or a capacity; prefix with detailed: for checks")
     parser.add_argument("--work-budget", type=int, help="outstanding geometry work readback bytes")

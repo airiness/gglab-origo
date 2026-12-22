@@ -61,7 +61,8 @@ namespace origo::viewer
                  const ViewOptions& options, [[maybe_unused]] const Json& deviceInfo)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain, [this](const auto& output) { ReportOutput(output); }),
-                  m_Diagnostics(options.diagnostics), m_Shot(options.shot),
+                  m_Diagnostics(options.diagnostics),
+                  m_Conditions{options.pacing, swapchain.GetInfo()}, m_Shot(options.shot),
                   m_Ui(m_Shot ? nullptr : std::make_unique<app::ImGuiSession>(device, imgui)),
                   m_Scene(CreateWindowScene(options)),
                   m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
@@ -72,11 +73,11 @@ namespace origo::viewer
                                                               kViewerGeometryStorageBytes,
                                                               options.work.Budget()))),
 #if ORIGO_VIEWER_PROFILING
-                  m_Profiler(device, m_Scene.GetScene(), options, deviceInfo),
+                  m_Profiler(device, m_Scene.GetScene(), options, deviceInfo, m_Conditions),
 #endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
-                  m_Schedule(options.pacing, options.work.pollInterval.value_or(1)),
+                  m_Schedule(m_Conditions.pacing, options.work.pollInterval.value_or(1)),
                   m_RequestProbe(!options.shot),
                   m_Inspect(options.diagnostics && options.shot.has_value()),
                   m_DirectionalLight(options.courtyard),
@@ -93,6 +94,7 @@ namespace origo::viewer
                     {
                         m_Ui->UploadFont();
                     }
+                    ReportConditions();
                     m_Window.Show();
                     m_Schedule.Reset(Clock::now());
                     while (Pump())
@@ -260,6 +262,16 @@ namespace origo::viewer
                 return m_Schedule.Plan(now, Drawable(), cutoff);
             }
 
+            void ReportConditions() const
+            {
+                if (m_Diagnostics)
+                {
+                    auto record = m_Conditions.Describe();
+                    record["event"] = "window-conditions";
+                    Emit(record);
+                }
+            }
+
             void Tick()
             {
                 const auto extent = m_Window.GetClientExtent();
@@ -284,8 +296,8 @@ namespace origo::viewer
 
 #if ORIGO_VIEWER_PROFILING
                 // Seal an expired measurement before a poll can deliver late results.
-                m_Profiler.Prepare(client, m_WorkEnabled,
-                                   m_MeasurementSurface.Changed(client, m_Swapchain.GetInfo(),
+                m_Profiler.Prepare(m_Conditions, m_WorkEnabled,
+                                   m_MeasurementSurface.Changed(client, m_Conditions.surface,
                                                                 m_Output.NeedsRebuild()));
                 const auto* profile = m_Profiler.Recorder();
                 m_Timing.Enable(profile && profile->Enabled());
@@ -298,8 +310,11 @@ namespace origo::viewer
                     return;
                 }
 
-                Maintain(!interrupted && before.frameDue && m_Schedule.CanDeferPoll(), pollDue);
-                if (before.frameDue && Plan(Clock::now()).frameDue)
+                // A slot can complete between Poll and Query. Establish readiness first so
+                // this poll can reclaim its timing pages and work before the next submission.
+                const bool ready = before.frameDue && FrameSlotReady();
+                Maintain(!interrupted && ready && m_Schedule.CanDeferPoll(), pollDue);
+                if (ready && Plan(Clock::now()).frameDue)
                 {
                     TryRenderFrame(client);
                 }
@@ -319,6 +334,30 @@ namespace origo::viewer
 #endif
                 m_Schedule.SchedulePoll(Clock::now(),
                                         needsPoll && (m_Settling || m_Output.IsPending()));
+            }
+
+            bool FrameSlotReady()
+            {
+                const auto& point = m_FramePoints[m_FrameSlot];
+                if (!point)
+                {
+                    return true;
+                }
+                const auto query = [&]
+                {
+                    return Take(m_Device.GetGraphicsQueue().Query(*point)) ==
+                           rhi::CompletionStatus::Completed;
+                };
+#if ORIGO_VIEWER_PROFILING
+                const bool ready = m_Timing.FrameReady(query);
+#else
+                const bool ready = query();
+#endif
+                if (!ready)
+                {
+                    m_Schedule.RetryFrame(Clock::now());
+                }
+                return ready;
             }
 
             void Maintain(bool defer, bool pollDue)
@@ -387,22 +426,10 @@ namespace origo::viewer
                         return;
                     }
                     m_Output.OnRebuilt();
+                    m_Conditions.surface = m_Swapchain.GetInfo();
+                    ReportConditions();
                 }
                 auto& queue = m_Device.GetGraphicsQueue();
-                if (const auto& point = m_FramePoints[m_FrameSlot])
-                {
-                    const auto ready = [&]
-                    { return Take(queue.Query(*point)) == rhi::CompletionStatus::Completed; };
-#if ORIGO_VIEWER_PROFILING
-                    if (!m_Timing.FrameReady(ready))
-#else
-                    if (!ready())
-#endif
-                    {
-                        m_Schedule.RetryFrame(Clock::now());
-                        return;
-                    }
-                }
                 render::SceneExecution* execution = nullptr;
                 rendergraph::ExecutionObservation* outputExecution = nullptr;
                 rendergraph::TimingRequest* timing = nullptr;
@@ -1437,6 +1464,7 @@ namespace origo::viewer
             rhi::Swapchain& m_Swapchain;
             WindowOutput m_Output;
             bool m_Diagnostics;
+            WindowConditions m_Conditions;
             std::optional<CourtyardShot> m_Shot;
             std::unique_ptr<app::ImGuiSession> m_Ui;
             ViewerScene m_Scene;

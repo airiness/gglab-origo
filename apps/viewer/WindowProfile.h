@@ -17,10 +17,10 @@ namespace origo::viewer
     {
     public:
         WindowProfile(rhi::Device& device, render::RenderScene& scene, const ViewOptions& options,
-                      const nlohmann::json& deviceInfo);
+                      const nlohmann::json& deviceInfo, const WindowConditions& conditions);
         [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
         [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
-        void Prepare(rhi::Extent2D extent, bool workEnabled, bool changed);
+        void Prepare(const WindowConditions& conditions, bool workEnabled, bool changed);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
         [[nodiscard]] bool Collecting() const { return m_Measurement.Collecting(); }
         [[nodiscard]] std::optional<app::FrameTime> Deadline() const
@@ -55,6 +55,7 @@ namespace origo::viewer
         render::RenderScene& m_Scene;
         bool m_Diagnostics;
         bool m_FixedShot;
+        std::string m_PacingLabel;
         std::unique_ptr<ViewerProfile> m_Profile;
         std::optional<devtools::ProfileInspection> m_Inspection;
         std::optional<devtools::GraphRole> m_RecordingGraph;

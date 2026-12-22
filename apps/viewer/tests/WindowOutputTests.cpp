@@ -1079,6 +1079,13 @@ namespace origo::viewer
                 {
                     run.fixture.Complete(*first.output.point);
                 }
+                const bool ready = timing.FrameReady(
+                    [&]
+                    {
+                        clock.now += 2;
+                        return Take(run.queue.Query(*first.output.point)) ==
+                               rhi::CompletionStatus::Completed;
+                    });
                 run.profile->BeforeWindowPoll();
                 static_cast<void>(timing.Poll(
                     [&]
@@ -1090,13 +1097,7 @@ namespace origo::viewer
                 {
                     timing.RetryPresentation([&] { clock.now += 5; });
                 }
-                if (!timing.FrameReady(
-                        [&]
-                        {
-                            clock.now += 2;
-                            return Take(run.queue.Query(*first.output.point)) ==
-                                   rhi::CompletionStatus::Completed;
-                        }))
+                if (!ready)
                 {
                     Require(records.Size() == 1 && run.fixture.GetSubmitAttempts() == attempts,
                             "A blocked frame slot created a submission");
@@ -1316,6 +1317,43 @@ namespace origo::viewer
             const auto baseline = exercise(false);
             Require(exercise(true) == baseline,
                     "Readers changed timing traffic or resource lifetime");
+        }
+
+        void CheckSlotTimingReuse(const render::SceneShaderArtifacts& shaders)
+        {
+            using State = profiling::Availability;
+            ObservationSequence run(shaders);
+            run.profile =
+                std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph");
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto second = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+            const auto& records = run.profile->Records();
+
+            // Only the scene page has returned. The other three pages are still occupied.
+            run.fixture.Complete(first.receipt.point);
+            static_cast<void>(run.Poll());
+            const auto& oldest = *records.Find(records.At(0));
+            Require(oldest.sceneGraph.state == State::Available &&
+                        oldest.outputGraph.state == State::Pending,
+                    "Expected separate scene and output completion");
+
+            // The prior output completes before the next slot check. Poll once after
+            // that check so both timing requests fit without waiting for the other slot.
+            run.fixture.Complete(*first.output.point);
+            Require(Take(run.queue.Query(*first.output.point)) == rhi::CompletionStatus::Completed,
+                    "First frame slot not ready");
+            static_cast<void>(run.Poll());
+            const auto next = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto& reused = *records.Find(records.At(2));
+            Require(reused.sceneGraph.state == State::Pending &&
+                        reused.outputGraph.state == State::Pending &&
+                        second.output.point->GetValue() < next.receipt.point.GetValue(),
+                    "Slot reuse lost timing coverage");
+            run.fixture.Complete(*next.output.point);
+            static_cast<void>(run.Poll());
+            Require(!records.Pending() && reused.outputGraph.state == State::Available &&
+                        run.session->Close().canDestroy,
+                    "Reused timing pages did not settle");
         }
 
         void CheckIndependentBudgets(const render::SceneShaderArtifacts& shaders)
@@ -1887,6 +1925,7 @@ try
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckTimingDelivery(shaders.GetArtifacts());
+    origo::viewer::CheckSlotTimingReuse(shaders.GetArtifacts());
     origo::viewer::CheckIndependentBudgets(shaders.GetArtifacts());
 #endif
     origo::viewer::CheckPresentOnClose(shaders.GetArtifacts());

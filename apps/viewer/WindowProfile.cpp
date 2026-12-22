@@ -2,9 +2,11 @@
 #include "ViewerDiagnostics.h"
 #include "WindowOutput.h"
 
+#include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
 
 #include <chrono>
+#include <format>
 #include <imgui.h>
 
 namespace origo::viewer
@@ -12,9 +14,13 @@ namespace origo::viewer
     using Json = nlohmann::json;
 
     WindowProfile::WindowProfile(rhi::Device& device, render::RenderScene& scene,
-                                 const ViewOptions& options, const Json& deviceInfo)
+                                 const ViewOptions& options, const Json& deviceInfo,
+                                 const WindowConditions& conditions)
         : m_Device(device), m_Scene(scene), m_Diagnostics(options.diagnostics),
           m_FixedShot(options.shot.has_value()),
+          m_PacingLabel(conditions.pacing.pacing == app::FramePacing::FixedRate
+                            ? std::format("Fixed Rate  {} Hz", conditions.pacing.targetHz)
+                            : "Uncapped"),
           m_Measurement(deviceInfo, options.work, options.courtyard, options.diagnostics)
     {
         if (!options.profile.empty())
@@ -22,7 +28,7 @@ namespace origo::viewer
             CreateProfile(options.profile);
             if (!options.displayMeasurement.empty())
             {
-                m_DisplayMeasurement.emplace(options.displayMeasurement, m_Profiler);
+                m_DisplayMeasurement.emplace(options.displayMeasurement, m_Profiler, conditions);
             }
         }
     }
@@ -38,8 +44,12 @@ namespace origo::viewer
         m_Inspection.emplace(m_Profile->Records(), kGraphBudget);
     }
 
-    void WindowProfile::Prepare(rhi::Extent2D extent, bool workEnabled, bool changed)
+    void WindowProfile::Prepare(const WindowConditions& conditions, bool workEnabled, bool changed)
     {
+        if (m_DisplayMeasurement)
+        {
+            core::Require(!changed, "Window changed during display measurement");
+        }
         // The prior frame drew the UI after submission. Apply its requests before the
         // next Poll, including when the next frame slot isn't available yet.
         if (!m_Profile && (m_ShowMeasure || m_PendingRecording))
@@ -48,7 +58,7 @@ namespace origo::viewer
         }
         if (m_Profile && (m_ShowMeasure || m_Measurement.Active()))
         {
-            m_Measurement.Prepare(*m_Profile, m_Device.GetGraphicsQueue(), extent, workEnabled,
+            m_Measurement.Prepare(*m_Profile, m_Device.GetGraphicsQueue(), conditions, workEnabled,
                                   m_PendingRecording.has_value() || changed);
         }
         if (m_PendingRecording)

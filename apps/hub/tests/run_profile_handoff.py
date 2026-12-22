@@ -11,6 +11,7 @@ from run_handoff import (
 )
 from run_measurement import verify
 from run_window_check import Driver
+from viewer_test_support import verify_conditions
 from tools.win32_window import WM_KILLFOCUS, WM_SETFOCUS
 
 
@@ -27,6 +28,7 @@ def verify_report(path, review, app, scene, mode):
                 ("sceneNs", "scene"), ("outputNs", "output"), ("effectiveItems", "work"),
                 ("sceneNsPerEffectiveItem", "nonzeroWork"))), "UI and export disagree")
     workload = h["workload"]
+    verify_conditions(app.records, None, workload)
     require(h["device"] == app.event("device") and h["mode"] == mode
             and h["requireOutputTime"] and h["requireWork"]
             and workload["event"] == "viewer-window" and workload["scene"] == scene

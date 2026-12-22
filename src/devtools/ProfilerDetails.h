@@ -43,7 +43,8 @@ namespace origo::devtools::detail
     {
     public:
         void Draw(const ProfileView& view, ProfilerHistory& history, ProfilerAction& action,
-                  const GraphRequest& request = {}, bool recording = false);
+                  const GraphRequest& request = {}, bool recording = false,
+                  std::string_view pacing = {});
         void Locate(ProfileGraphKey key, std::optional<size_t> pass = {});
         [[nodiscard]] std::optional<size_t> Selected(ProfileGraphKey key) const;
 

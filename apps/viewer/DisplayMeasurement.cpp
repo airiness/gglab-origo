@@ -59,10 +59,12 @@ namespace origo::viewer
         }
     }
 
-    DisplayMeasurement::DisplayMeasurement(std::string_view mode, devtools::ProfilerPanel& panel)
+    DisplayMeasurement::DisplayMeasurement(std::string_view mode, devtools::ProfilerPanel& panel,
+                                           const WindowConditions& conditions)
         : m_Display(mode == "hidden"    ? Display::Hidden
                     : mode == "compact" ? Display::Compact
-                                        : Display::Expanded)
+                                        : Display::Expanded),
+          m_Conditions(conditions)
     {
         m_Frames.reserve(kWarmup + kMembers);
         panel.Show(m_Display);
@@ -89,21 +91,23 @@ namespace origo::viewer
         Require(Done() && !history.Pending() && !history.Rejected() && !history.Evicted() &&
                     reader.Selected().handle == m_Frames[kHeldIndex].handle,
                 "Incomplete display measurement");
-        Emit({{"event", "display-measurement"},
-              {"run", history.Head().run},
-              {"mode", m_Display == Display::Hidden    ? "hidden"
-                       : m_Display == Display::Compact ? "compact"
-                                                       : "expanded"},
-              {"warmup", kWarmup},
-              {"members", kMembers},
-              {"held", reader.Selected().handle.key.operation},
-              {"sampleBytes", sizeof(p::Sample)},
-              {"historySlots", history.SlotCount()},
-              {"peakSamples", history.Size()},
-              {"peakPending", m_PeakPending},
-              {"frameBufferBytes", m_Frames.capacity() * sizeof(Frame)},
-              {"snapshotAvailableBytes", history.SnapshotBytesAvailable()},
-              {"toolHeight", kToolHeight}});
+        Json header{{"event", "display-measurement"},
+                    {"run", history.Head().run},
+                    {"mode", m_Display == Display::Hidden    ? "hidden"
+                             : m_Display == Display::Compact ? "compact"
+                                                             : "expanded"},
+                    {"warmup", kWarmup},
+                    {"members", kMembers},
+                    {"held", reader.Selected().handle.key.operation},
+                    {"sampleBytes", sizeof(p::Sample)},
+                    {"historySlots", history.SlotCount()},
+                    {"peakSamples", history.Size()},
+                    {"peakPending", m_PeakPending},
+                    {"frameBufferBytes", m_Frames.capacity() * sizeof(Frame)},
+                    {"snapshotAvailableBytes", history.SnapshotBytesAvailable()},
+                    {"toolHeight", kToolHeight}};
+        header.update(m_Conditions.Describe());
+        Emit(header);
         for (const auto& frame : m_Frames)
         {
             const auto* row = history.Find(frame.handle);
@@ -134,6 +138,7 @@ namespace origo::viewer
                   {"output", Graph(row->outputGraph, *row)},
                   {"startNs", row->host->startNs},
                   {"intervalNs", row->host->intervalNs.value_or(0)},
+                  {"eventWaits", row->host->eventWait.calls},
                   {"eventWaitNs", row->host->eventWait.nanoseconds},
                   {"deliveryNs", row->host->profileDelivery.nanoseconds}});
         }

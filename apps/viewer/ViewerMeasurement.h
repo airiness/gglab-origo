@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ViewerProfile.h"
+#include "WindowDiagnostics.h"
 
 #include <origo/app/FramePacer.h>
 #include <origo/devtools/MeasurementPanel.h>
@@ -16,7 +17,7 @@ namespace origo::viewer
         ViewerMeasurement(const nlohmann::json& device, const WorkOptions& work, bool courtyard,
                           bool diagnostics);
 
-        void Prepare(ViewerProfile& profile, rhi::Queue& queue, rhi::Extent2D extent,
+        void Prepare(ViewerProfile& profile, rhi::Queue& queue, const WindowConditions& conditions,
                      bool workEnabled, bool changed);
         void Advance(ViewerProfile& profile, bool rebuild = false);
         void Close(ViewerProfile& profile);
@@ -31,7 +32,7 @@ namespace origo::viewer
 
     private:
         [[nodiscard]] devtools::MeasurementLimits Limits(ViewerProfile& profile) const;
-        void Start(ViewerProfile& profile, rhi::Extent2D extent);
+        void Start(ViewerProfile& profile, const WindowConditions& conditions);
         void Export();
         void Report() const;
 
@@ -41,7 +42,7 @@ namespace origo::viewer
         bool m_Diagnostics;
         std::optional<bool> m_Gpu;
         bool m_WorkEnabled = false;
-        rhi::Extent2D m_Extent{};
+        WindowConditions m_Conditions{};
         devtools::MeasurementPanel m_Panel;
         devtools::PanelLayout m_Layout;
         devtools::MeasurementCommand m_Command;

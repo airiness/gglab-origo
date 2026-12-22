@@ -7,6 +7,27 @@
 
 namespace origo::viewer
 {
+    nlohmann::json WindowConditions::Describe() const
+    {
+        using Json = nlohmann::json;
+        const bool fixed = pacing.pacing == app::FramePacing::FixedRate;
+        const char* present = "unknown";
+        switch (surface.presentMode)
+        {
+        case rhi::PresentMode::Fifo:
+            present = "fifo";
+            break;
+        case rhi::PresentMode::Mailbox:
+            present = "mailbox";
+            break;
+        }
+        return {{"framePacing", fixed ? "fixed-rate" : "uncapped"},
+                {"targetHz", fixed ? Json(pacing.targetHz) : Json(nullptr)},
+                {"presentMode", present},
+                {"generation", surface.generation},
+                {"extent", {surface.extent.width, surface.extent.height}}};
+    }
+
     const char* PresentName(const OutputSubmission& output)
     {
         const auto status = output.presentation;
