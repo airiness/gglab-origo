@@ -1,6 +1,7 @@
 #include "Console.h"
 #include "Dispatch.h"
 #include "HubFrame.h"
+#include "HubSchedule.h"
 #include "HubUi.h"
 
 #include <origo/app/ImGuiSession.h>
@@ -25,8 +26,7 @@ namespace origo::hub
     {
         using Clock = std::chrono::steady_clock;
         constexpr auto kDrainTimeout = std::chrono::seconds(5);
-        constexpr uint32_t kGpuPollIntervalMs = 5;
-        constexpr uint32_t kFrameIntervalMs = 16;
+        constexpr auto kDrainPollInterval = std::chrono::milliseconds(5);
         constexpr platform::ClientExtent kInitialExtent{864, 584};
 
         struct Options
@@ -136,7 +136,7 @@ namespace origo::hub
                         std::cerr << "Hub shutdown timed out settling a window image" << std::endl;
                         std::_Exit(EXIT_FAILURE);
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(kGpuPollIntervalMs));
+                    std::this_thread::sleep_for(kDrainPollInterval);
                 }
             }
         }
@@ -158,15 +158,75 @@ namespace origo::hub
             stage = "first frame";
             app::WindowSubmission submission(device, swapchain, "Hub");
             std::optional<rhi::SyncPoint> previous;
+            HubSchedule schedule;
             bool minimized = false;
             bool running = true;
             std::optional<Request> request;
+
+            const auto tryRender = [&](rhi::Extent2D target)
+            {
+                if (target != swapchain.GetInfo().extent)
+                {
+                    submission.RequestRebuild();
+                }
+                if (submission.NeedsRebuild())
+                {
+                    if (Take(swapchain.Rebuild(target)) == rhi::RebuildStatus::Deferred)
+                    {
+                        schedule.RetryFrame(Clock::now());
+                        return;
+                    }
+                    submission.OnRebuilt();
+                }
+                const auto info = swapchain.GetInfo();
+                const auto start = Clock::now();
+                schedule.OnFrameStarted(start);
+                ui.BeginFrame(info.extent);
+                request = panel.Draw(BackendName(options.backend), adapter.c_str(), last);
+                ImGui::Render();
+                if (request)
+                {
+                    // Hand off immediately without acquiring another Hub image.
+                    return;
+                }
+                auto frame = BuildFrame(info, ui.GetRenderer(), *ImGui::GetDrawData());
+                if (submission.Acquire())
+                {
+                    schedule.RetryFrame(Clock::now());
+                    return;
+                }
+                previous = submission.Submit(frame.plan, frame.imports, frame.callbacks,
+                                             std::move(frame.overlay));
+                submission.Settle();
+                if (submission.IsPending())
+                {
+                    schedule.PollLater(Clock::now());
+                }
+                if (options.diagnostics)
+                {
+                    std::cout << "Frame " << previous->GetValue() << " generation "
+                              << info.generation << " extent " << info.extent.width << 'x'
+                              << info.extent.height << " passes " << frame.plan.GetPasses().size();
+                    for (const auto& control : panel.GetControls())
+                    {
+                        std::cout << ' ' << control.name << '=' << control.left << ','
+                                  << control.top << ',' << control.right << ',' << control.bottom;
+                    }
+                    const auto startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        start.time_since_epoch());
+                    std::cout << " startNs=" << startNs.count() << std::endl;
+                }
+                stage = "frame";
+            };
+
             std::exception_ptr failure;
             try
             {
                 window.Show();
+                schedule.Reset(Clock::now());
                 while (running)
                 {
+                    bool sawMinimize = false;
                     for (const auto& event : window.PumpEvents())
                     {
                         if (std::holds_alternative<platform::WindowCloseRequested>(event) ||
@@ -177,7 +237,7 @@ namespace origo::hub
                         }
                         if (std::holds_alternative<platform::WindowMinimized>(event))
                         {
-                            submission.RequestRebuild();
+                            sawMinimize = true;
                         }
                         app::FeedImGuiInput(ImGui::GetIO(), event);
                     }
@@ -185,76 +245,58 @@ namespace origo::hub
                     {
                         break;
                     }
-                    if (submission.IsPending())
-                    {
-                        submission.Settle();
-                    }
                     const auto extent = window.GetClientExtent();
                     const bool paused = !extent.width || !extent.height;
-                    if (paused != minimized && options.diagnostics)
+                    if (sawMinimize || paused != minimized)
                     {
-                        std::cout << (paused ? "Minimized" : "Restored") << std::endl;
-                    }
-                    minimized = paused;
-                    if (minimized && !submission.IsPending())
-                    {
-                        window.WaitForEvents();
-                        continue;
-                    }
-                    if (minimized || submission.IsPending() ||
-                        (previous && Take(device.GetGraphicsQueue().Query(*previous)) !=
-                                         rhi::CompletionStatus::Completed))
-                    {
-                        window.WaitForEvents(kGpuPollIntervalMs);
-                        continue;
-                    }
-                    const auto current = swapchain.GetInfo().extent;
-                    if (extent.width != current.width || extent.height != current.height)
-                    {
+                        // A single pump may contain both minimize and restore.
                         submission.RequestRebuild();
-                    }
-                    if (submission.NeedsRebuild())
-                    {
-                        if (Take(swapchain.Rebuild({extent.width, extent.height})) ==
-                            rhi::RebuildStatus::Deferred)
+                        if (!paused)
                         {
-                            window.WaitForEvents(kFrameIntervalMs);
-                            continue;
+                            schedule.Reset(Clock::now());
                         }
-                        submission.OnRebuilt();
-                    }
-                    const auto target = swapchain.GetInfo();
-                    ui.BeginFrame(target.extent);
-                    request = panel.Draw(BackendName(options.backend), adapter.c_str(), last);
-                    ImGui::Render();
-                    if (request)
-                    {
-                        // Finish the CPU frame, but do not acquire another image for this window.
-                        break;
-                    }
-                    auto frame = BuildFrame(target, ui.GetRenderer(), *ImGui::GetDrawData());
-                    if (!submission.Acquire())
-                    {
-                        previous = submission.Submit(frame.plan, frame.imports, frame.callbacks,
-                                                     std::move(frame.overlay));
-                        submission.Settle();
-                        if (options.diagnostics)
+                        if (paused != minimized && options.diagnostics)
                         {
-                            std::cout << "Frame " << previous->GetValue() << " generation "
-                                      << target.generation << " extent " << target.extent.width
-                                      << 'x' << target.extent.height << " passes "
-                                      << frame.plan.GetPasses().size();
-                            for (const auto& control : panel.GetControls())
-                            {
-                                std::cout << ' ' << control.name << '=' << control.left << ','
-                                          << control.top << ',' << control.right << ','
-                                          << control.bottom;
-                            }
-                            std::cout << std::endl;
+                            std::cout << (paused ? "Minimized" : "Restored") << std::endl;
                         }
-                        stage = "frame";
+                        minimized = paused;
                     }
-                    window.WaitForEvents(kFrameIntervalMs);
+
+                    const auto now = Clock::now();
+                    if (previous && schedule.CheckOutputDue(now, minimized))
+                    {
+                        if (submission.IsPending())
+                        {
+                            submission.Settle();
+                        }
+                        if (submission.IsPending() ||
+                            Take(device.GetGraphicsQueue().Query(*previous)) !=
+                                rhi::CompletionStatus::Completed)
+                        {
+                            schedule.PollLater(Clock::now());
+                        }
+                        else
+                        {
+                            previous.reset();
+                            schedule.OutputReady();
+                        }
+                    }
+
+                    if (!previous && schedule.Plan(Clock::now(), minimized).frameDue)
+                    {
+                        tryRender({extent.width, extent.height});
+                        if (request)
+                        {
+                            break;
+                        }
+                    }
+
+                    const auto next = schedule.Plan(Clock::now(), minimized);
+                    const auto timeout = app::EventWaitTimeoutMs(Clock::now(), next.wakeDeadline);
+                    if (timeout != 0)
+                    {
+                        window.WaitForEvents(timeout);
+                    }
                 }
             }
             catch (...)
@@ -278,8 +320,11 @@ namespace origo::hub
                       << (options.adapter ? rhi::FormatAdapterRequest(*options.adapter) : "auto")
                       << std::endl;
             stage = "window";
-            app::Window window(
-                {L"OrigoHubWindow", L"Origo Hub", kInitialExtent, options.diagnostics});
+            app::Window window({.id = L"OrigoHubWindow",
+                                .title = L"Origo Hub",
+                                .clientExtent = kInitialExtent,
+                                .showWithoutActivation = options.diagnostics,
+                                .preciseEventWait = true});
             if (placement)
             {
                 window.RestorePlacement(*placement);
