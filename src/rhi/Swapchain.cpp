@@ -337,6 +337,15 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "the surface comes from another instance");
         }
+        switch (desc.presentMode)
+        {
+        case PresentMode::Fifo:
+        case PresentMode::Mailbox:
+        case PresentMode::Immediate:
+            break;
+        default:
+            return detail::UsageError(operation, "unknown present mode");
+        }
         auto created = owner.backend->CreateSwapchain(*target.backend, desc);
         if (auto* error = std::get_if<RhiError>(&created))
         {

@@ -57,6 +57,7 @@ namespace origo::rhi::fake
         Map,
         Unmap,
         RecordResource,
+        CreateSwapchain,
         Acquire,
         Present,
         Rebuild,
@@ -76,7 +77,7 @@ namespace origo::rhi::fake
     struct Call
     {
         Operation operation;
-        // Timeline value, resource id or descriptor index, depending on the operation.
+        // Timeline value, resource id, descriptor index or requested present mode.
         uint64_t value = 0;
     };
 

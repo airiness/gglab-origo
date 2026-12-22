@@ -4,6 +4,7 @@
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
 #include "../ViewerScene.h"
+#include "../WindowConditions.h"
 #include "../WindowDiagnostics.h"
 #include "../WindowOutput.h"
 #include "../WindowSchedule.h"
@@ -431,6 +432,42 @@ namespace origo::viewer
                     core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
             }
         };
+
+        void CheckWindowConditions()
+        {
+            using Mode = rhi::PresentMode;
+            WindowConditions defaults{};
+            core::Require(defaults.RequestedMode() == Mode::Fifo, "Viewer default must be FIFO");
+            for (const bool vsync : {true, false})
+            {
+                const auto expected = vsync ? Mode::Fifo : Mode::Immediate;
+                WindowConditions conditions{.vsyncRequested = vsync};
+                rhi::SwapchainInfo info{
+                    .extent = {640, 360}, .presentMode = Mode::Mailbox, .generation = 1};
+                core::Require(conditions.RequestedMode() == expected &&
+                                  !conditions.AcceptSurface(info) && !conditions.surface.generation,
+                              "accepted the wrong initial mode");
+                info.presentMode = expected;
+                core::Require(conditions.AcceptSurface(info) && !conditions.AcceptSurface(info),
+                              "expected exactly one publication for the initial generation");
+                const auto snapshot = conditions;
+                ++info.generation;
+                info.extent = {800, 450};
+                info.presentMode = vsync ? Mode::Immediate : Mode::Fifo;
+                core::Require(!conditions.AcceptSurface(info) && conditions.surface.generation == 1,
+                              "published a replacement with the wrong mode");
+                info.presentMode = expected;
+                core::Require(conditions.AcceptSurface(info), "replacement mode rejected");
+                const auto saved = DescribeWindowConditions(snapshot);
+                const auto active = DescribeWindowConditions(conditions);
+                core::Require(saved.at("generation") == 1 && active.at("generation") == 2 &&
+                                  saved.at("extent") != active.at("extent") &&
+                                  saved.at("vsyncRequested") == (vsync ? "on" : "off") &&
+                                  saved.at("presentMode") == (vsync ? "fifo" : "immediate") &&
+                                  saved.at("targetHz") == 60 && active.at("targetHz") == 60,
+                              "lost the original window conditions or changed pacing");
+            }
+        }
 
         void CheckWindowSchedule()
         {
@@ -1991,6 +2028,7 @@ try
     }
     const auto shaders = origo::viewer::SceneShaders::Load(
         argv[1], true, origo::render::GeometryWorkInspection::Detailed);
+    origo::viewer::CheckWindowConditions();
     origo::viewer::CheckWindowSchedule();
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());

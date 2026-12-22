@@ -27,28 +27,52 @@ or **Green** for either section.
 The Viewer starts at most 60 frames per second by default. Pass `--window-fps 30` to change the
 limit or `--window-fps uncapped` to remove it. The option accepts a positive integer rate or
 `uncapped` once per windowed run, including fixed shots and the raster fixture. Presentation
-and GPU availability can still limit throughput. Offscreen actions reject this option.
+and GPU availability can still limit throughput.
+
+`--vsync on` (the default) requests FIFO presentation. `--vsync off` requests Immediate
+presentation, which allows tearing. It does not remove the frame limit or guarantee that
+Present will return immediately. The mode stays fixed across resizes. Vulkan needs surface
+support for Immediate and enabled present fences; DXGI needs tearing support. If the selected
+adapter cannot meet the request the Viewer reports the reason instead of changing modes or
+adapters. Neither option needs profiling. Offscreen actions reject both options.
 
 Input wakes the window without advancing the next frame. Minimizing pauses drawing and animation
 while outstanding submissions settle. Restoring starts a new interval without catching up.
 
-With profiling enabled, compare the same paused view on one adapter. Repeat with the other
-backend and a fresh output path. The driver posts movement to the background window without
-moving the desktop pointer.
+With profiling enabled, record the default window first. Compare explicit limits and uncapped
+starts on the same deployment, one process at a time. Repeat with the other backend and a fresh
+output path. The driver posts movement to the background window without moving the desktop pointer.
 
 ```powershell
-foreach ($rate in "60", "30", "uncapped") {
-    python -B apps/viewer/tests/run_frame_pacing.py --viewer $viewer --backend vulkan `
-        --adapter $adapter --window-fps $rate --output "build/pacing-vulkan-$rate"
+$backend = "vulkan"  # or d3d12
+$out = "build/pacing-$backend"
+$device = @("--viewer", $viewer, "--backend", $backend, "--adapter", $adapter)
+python -B apps/viewer/tests/run_frame_pacing.py @device --output "$out/default"
+if ($LASTEXITCODE) { throw "Default window failed" }
+foreach ($rate in "60", "uncapped") {
+    foreach ($vsync in "on", "off") {
+        python -B apps/viewer/tests/run_frame_pacing.py @device --window-fps $rate --vsync $vsync `
+            --reference "$out/default/summary.json" --output "$out/$rate-$vsync"
+        if ($LASTEXITCODE) { throw "Window check failed: $rate-$vsync" }
+    }
 }
 ```
+
+`--reference` checks the device, Viewer and shader hashes, courtyard inputs and sample ranges.
+It does not compare timings. Check `conditions` separately: the default matches `60` with
+`on`. `uncapped` must report a null target, not an implicit change in presentation. Compare
+`on` and `off` at the same rate. To repeat the original FIFO-only checks, omit `--vsync`;
+`--window-fps 30` also remains available.
 
 The check uses CPU recording with validation disabled. After warmup it samples 120 operations
 each before, during and after pointer movement, leaving gaps at the transitions. Keep
 `native.log` and `summary.json` together. The summary records the posted input, operation
-ranges, median and P95 host intervals, event waits, busy slots and submissions. The check
-matches the selected adapter and each scene to its output. This baseline requires an
-output for every scene. A `window-no-output` event identifies the scene and reports
+ranges, median and P95 host intervals, event waits, busy slots and submissions. `allIntervals`
+includes warmup and transitions, excluding only the first operation with no predecessor.
+`busyIntervals` counts intervals affected by a busy slot; `frameNotReady` counts the individual
+failed checks, possibly several per interval. This baseline requires a matching output for
+every scene. Each scene submission point must follow the previous output, and each output
+must follow its scene. A `window-no-output` event identifies the scene and reports
 `acquireSkip` (`timeout`, `not-ready` or `out-of-date`). The first two submissions use
 empty slots. Each reuse requires one successful check, plus a retry delay for every busy
 check in addition to the frame period. Wait counts alone cannot identify which
@@ -113,8 +137,9 @@ See [Running Origo checks](../../TESTING.md) for Core and Extended selections an
 device-specific acceptance run. Use the recipes below for the individual checks.
 
 The window checker uses the two-instance fixture to drive the camera and property controls, compare
-GPU probes with their scene and output submissions, and exercise resize, minimize, restore, and
-close. It saves a native validation log and a JSON manifest with shader and executable hashes.
+GPU probes with their scene and output submissions, and exercise two resizes, minimize, restore,
+and close. It waits for a new generation to present at each requested size and again after restore.
+It saves a native validation log and a JSON manifest with shader and executable hashes.
 Pass `--window-pixels` to also sample the Win32 window's composed client image. Each backend needs
 a new output directory.
 
@@ -475,12 +500,17 @@ Use `--profiler-start` to compare one-member measurements with and without a
 pointer message between Start and the next operation (5 Hz, 100 ms deadline).
 
 With `--window-diagnostics` the Viewer emits `window-conditions` on creation and each
-successful rebuild, even without profiling. Match `generation` and `extent` to the output.
-A window measurement copies these fields into `header.workload` when sampling begins,
-alongside `framePacing` (`fixed-rate` or `uncapped`), `targetHz` (positive integer or null)
-and `presentMode` (currently `fifo`). Later resizes leave the saved conditions intact.
-`run_measurement.py --report` shows unknown conditions for older window reports. Offscreen
-measurements omit them.
+successful rebuild, even without profiling. Check the backend and adapter against the device
+record, and match `generation` and `extent` to the output. A failed creation or rebuild emits
+`window-presentation-error` instead of publishing a new generation.
+
+A window measurement copies the generation and extent into `header.workload` when sampling
+begins, alongside `framePacing` (`fixed-rate` or `uncapped`), `targetHz` (positive integer or
+null), `vsyncRequested` (`on` or `off`) and the actual `presentMode` (`fifo` or `immediate`).
+Later resizes leave the saved conditions intact. The Profiler's Observation tab shows the
+request and mode next to frame pacing. `run_measurement.py --report` preserves a recorded
+FIFO mode without inventing a VSync request for older reports. Earlier reports without
+pacing show unknown conditions. Offscreen measurements omit window conditions.
 
 With recording and diagnostics enabled, inspect retained submissions and the pending count
 on close. The window reserves space for 300 measurement members and one independent
@@ -508,7 +538,8 @@ The UI-independent selection test is `origo-devtools-profile-inspection`.
 
 The following check compares the four offscreen modes, exercises deadline,
 budget and file errors, then minimizes, restores and closes a fixed-shot window.
-Omit `--window` on a headless runner.
+Add `--vsync off` to change only the window portion. Omit both `--window` and `--vsync` on
+a headless runner. The interactive `run_window_check.py` also accepts `--vsync on|off`.
 
 ```powershell
 python -B apps/viewer/tests/run_measurement.py --viewer $viewer --backend vulkan `
@@ -527,7 +558,8 @@ retention, extra work observation and interactive diagnostics stay off.
 
 Use an idle Windows desktop, an explicit adapter and a fresh output directory.
 The comparison starts with five hidden pairs, then runs two balanced blocks.
-Pass `--window-fps` once to the script to set the same rate for all three layouts.
+Pass `--window-fps` and `--vsync` once to the script to set the same conditions for all
+three layouts. Do not pair runs with different presentation modes.
 The plan and each `display-measurement` header record the conditions. The script checks
 each import against its producing color revision within the run, then compares scene
 inputs, commands and submission coverage across runs. Inspect the raw

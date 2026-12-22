@@ -11,7 +11,17 @@ namespace origo::rhi::vulkan
 
     struct WindowSwapchain final : detail::SwapchainBackend
     {
-        WindowSwapchain(Device& device, Surface& target, PresentMode mode);
+        struct PresentConfig
+        {
+            PresentMode mode;
+            VkPresentModeKHR nativeMode;
+            const char* name;
+
+            [[nodiscard]] std::optional<RhiError> CheckSurface(const SwapchainSupport& support,
+                                                               bool rebuilding) const;
+        };
+
+        WindowSwapchain(Device& device, Surface& target, PresentConfig config);
         ~WindowSwapchain() override;
 
         SwapchainInfo GetInfo() const override { return info; }
@@ -65,9 +75,8 @@ namespace origo::rhi::vulkan
 
         Device& owner;
         Surface& surface;
-        PresentMode presentMode;
-        VkPresentModeKHR nativeMode;
-        bool presentFences;
+        const PresentConfig present;
+        const bool presentFences;
         // Oldest first. The last one is current while currentUsable is set.
         std::vector<Generation> generations;
         bool currentUsable = false;

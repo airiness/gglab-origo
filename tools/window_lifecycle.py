@@ -14,7 +14,7 @@ from tools.win32_window import Win32Window
 from tools.window_checks import (ACQUIRED, CLEANUP, OUT_OF_DATE, PRESENTED, RELEASED, SWAPCHAIN,
                                  api_calls, check_api_dump, check_releases, frame_record,
                                  lines, read_completed_frames, read_identity, read_log,
-                                 record_identity, require)
+                                 read_swapchains, record_identity, require)
 
 LIFECYCLE_CASES = ("resize-minimize-restore", "close-minimized")
 
@@ -87,11 +87,10 @@ def check_lifecycle(text, events, close_minimized, retirement, triangle=False, *
         require(restored_frames and all(event.batch == restored_color for event in restored_frames),
                 f"Restored window did not resume with {restored_color}")
 
-    records = lines(text, SWAPCHAIN)
+    records = read_swapchains(text, "FIFO")
     if retirement == "DXGI queue tail":
-        require(all((record["format"], record["image_count"], record["mode"]) == ("RGBA8_UNORM", "2", "FIFO")
-                    for record in records),
-                "DXGI did not use two RGBA8_UNORM FIFO buffers")
+        require(all((record["format"], record["image_count"]) == ("RGBA8_UNORM", "2") for record in records),
+                "DXGI did not use two RGBA8_UNORM buffers")
         require(not lines(text, OUT_OF_DATE) and not lines(text, r"Acquire out of date: .+"),
                 "DXGI reported an out-of-date swapchain")
     require([int(record["generation"]) for record in records] == list(range(1, len(records) + 1)),
@@ -249,6 +248,7 @@ def check_lifecycle_api_dump(text, close_minimized, *, escape=False):
             "Native swapchain creation or destruction count differs from the generation records")
     device, surface = creates[0].field("device"), creates[0].field("surface")
     for call, record in zip(creates, records):
+        require(call.field("presentMode") == "VK_PRESENT_MODE_FIFO_KHR", "Expected native FIFO presentation")
         require(call.result == "VkResult VK_SUCCESS (0)" and call.field("device") == device and
                 call.field("surface") == surface, "Swapchain replacements did not reuse the same device and surface")
         require((call.field("width"), call.field("height")) == (record["width"], record["height"]) and

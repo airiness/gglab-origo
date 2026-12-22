@@ -22,9 +22,11 @@ _PRESENTATION_FIELDS = (r"image (?P<index>\d+), graphics timeline (?P<timeline_v
 PRESENTED = r"Presented (?P<batch>red|cyan|triangle): " + _PRESENTATION_FIELDS
 OUT_OF_DATE = r"Present out of date \((?P<batch>red|cyan|triangle)\): " + _PRESENTATION_FIELDS
 SWAPCHAIN = (r"Swapchain generation (?P<generation>\d+): (?P<width>\d+)x(?P<height>\d+), "
-             r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX)")
+             r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX|IMMEDIATE)")
 RELEASED = (r"Released swapchain generation (?P<generation>\d+): "
             r"(?P<reason>present fences|reacquire proof|no queued present|DXGI queue tail|shutdown)")
+VK_SUCCESS = "VkResult VK_SUCCESS (0)"
+VK_ACCEPTED = (VK_SUCCESS, "VkResult VK_SUBOPTIMAL_KHR (1000001003)")
 
 
 def require(condition, message):
@@ -109,6 +111,14 @@ class WindowDriver:
 
 def lines(text, pattern):
     return list(re.finditer(f"^{pattern}$", text, re.MULTILINE))
+
+
+def read_swapchains(text, mode):
+    records = lines(text, SWAPCHAIN)
+    require(records and len(records) == len(lines(text, r"Swapchain generation .*")) and
+            all(record["mode"] == mode for record in records),
+            f"Expected every swapchain generation to use the requested present mode {mode}")
+    return records
 
 
 def read_identity(text, backend="vulkan"):
@@ -258,9 +268,8 @@ def api_calls(text, name):
 
 def check_api_dump(text, frames, *, max_command_pools):
     acquire_calls = api_calls(text, "vkAcquireNextImageKHR")
-    accepted = ("VkResult VK_SUCCESS (0)", "VkResult VK_SUBOPTIMAL_KHR (1000001003)")
     out_of_date = "VkResult VK_ERROR_OUT_OF_DATE_KHR (-1000001004)"
-    acquired = [call for call in acquire_calls if call.result in accepted]
+    acquired = [call for call in acquire_calls if call.result in VK_ACCEPTED]
     submits = api_calls(text, "vkQueueSubmit2")
     presents = api_calls(text, "vkQueuePresentKHR")
     waits = api_calls(text, "vkWaitSemaphores")
@@ -269,8 +278,8 @@ def check_api_dump(text, frames, *, max_command_pools):
     pools = api_calls(text, "vkCreateCommandPool")
     require(len(acquired) == len(lines(text, ACQUIRED)) and len(submits) == len(presents) == len(frames),
             "Real acquire, submit or present count differs from the reported window work")
-    require(all(call.result == accepted[0] for call in submits + waits) and
-            all(call.result in (*accepted, out_of_date) for call in presents), "A real submit, present or wait failed")
+    require(all(call.result == VK_SUCCESS for call in submits + waits), "A real submit or wait failed")
+    stale = {int(match["acquisition"]) for match in lines(text, OUT_OF_DATE)}
     require(all(call in acquired or call.result in ("VkResult VK_NOT_READY (1)", "VkResult VK_TIMEOUT (2)", out_of_date)
                 for call in acquire_calls), "An unexpected real acquire failure occurred")
     require(len(pools) <= max_command_pools,
@@ -281,6 +290,8 @@ def check_api_dump(text, frames, *, max_command_pools):
     timeline = None
     for i, (image, submit, present, frame) in enumerate(zip(acquired, submits, presents, frames)):
         value = str(frame["graphicsTimelineValue"])
+        require(present.result == out_of_date if frame["acquisition"] in stale else present.result in VK_ACCEPTED,
+                "Native presentation result differs from the host report")
         require(image.position < submit.position < present.position and
                 (i + 1 == len(acquired) or present.position < acquired[i + 1].position),
                 "Vulkan did not acquire, submit and present the frame in order")

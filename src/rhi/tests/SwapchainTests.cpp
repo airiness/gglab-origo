@@ -7,7 +7,11 @@
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
 
+#if ORIGO_RHI_HAS_D3D12
+#include "D3D12PresentProbe.h"
+#endif
 #if ORIGO_RHI_HAS_VULKAN
+#include "VulkanPresentProbe.h"
 #include "VulkanWaitFaults.h"
 #endif
 
@@ -40,18 +44,32 @@ namespace
 #endif
 
     // Generations 1 and 2 each queue one present before rebuilding to generation 3.
-    bool RunRebuildChainTest(WindowContext& window)
+    bool RunRebuildChainTest(WindowContext& window, HWND handle, rhi::PresentMode mode)
     {
         const bool dxgi = window.backend == rhi::BackendKind::D3D12;
+        const bool resize = dxgi || mode == rhi::PresentMode::Immediate;
+        // Both resizes must request distinct, nonzero client extents.
+        constexpr rhi::Extent2D kResizeStep{32, 16};
         for (uint32_t generation = 1; generation <= 2; ++generation)
         {
             if (!PresentClear(window, false, true, dxgi ? generation : 0))
             {
                 return false;
             }
-            const auto extent = dxgi ? rhi::Extent2D{kClientExtent.width + 32 * generation,
-                                                     kClientExtent.height + 16 * generation}
-                                     : kClientExtent;
+            auto extent = kClientExtent;
+            if (resize)
+            {
+                extent.width += kResizeStep.width * generation;
+                extent.height += kResizeStep.height * generation;
+                // Keep the hidden client area and the requested back buffers in sync.
+                if (!SetWindowPos(handle, nullptr, 0, 0, static_cast<int>(extent.width),
+                                  static_cast<int>(extent.height),
+                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+                {
+                    std::cerr << "SetWindowPos: Win32 error " << GetLastError() << '\n';
+                    return false;
+                }
+            }
             const auto result = window.swapchain.Rebuild(extent);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))
             {
@@ -64,9 +82,10 @@ namespace
                 return false;
             }
             const auto info = window.swapchain.GetInfo();
-            if (dxgi && (info.extent != extent || info.generation != generation + 1))
+            if (info.presentMode != mode || info.generation != generation + 1 ||
+                (resize && info.extent != extent))
             {
-                std::cerr << "DXGI resize did not publish the requested generation and extent.\n";
+                std::cerr << "Rebuild did not publish the requested mode, generation and extent.\n";
                 return false;
             }
             PrintSwapchain(info);
@@ -122,15 +141,17 @@ namespace
     struct ScenarioRunner
     {
         WindowContext& window;
+        HWND handle;
 
         ExitCode operator()(const WindowCancelTest& cancel) const
         {
             return RunWindowCancelTest(window, cancel);
         }
 
-        ExitCode operator()(rhi::PresentMode) const
+        ExitCode operator()(rhi::PresentMode mode) const
         {
-            return RunRebuildChainTest(window) ? ExitCode::Success : ExitCode::Failure;
+            return RunRebuildChainTest(window, handle, mode) ? ExitCode::Success
+                                                             : ExitCode::Failure;
         }
 
         ExitCode operator()(ForeignObjectTest) const
@@ -171,6 +192,7 @@ namespace
          WindowCancelTest{WindowCancelPoint::Recorded, WindowAfterCancel::Close}},
         {"rebuild-chain-fifo", rhi::PresentMode::Fifo},
         {"rebuild-chain-mailbox", rhi::PresentMode::Mailbox},
+        {"rebuild-chain-immediate", rhi::PresentMode::Immediate},
         {"foreign-objects", ForeignObjectTest{}},
 #if ORIGO_RHI_HAS_VULKAN
         {"native-rebuild-collect-error", VulkanWaitFault::RetiredPresentFence},
@@ -262,7 +284,7 @@ namespace
     }
 
     ExitCode RunSwapchain(rhi::Device& device, rhi::Surface& surface, const Scenario& scenario,
-                          rhi::BackendKind backend)
+                          rhi::BackendKind backend, HWND handle)
     {
 #if ORIGO_RHI_HAS_VULKAN
         const auto* nativeFault = std::get_if<VulkanWaitFault>(&scenario);
@@ -280,6 +302,18 @@ namespace
 #endif
         auto& queue = device.GetGraphicsQueue();
         const auto* mode = std::get_if<rhi::PresentMode>(&scenario);
+#if ORIGO_RHI_HAS_D3D12
+        if (backend == rhi::BackendKind::D3D12 && mode)
+        {
+            ObserveDxgiPresentation(device);
+        }
+#endif
+#if ORIGO_RHI_HAS_VULKAN
+        if (backend == rhi::BackendKind::Vulkan && mode && *mode == rhi::PresentMode::Immediate)
+        {
+            ObserveVulkanPresentation();
+        }
+#endif
         auto created = rhi::Swapchain::Create(
             device, queue, surface, {kClientExtent, mode ? *mode : rhi::PresentMode::Fifo});
         if (backend == rhi::BackendKind::D3D12 && mode && *mode == rhi::PresentMode::Mailbox)
@@ -294,12 +328,23 @@ namespace
         }
         if (const auto* error = std::get_if<rhi::RhiError>(&created))
         {
-            return PrintWindowError(*error);
+            PrintWindowError(*error);
+            // The reader must also verify the exact reason against the observed capabilities.
+            if (mode && *mode == rhi::PresentMode::Immediate &&
+                error->kind == rhi::RhiErrorKind::Backend && !error->backendCode &&
+                error->operation == "create swapchain")
+            {
+                return ExitCode::PresentModeRejected;
+            }
+            return ExitCode::Failure;
         }
         auto& swapchain = std::get<rhi::Swapchain>(created);
-        PrintSwapchain(swapchain.GetInfo());
+        const auto info = swapchain.GetInfo();
+        PrintSwapchain(info);
         WindowContext context{queue, swapchain, backend};
-        const auto status = std::visit(ScenarioRunner{context}, scenario);
+        const auto status = mode && info.presentMode != *mode
+                                ? ExitCode::Failure
+                                : std::visit(ScenarioRunner{context, handle}, scenario);
 #if ORIGO_RHI_HAS_VULKAN
         if (status == ExitCode::Success && nativeFault &&
             *nativeFault == VulkanWaitFault::ShutdownDeviceIdle)
@@ -374,8 +419,9 @@ namespace
         const bool foreignRejected =
             !std::holds_alternative<ForeignObjectTest>(scenario) ||
             CheckForeignObjects(instance, surface, device, adapter, {window.handle, module});
-        const auto status =
-            foreignRejected ? RunSwapchain(device, surface, scenario, backend) : ExitCode::Failure;
+        const auto status = foreignRejected
+                                ? RunSwapchain(device, surface, scenario, backend, handle)
+                                : ExitCode::Failure;
         if (const auto error = std::move(device).Shutdown())
         {
             return PrintWindowError(*error);
@@ -386,6 +432,12 @@ namespace
 
 int main(int argc, char** argv)
 {
+#if ORIGO_RHI_HAS_D3D12
+    if (argc == 2 && std::string_view(argv[1]) == "--check-dxgi-presentation")
+    {
+        return static_cast<int>(CheckDxgiPresentation() ? ExitCode::Success : ExitCode::Failure);
+    }
+#endif
     if (argc == 2 && std::string_view(argv[1]) == "--list-cases")
     {
         for (const auto& [name, scenario] : kScenarios)
@@ -441,7 +493,7 @@ int main(int argc, char** argv)
 #if ORIGO_RHI_HAS_VULKAN
     if (backend == rhi::BackendKind::D3D12 && std::holds_alternative<VulkanWaitFault>(*scenario))
     {
-        std::cerr << "The fault scenario requires Vulkan.\n";
+        std::cerr << "The scenario requires Vulkan.\n";
         return static_cast<int>(ExitCode::InvalidArguments);
     }
 #endif

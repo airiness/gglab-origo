@@ -92,14 +92,24 @@ def frame_period_ns(hz):
     return (NS_PER_SECOND + hz - 1) // hz if hz else 0
 
 
+WINDOW_CONDITIONS = {"framePacing", "targetHz", "vsyncRequested", "presentMode", "generation"}
+
+
 def window_conditions(workload):
-    # Legacy window reports predate pacing. Never attribute the current default to them.
-    if not {"framePacing", "targetHz", "presentMode", "generation"}.intersection(workload):
-        return "framePacing=unknown, targetHz=unknown, presentMode=unknown"
+    # Early exports predate pacing. Later FIFO exports recorded the mode but not the request.
+    if not WINDOW_CONDITIONS.intersection(workload):
+        return "framePacing=unknown, targetHz=unknown, vsyncRequested=unknown, presentMode=unknown"
     mode, hz, present = workload["framePacing"], workload["targetHz"], workload["presentMode"]
     require(((mode == "fixed-rate" and 0 < uint(hz) <= NS_PER_SECOND) or (mode == "uncapped" and hz is None))
-            and present == "fifo" and uint(workload["generation"]) > 0, "invalid window conditions")
-    return f"framePacing={mode}, targetHz={hz if hz is not None else 'none'}, presentMode={present}"
+            and uint(workload["generation"]) > 0, "invalid window conditions")
+    if "vsyncRequested" in workload:
+        request = workload["vsyncRequested"]
+        require((request, present) in (("on", "fifo"), ("off", "immediate")), "inconsistent VSync request and mode")
+    else:
+        require(present == "fifo", "missing VSync request for non-FIFO presentation")
+        request = "unknown"
+    return (f"framePacing={mode}, targetHz={hz if hz is not None else 'none'}, "
+            f"vsyncRequested={request}, presentMode={present}")
 
 
 def verify_source(header, rows, version):
@@ -129,7 +139,7 @@ def verify_source(header, rows, version):
         "Driver version (raw)" if vulkan else "Driver version")
     require(text(adapter["details"][driver]), "missing driver version")
     if event == "courtyard-benchmark":
-        require(not {"firstMember", "framePacing", "targetHz", "presentMode"}.intersection(workload)
+        require("firstMember" not in workload and not WINDOW_CONDITIONS.intersection(workload)
                 and all("hostStartNs" not in r for r in rows),
                 "window members in a courtyard batch")
         return host
@@ -140,7 +150,7 @@ def verify_source(header, rows, version):
             and (not rows or number(workload["firstWarmup"]) < number(workload["firstMember"])),
             "incorrect window boundary")
     if host == "sandbox":
-        require(workload["case"] in ("Clear", "Triangle", "Graph diagnostics")
+        require("vsyncRequested" not in workload and workload["case"] in ("Clear", "Triangle", "Graph diagnostics")
                 and header["anchor"] != "scene-submission" and not header["requireWork"],
                 "wrong sandbox plan")
     else:
@@ -891,7 +901,7 @@ def window_negatives(doc):
             first["hostTiming"][span]["ns"] = "0"
 
     legacy = copy.deepcopy(doc)
-    for key in ("framePacing", "targetHz", "presentMode", "generation"):
+    for key in WINDOW_CONDITIONS:
         legacy["header"]["workload"].pop(key)
     verify(legacy)
     require("targetHz=unknown" in window_conditions(legacy["header"]["workload"]), "assumed default rate")
@@ -951,6 +961,7 @@ def negatives(doc):
     reject(exact, lambda d: d["summary"].update(stop="deadline"))
     reject(exact, lambda d: d["header"]["workload"].update(lastOutputPoint=0))
     reject(exact, lambda d: d["header"]["workload"].update(event="viewer-window"))
+    reject(exact, lambda d: d["header"]["workload"].update(vsyncRequested="on"))
     reject(exact, lambda d: d["header"]["definitions"][0].update(producer="other"))
     reject(exact, lambda d: d["header"]["definitions"][0].update(version=99))
     reject(exact, lambda d: d["header"].pop("device"))
@@ -980,15 +991,17 @@ def check_limits(base, env, root, args):
                     "failed at the wrong boundary")
 
 
-def check_window(base, env, root, args):
+def check_window(base, env, root, args, adapter):
     from run_window_check import Driver
-    from viewer_test_support import validation_evidence, verify_conditions, verify_work
+    from viewer_test_support import validation_evidence, verify_conditions, verify_device, verify_work
 
     path = root / "window.log"
     command = base + ["--profile-window", "all", "--window-diagnostics",
                       "--work-budget", "3248", "--work-poll-interval", "2"]
     if args.window_fps is not None:
         command.extend(("--window-fps", args.window_fps))
+    if args.vsync is not None:
+        command.extend(("--vsync", args.vsync))
     with path.open("wb") as log, path.open("rb") as reader:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
@@ -1022,7 +1035,8 @@ def check_window(base, env, root, args):
     begin, end = (records.index(driver.event(kind)) for kind in ("minimized", "restored"))
     require(not any(r["event"] in ("window-publication", "window-output") for r in records[begin:end]),
             "submitted while minimized")
-    verify_conditions(records, args.window_fps)
+    verify_device(driver.event("device"), args.backend, adapter)
+    verify_conditions(records, args.window_fps, vsync=args.vsync)
     verify_work(records, args.work)
     publications = {r["sequence"]: r for r in records if r["event"] == "window-publication"}
     outputs = {r["sceneSubmissionSequence"]: r for r in records if r["event"] == "window-output"}
@@ -1078,8 +1092,9 @@ def run(args, root):
     base = [str(args.viewer), "--backend", args.backend, "--courtyard-shot", "overview"]
     if args.work != "none":
         base += ["--geometry-work", args.work]
-    if args.adapter:
-        base += ["--adapter", args.adapter]
+    selected = args.adapter
+    if selected:
+        base += ["--adapter", selected]
     baseline = None
     business = None
     runs = set()
@@ -1104,8 +1119,9 @@ def run(args, root):
         adapter = device["adapter"]
         require(device["backend"] == args.backend and (not args.adapter or args.adapter in
                 (adapter.get("luid"), adapter.get("uuid"))), "wrong adapter")
-        if not args.adapter and mode == "off":
-            base += ["--adapter", adapter.get("luid") or adapter["uuid"]]
+        if not selected:
+            selected = adapter.get("luid") or adapter["uuid"]
+            base += ["--adapter", selected]
         inspection, capacity = work_request(args.work, COURTYARD_SECTIONS) if args.work != "none" else ("None", None)
         require(info["warmup"] == 2 and info["frames"] == info["composites"] == args.frames
                 and info["shot"] == "overview" and info["extent"] == [1920, 1080]
@@ -1136,7 +1152,7 @@ def run(args, root):
     if args.limits:
         check_limits(base, env, root, args)
     if args.window:
-        check_window(base, env, root, args)
+        check_window(base, env, root, args, selected)
     return 0
 
 
@@ -1152,9 +1168,12 @@ def main():
     parser.add_argument("--window", action="store_true", help="exercise a live Win32 window with deferred work")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped for --window")
+    parser.add_argument("--vsync", choices=("on", "off"), help="Viewer presentation for --window only")
     parser.add_argument("--frames", type=int, default=8)
     parser.add_argument("--work", default="detailed:auto", help="none or a Viewer --geometry-work value")
     args = parser.parse_args()
+    if args.vsync is not None and (args.report or not args.window):
+        parser.error("--vsync requires --viewer and --window")
     if args.report:
         try:
             require(args.report.suffix == ".json", "expected a published .json report")

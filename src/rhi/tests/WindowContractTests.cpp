@@ -1,5 +1,6 @@
 #include "BindlessContractSupport.h"
 #include "RhiTestAccess.h"
+#include "SwapchainTestSupport.h"
 #include "WindowFrame.h"
 
 #include <origo/core/Require.h>
@@ -175,6 +176,60 @@ namespace origo::rhi::tests
             RequireError(Take<rhi::RhiError>(window.queue.Begin()), fault);
             core::Require(gpu.calls.size() == calls,
                           "work reached the backend after a latched window fault");
+        }
+
+        void CheckWindowPresentModes()
+        {
+            constexpr SwapchainDesc kDefault{kExtent};
+            static_assert(kDefault.presentMode == PresentMode::Fifo);
+            fake::Gpu gpu;
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto surface = Take(Surface::Create(instance, {}));
+                auto device = CreateDevice(instance, &surface);
+                auto& queue = device.GetGraphicsQueue();
+                for (const int value : {-1, 99})
+                {
+                    const auto unknown = static_cast<PresentMode>(value);
+                    auto invalid = Swapchain::Create(device, queue, surface, {kExtent, unknown});
+                    core::Require(!gpu.CountCalls(Operation::CreateSwapchain) &&
+                                      IsUsageError(std::get_if<RhiError>(&invalid)),
+                                  "an unknown present mode reached the backend or was accepted");
+                    core::Require(std::string_view(GetPresentModeName(unknown)) == "UNKNOWN",
+                                  "an unknown mode was reported as a supported mode");
+                }
+
+                const RhiError unsupported{"create swapchain", "IMMEDIATE unavailable"};
+                gpu.Plan(Operation::CreateSwapchain, 1, unsupported);
+                auto rejected =
+                    Swapchain::Create(device, queue, surface, {kExtent, PresentMode::Immediate});
+                RequireError(Take<RhiError>(std::move(rejected)), unsupported);
+                RequireCalls(gpu, Operation::CreateSwapchain,
+                             {static_cast<uint64_t>(PresentMode::Immediate)},
+                             "the rejected mode was changed or retried");
+
+                const auto checkMode = [&](SwapchainDesc desc, std::string_view name)
+                {
+                    auto chain = Take(Swapchain::Create(device, queue, surface, desc));
+                    const auto first = chain.GetInfo();
+                    core::Require(first.presentMode == desc.presentMode &&
+                                      GetPresentModeName(first.presentMode) == name,
+                                  "the created swapchain reported a different mode");
+                    core::Require(Take(chain.Rebuild(kRebuiltExtent)) == RebuildStatus::Rebuilt,
+                                  "the mode test did not rebuild");
+                    const auto next = chain.GetInfo();
+                    core::Require(next.generation == first.generation + 1 &&
+                                      next.extent == kRebuiltExtent &&
+                                      next.presentMode == desc.presentMode,
+                                  "the rebuilt swapchain lost its mode");
+                    Check(std::move(chain).Shutdown());
+                };
+                checkMode(kDefault, "FIFO");
+                checkMode({kExtent, PresentMode::Mailbox}, "MAILBOX");
+                checkMode({kExtent, PresentMode::Immediate}, "IMMEDIATE");
+                Check(std::move(device).Shutdown());
+            }
+            RequireClean(gpu);
         }
 
         const rhi::RhiError kRejectedSubmit{"fake submit", "work was not enqueued"};
@@ -781,6 +836,7 @@ namespace origo::rhi::tests
         }
 
         constexpr ContractCase kCases[] = {
+            {"window-present-modes", CheckWindowPresentModes},
             {"window-host-settlement", CheckHostSettlement},
             {"window-submit-not-enqueued", CheckWindowSubmitRetry},
             {"window-cleanup-not-enqueued", [] { CheckWindowReturn(false); }},

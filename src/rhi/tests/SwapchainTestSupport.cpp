@@ -119,12 +119,26 @@ namespace origo::rhi::tests
         return ExitCode::Failure;
     }
 
+    const char* GetPresentModeName(PresentMode mode)
+    {
+        switch (mode)
+        {
+        case PresentMode::Fifo:
+            return "FIFO";
+        case PresentMode::Mailbox:
+            return "MAILBOX";
+        case PresentMode::Immediate:
+            return "IMMEDIATE";
+        }
+        return "UNKNOWN";
+    }
+
     void PrintSwapchain(const SwapchainInfo& info)
     {
         std::cout << "Swapchain generation " << info.generation << ": " << info.extent.width << 'x'
                   << info.extent.height << ", " << GetFormatName(info.format) << ", "
-                  << info.imageCount << " images, "
-                  << (info.presentMode == PresentMode::Mailbox ? "MAILBOX" : "FIFO") << std::endl;
+                  << info.imageCount << " images, " << GetPresentModeName(info.presentMode)
+                  << std::endl;
     }
 
     ImageRecord DescribeImage(const PresentableImage& image, SyncPoint point)

@@ -55,6 +55,15 @@ class LifecycleChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the current"):
             check(text.replace("image 0", "image 2"))
 
+    def test_default_window_keeps_fifo_after_resize(self):
+        text, events = sample(True)
+        for retirement, reason in ((RETIREMENT, RETIREMENT), ("VK_KHR_swapchain_maintenance1 present fences",
+                                                            "present fences")):
+            log = text.replace(RETIREMENT, reason)
+            runner.check_lifecycle(log, events, True, retirement)
+            with self.subTest(retirement=retirement), self.assertRaisesRegex(ValueError, "FIFO"):
+                runner.check_lifecycle(log.replace("FIFO", "IMMEDIATE"), events, True, retirement)
+
     def test_minimized_close_requires_ordered_release(self):
         text, events = sample(True)
         runner.check_lifecycle(text, events, True, RETIREMENT)

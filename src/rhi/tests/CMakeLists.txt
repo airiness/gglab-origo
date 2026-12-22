@@ -117,6 +117,24 @@ if(BUILD_TESTING)
     set_tests_properties(origo-rhi-timestamp-failures origo-rhi-timestamp-terminal PROPERTIES LABELS extended)
 endif()
 
+if(WIN32 AND ORIGO_ENABLE_VULKAN)
+    add_executable(origo-rhi-vulkan-presentation-tests EXCLUDE_FROM_ALL VulkanPresentationTests.cpp)
+    origo_set_msvc_options(origo-rhi-vulkan-presentation-tests)
+    origo_include_rhi_internals(origo-rhi-vulkan-presentation-tests)
+    target_include_directories(origo-rhi-vulkan-presentation-tests PRIVATE ../vulkan)
+    target_link_libraries(origo-rhi-vulkan-presentation-tests PRIVATE
+        origo::rhi origo_vulkan_headers origo_rhi_result_test_support)
+    set_property(TARGET origo-rhi-vulkan-presentation-tests PROPERTY FOLDER "Tests/RHI")
+    origo_source_tree(origo-rhi-vulkan-presentation-tests .)
+    if(BUILD_TESTING)
+        set_property(TARGET origo-rhi-vulkan-presentation-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-vulkan-presentation COMMAND origo-rhi-vulkan-presentation-tests)
+        set_tests_properties(origo-rhi-vulkan-presentation PROPERTIES LABELS core)
+    endif()
+else()
+    origo_exclude_sources(VulkanPresentationTests.cpp)
+endif()
+
 set(origo_vulkan_result_test VulkanResultTests.cpp)
 if(ORIGO_ENABLE_VULKAN)
     add_executable(origo-rhi-vulkan-result-tests EXCLUDE_FROM_ALL ${origo_vulkan_result_test})
@@ -220,7 +238,7 @@ if(BUILD_TESTING)
     endforeach()
     if(WIN32)
         foreach(scenario IN ITEMS
-                host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                present-modes host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
@@ -324,7 +342,9 @@ if(WIN32)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         set_property(SOURCE SwapchainTests.cpp APPEND PROPERTY COMPILE_OPTIONS /we4668)
     endif()
-    set(origo_vulkan_wait_fault_sources
+    set(origo_vulkan_swapchain_test_sources
+        VulkanPresentProbe.cpp
+        VulkanPresentProbe.h
         VulkanWaitFaults.cpp
         VulkanWaitFaults.h
     )
@@ -355,13 +375,22 @@ if(WIN32)
     origo_set_msvc_options(origo-rhi-swapchain-tests)
     target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo_rhi_window_test_support user32)
     if(ORIGO_ENABLE_VULKAN)
-        target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_vulkan_wait_fault_sources})
+        target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_vulkan_swapchain_test_sources})
         target_link_libraries(origo-rhi-swapchain-tests PRIVATE origo_vulkan_headers)
     else()
-        origo_exclude_sources(${origo_vulkan_wait_fault_sources})
+        origo_exclude_sources(${origo_vulkan_swapchain_test_sources})
     endif()
+    set(origo_dxgi_swapchain_test_sources
+        D3D12PresentationTests.cpp
+        D3D12PresentProbe.cpp
+        D3D12PresentProbe.h
+    )
     if(ORIGO_ENABLE_D3D12)
+        target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_dxgi_swapchain_test_sources})
+        origo_include_rhi_internals(origo-rhi-swapchain-tests)
         origo_deploy_agility_sdk(origo-rhi-swapchain-tests)
+    else()
+        origo_exclude_sources(${origo_dxgi_swapchain_test_sources})
     endif()
     set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo-rhi-swapchain-tests .)
@@ -379,6 +408,11 @@ if(WIN32)
             set_tests_properties("${name}" PROPERTIES LABELS extended
                 SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
         endfunction()
+        if(ORIGO_ENABLE_D3D12)
+            add_test(NAME origo-rhi-d3d12-presentation
+                COMMAND origo-rhi-swapchain-tests --check-dxgi-presentation)
+            set_tests_properties(origo-rhi-d3d12-presentation PROPERTIES LABELS core)
+        endif()
         # Without the deployed Debug Layer the D3D12 entries check the logs only.
         set(d3d12_validation)
         if(NOT ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
@@ -407,7 +441,7 @@ if(WIN32)
         foreach(scenario IN ITEMS
                 cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
                 cancel-record-continue cancel-record-rebuild cancel-record-close
-                rebuild-chain-fifo rebuild-chain-mailbox foreign-objects)
+                rebuild-chain-fifo rebuild-chain-mailbox rebuild-chain-immediate foreign-objects)
             if(ORIGO_ENABLE_VULKAN)
                 origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
             endif()

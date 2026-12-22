@@ -16,6 +16,7 @@ namespace origo::rhi::vulkan
         VkSurfaceCapabilitiesKHR capabilities;
         VkFormat format;
         bool mailbox = false;
+        bool immediate = false;
     };
 
     // Owns one native swapchain and the objects each of its images presents with. The device and

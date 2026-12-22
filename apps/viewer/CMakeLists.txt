@@ -132,7 +132,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
         add_executable(origo-measurement-reports tests/MeasurementReports.cpp tests/check_measurement_reports.py
-            tests/sandbox-window-v2.json)
+            tests/sandbox-window-v2.json tests/viewer-window-fifo-v3.json)
         target_link_libraries(origo-measurement-reports PRIVATE origo::measurement_report origo::core)
         origo_set_msvc_options(origo-measurement-reports)
         set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
@@ -238,8 +238,11 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARG
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer origo::render_session
         origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
-        target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py)
+        target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py)
         target_link_libraries(origo-viewer-window-tests PRIVATE origo::profile_inspection origo::graph_profile)
+        add_test(NAME origo-viewer-frame-pacing-logs COMMAND "${Python3_EXECUTABLE}" -B -E -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_pacing.py")
+        set_tests_properties(origo-viewer-frame-pacing-logs PROPERTIES LABELS "core;viewer")
     endif()
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")
@@ -271,6 +274,7 @@ endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-arguments-tests tests/WindowArgumentsTests.cpp)
+    target_compile_definitions(origo-viewer-window-arguments-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-window-arguments-tests PRIVATE origo::viewer)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-viewer-window-arguments-tests)

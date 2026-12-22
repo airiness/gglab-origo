@@ -107,6 +107,14 @@ namespace origo::viewer
                     options.profile = argv[i];
                 }
 #if ORIGO_VIEWER_WINDOW
+                else if (arg == "--vsync")
+                {
+                    core::Require(!options.view.vsync.has_value() && ++i < argc,
+                                  "expected one --vsync on|off");
+                    const std::string_view value = argv[i];
+                    core::Require(value == "on" || value == "off", "expected --vsync on|off");
+                    options.view.vsync = value == "on";
+                }
                 else if (arg == "--window-fps")
                 {
                     core::Require(!pacingRequested && ++i < argc,
@@ -292,6 +300,8 @@ namespace origo::viewer
             }
 #if ORIGO_VIEWER_WINDOW
             core::Require(!pacingRequested || !options.action, "--window-fps requires a window");
+            core::Require(!options.view.vsync.has_value() || !options.action,
+                          "--vsync requires a window");
 #else
             core::Require(options.action.has_value(),
                           "Viewer built without window support. Select an offscreen action.");
@@ -382,6 +392,8 @@ namespace origo::viewer
                        "       --window-fps <hz|uncapped> limits frame starts (default "
                     << app::FramePacerDesc{}.targetHz
                     << " Hz)\n"
+                       "       --vsync on|off selects window presentation (default on); off allows "
+                       "tearing without changing the frame limit\n"
                        "       --profile-window cpu|graph|all enables rolling history\n"
                        "       --measure-display hidden|compact|expanded samples the fixed "
                        "courtyard window\n"

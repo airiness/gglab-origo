@@ -80,6 +80,34 @@ cmake --build build/pacing --config Debug --target origo-app-pacing-tests all_ve
 ctest --test-dir build/pacing -C Debug -R '^origo-app-pacing$' --no-tests=error --output-on-failure
 ```
 
+### FIFO window baseline and Immediate presentation
+
+On both backends, use the [Viewer pacing check](apps/viewer/README.md#window-frame-pacing)
+with a selected adapter and a fresh output directory. Keep the default, explicit `60` and
+`uncapped` FIFO runs together. For each explicit limit repeat with `--vsync off` on a
+supported adapter. Check the request and the actual mode on every generation. A diagnosed
+lack of support is not a successful Immediate run. Record the revision, build, driver and
+desktop refresh rate. Compare host intervals, slot checks and event waits, not inferred
+display FPS. Use the [RHI swapchain checks](src/rhi/tests/README.md#swapchain-checks) for
+native parameters and retirement, separate from the pacing runs.
+
+Separately run the [Hub profiler handoff](apps/hub/README.md#verification) with `--cross-backend`
+and the [continuous measurement check](apps/viewer/README.md#measure-a-window) with
+`--strict-validation --frames 300 --limits` **without** `--window`. Keep the handoff receipts,
+reports and native logs. Offscreen results have no window pacing or presentation mode.
+
+The Core test `origo-viewer-measurement-reports` also checks an unmodified, single-member
+Viewer export. To verify it without a build, GPU or window:
+
+```powershell
+python -I -S apps/viewer/tests/run_measurement.py --report apps/viewer/tests/viewer-window-fifo-v3.json
+```
+
+The archived window was uncapped with FIFO presentation. Expect `vsyncRequested=unknown`
+and `presentMode=fifo`. For fresh exports use `run_window_check.py --profiler-measure`
+with the selected `--vsync` setting. It checks the saved conditions against the launch
+and the generation at measurement start, including exports after a resize.
+
 ## Replacing Sandbox commands
 
 Sandbox has been removed. Start with a fresh build and deployment so old

@@ -10,6 +10,14 @@ for the build, Core and Extended selections and acceptance recipes.
 
 - **Shared contracts, no GPU.** `origo-rhi-contract-*` drive the shared queue,
   retirement and swapchain fault contracts through a fake backend.
+  On Windows, `ctest -R '^origo-rhi-contract-window-present-modes$'` checks
+  that unknown modes never reach the backend, a rejected request is not
+  retried, and FIFO (the default), MAILBOX and IMMEDIATE survive a rebuild.
+  This checks mode propagation, not native support for those modes.
+  `origo-rhi-vulkan-presentation` uses controlled Vulkan calls in a separate
+  test executable. It checks surface modes with and without enabled present
+  fences, probe errors, support lost on rebuild, and retirement when the
+  first generation's present fence completes after the second's.
   `ctest -R 'origo-rhi-contract-(.*bindless|dispatch-|pipeline-)'` selects
   the descriptor, dispatch and pipeline contracts. Bindless batches use public
   `Dispatch` calls. `bindless-close-failure` checks failed command close and
@@ -51,8 +59,10 @@ for the build, Core and Extended selections and acceptance recipes.
   two Vulkan wait fault scenarios, in every build configuration. The retired
   present-fence scenario needs present fences and is skipped otherwise.
   `origo-rhi-d3d12-swapchain-*` cover the same six cancellation scenarios, FIFO
-  rebuild, MAILBOX rejection and object ownership, and check their logs through
-  the same runner.
+  and IMMEDIATE rebuilds, MAILBOX rejection and object ownership. The CPU-only
+  `origo-rhi-d3d12-presentation` checks the DXGI capability query and creation
+  arguments with controlled COM results, including an unsupported feature, a
+  failed query and device removal.
 - **Window lifecycle.** `origo-rhi-window-clear-<backend>` and
   `origo-rhi-window-triangle-<backend>` drive a Win32 window on a temporary
   desktop without switching the input desktop. See
@@ -335,6 +345,42 @@ the Vulkan wait fault scenarios explicitly with
 The runner writes one log per case and a `manifest.json` to a new directory.
 It runs the VS 2026 Develop build unless told otherwise. See `--help` to choose
 another test program, an adapter or a timeout.
+
+To check IMMEDIATE on a specific Vulkan adapter, use the UUID reported by
+that build, for example:
+
+```powershell
+python src/rhi/tests/run_swapchain_checks.py --case rebuild-chain-immediate --adapter <uuid> --api-dump --output build/runs/immediate
+```
+
+The test resizes a hidden Win32 window twice. Each generation must use
+IMMEDIATE on the same device and surface. The API dump checks the native
+mode, predecessor, extent and per-present fence waits before reuse or
+destruction. The first two generations must retire by their own fences.
+A test-only observer records complete surface mode queries and native
+creation attempts after adapter selection. If the device lacks enabled
+present fences or the surface lacks IMMEDIATE, the runner requires the
+corresponding creation diagnostic, child exit 3 and no window work. The
+manifest reports `immediateRejected: true` with a reason and zero frames;
+this is not evidence of successful presentation. A query or shutdown
+failure is not an expected rejection.
+
+For the DXGI comparison, deploy the Debug Layer and use the same adapter
+for both chains:
+
+```powershell
+python src/rhi/tests/run_swapchain_checks.py --backend d3d12 --case rebuild-chain-fifo --case rebuild-chain-immediate --case rebuild-chain-mailbox --output build/runs/dxgi
+```
+
+Add `--adapter luid:<16 hex digits>` to pin the device. A test-only COM
+observer forwards calls to the selected device's factory and swapchain.
+The reader checks the arguments in `dxgiCalls` against each generation,
+acquisition, present and queue-tail release. FIFO must skip the tearing
+query and present with `(1, 0)`. IMMEDIATE requires a positive tearing
+query, `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` at creation and both resizes,
+and `(0, DXGI_PRESENT_ALLOW_TEARING)` on every present. A negative query
+requires the matching creation error, exit 3 and zero frames, as above.
+MAILBOX must fail before the query. None of these checks measures scanout.
 
 To run one scenario without the runner, for example on a specific D3D12
 adapter:

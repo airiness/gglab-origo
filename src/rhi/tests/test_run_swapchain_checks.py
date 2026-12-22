@@ -112,22 +112,32 @@ Presented cyan: image 0, graphics timeline 2, generation 1, acquisition 9
 Released swapchain generation 1: shutdown
 """
 DXGI_REBUILD_CHAIN = """\
+DXGI CreateSwapChainForHwnd: 640x360, flags 0
 Swapchain generation 1: 640x360, RGBA8_UNORM, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
+DXGI Present: interval 1, flags 0
 Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
 Released swapchain generation 1: DXGI queue tail
+DXGI ResizeBuffers: 672x376, flags 0
 Swapchain generation 2: 672x376, RGBA8_UNORM, 2 images, FIFO
 Acquired window image: acquisition 2, generation 2, image 0
+DXGI Present: interval 1, flags 0
 Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
 Released swapchain generation 2: DXGI queue tail
+DXGI ResizeBuffers: 704x392, flags 0
 Swapchain generation 3: 704x392, RGBA8_UNORM, 2 images, FIFO
 Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3
 Acquired window image: acquisition 3, generation 3, image 0
+DXGI Present: interval 1, flags 0
 Presented red: image 0, graphics timeline 3, generation 3, acquisition 3
 Acquired window image: acquisition 4, generation 3, image 1
+DXGI Present: interval 1, flags 0
 Presented cyan: image 1, graphics timeline 4, generation 3, acquisition 4
 Released swapchain generation 3: shutdown
 """
+DXGI_QUERY = "DXGI CheckFeatureSupport: PRESENT_ALLOW_TEARING "
+DXGI_IMMEDIATE = DXGI_QUERY + "yes\n" + DXGI_REBUILD_CHAIN.replace("FIFO", "IMMEDIATE").replace(
+    "interval 1, flags 0", "interval 0, flags 512").replace(", flags 0", ", flags 2048")
 
 
 class SwapchainChecksTests(unittest.TestCase):
@@ -168,6 +178,33 @@ class SwapchainChecksTests(unittest.TestCase):
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
                 runner.check_cancellation(RECORDED_CLOSE.replace(before, after), "record", "close", BASE_WSI)
 
+    def test_default_scenarios_require_fifo_on_every_generation(self):
+        for retirement, initial in ((PRESENT_FENCES, GENERATION_1), (DXGI, DXGI_GENERATION_1)):
+            foreign = runner.FOREIGN_REJECTED + "\n" + initial + NATIVE_IDLE_FRAMES + \
+                "Released swapchain generation 1: shutdown\n"
+            if retirement == DXGI:
+                cancel = DXGI_RECORD_REBUILD.replace(runner.INCOMPLETE_REJECTED + "\n", "").replace(
+                    runner.RECORD_RETURN, runner.ACQUIRE_RETURN)
+            else:
+                cancel = (initial + "Acquired window image: acquisition 1, generation 1, image 0\n"
+                          "Cancel test after acquire: no command list recorded\n"
+                          "cleanup: acquisition 1, generation 1, image 0, graphics timeline 1, present accepted\n"
+                          "Released swapchain generation 1: present fences\n" + initial.replace("generation 1", "generation 2") +
+                          "Window cancellation test passed: 1 cleanup submissions\n"
+                          "Acquired window image: acquisition 2, generation 2, image 0\n"
+                          "Presented red: image 0, graphics timeline 2, generation 2, acquisition 2\n"
+                          "Acquired window image: acquisition 3, generation 2, image 1\n"
+                          "Presented cyan: image 1, graphics timeline 3, generation 2, acquisition 3\n"
+                          "Released swapchain generation 2: shutdown\n")
+            for case, text in (("cancel-acquire-rebuild", cancel), ("foreign-objects", foreign)):
+                with self.subTest(case=case, retirement=retirement):
+                    runner.check_case(text, case, 0, retirement)
+                    for wrong in ("IMMEDIATE", "MAILBOX"):
+                        with self.assertRaisesRegex(ValueError, "FIFO"):
+                            runner.check_case(text.replace("FIFO", wrong), case, 0, retirement)
+            with self.assertRaisesRegex(ValueError, "FIFO"):
+                runner.check_case(cancel.replace("FIFO", "IMMEDIATE", 1), "cancel-acquire-rebuild", 0, retirement)
+
     def test_native_fault_must_release_the_window_objects(self):
         text = GENERATION_1 + NATIVE_IDLE
         evidence = runner.check_case(text, runner.NATIVE_SHUTDOWN, 1, BASE_WSI)
@@ -205,13 +242,149 @@ class SwapchainChecksTests(unittest.TestCase):
                 runner.check_case(text, runner.NATIVE_REBUILD, 0, PRESENT_FENCES)
 
     def test_shutdown_only_fault_must_follow_successful_presentations(self):
-        self.assertEqual(runner.check_shutdown_fault(NATIVE_IDLE)["confirmedTimelineValue"], 2)
+        text = GENERATION_1 + NATIVE_IDLE
+        self.assertEqual(runner.check_shutdown_fault(text)["confirmedTimelineValue"], 2)
         with self.assertRaisesRegex(ValueError, "final drain failure diagnostic"):
-            runner.check_shutdown_fault(NATIVE_IDLE_FRAMES + NATIVE_IDLE_FAULT)
+            runner.check_shutdown_fault(GENERATION_1 + NATIVE_IDLE_FRAMES + NATIVE_IDLE_FAULT)
         with self.assertRaisesRegex(ValueError, "only during the swapchain's final drain"):
-            runner.check_shutdown_fault(NATIVE_IDLE_FAULT + NATIVE_IDLE_FRAMES + NATIVE_IDLE_DIAGNOSTIC)
+            runner.check_shutdown_fault(GENERATION_1 + NATIVE_IDLE_FAULT + NATIVE_IDLE_FRAMES + NATIVE_IDLE_DIAGNOSTIC)
         with self.assertRaisesRegex(ValueError, "unexpected confirmed point"):
-            runner.check_shutdown_fault(NATIVE_IDLE.replace("confirmed timeline 2", "confirmed timeline 1"))
+            runner.check_shutdown_fault(text.replace("confirmed timeline 2", "confirmed timeline 1"))
+
+    def test_rebuild_chain_requires_exact_present_mode_on_every_generation(self):
+        fenced = REBUILD_CHAIN.replace("reacquire proof", "present fences").replace(
+            "generation 2: 640x360", "generation 2: 672x376")
+        for mode in ("FIFO", "MAILBOX", "IMMEDIATE"):
+            with self.subTest(mode=mode):
+                text = fenced.replace("FIFO", mode)
+                self.assertTrue(runner.check_rebuild_chain(text, mode.lower(), PRESENT_FENCES)["frames"])
+                for wrong in ("FIFO", "MAILBOX", "IMMEDIATE", "UNKNOWN", mode + "_EXTRA"):
+                    if wrong == mode:
+                        continue
+                    changed = text.replace(f"generation 2: 672x376, BGRA8_SRGB, 2 images, {mode}",
+                                           f"generation 2: 672x376, BGRA8_SRGB, 2 images, {wrong}")
+                    with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "requested present mode"):
+                        runner.check_rebuild_chain(changed, mode.lower(), PRESENT_FENCES)
+
+    def test_immediate_requires_fences_exact_modes_and_two_resizes(self):
+        chain = REBUILD_CHAIN.replace("reacquire proof", "present fences").replace("FIFO", "IMMEDIATE")
+        chain = chain.replace("generation 2: 640x360", "generation 2: 672x376").replace(
+            "generation 3: 640x360", "generation 3: 704x392")
+        probe = "Vulkan surface IMMEDIATE: yes\nVulkan swapchain create: IMMEDIATE\n"
+        text = chain.replace("Swapchain generation", probe + "Swapchain generation")
+        case = "rebuild-chain-immediate"
+        self.assertTrue(runner.check_case(text, case, 0, PRESENT_FENCES)["frames"])
+        for bad in (text.replace("672x376", "640x360"), text.replace(probe, "", 1),
+                    text.replace("create: IMMEDIATE", "create: FIFO", 1),
+                    text.replace("IMMEDIATE: yes", "IMMEDIATE: no", 1),
+                    text.replace("Released swapchain generation 2: present fences\n", ""),
+                    text.replace("generation 1: present fences", "generation 1: reacquire proof")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 0, PRESENT_FENCES)
+        for retirement in (BASE_WSI, DXGI):
+            with self.subTest(retirement=retirement), self.assertRaises(ValueError):
+                runner.check_case(text, case, 0, retirement)
+
+    def test_immediate_rejection_requires_independent_evidence_and_clean_shutdown(self):
+        case = "rebuild-chain-immediate"
+        fences = "create swapchain: IMMEDIATE needs present fences to release old generations, and this device has none\n"
+        surface = "create swapchain: the surface does not support IMMEDIATE\n"
+        absent = "Vulkan surface IMMEDIATE: no\n"
+        for retirement, text in ((BASE_WSI, fences), (PRESENT_FENCES, absent + surface)):
+            evidence = runner.check_case(text, case, 3, retirement)
+            self.assertTrue(evidence["immediateRejected"])
+            self.assertEqual(evidence["frames"], [])
+            for code in (0, 1, 77):
+                with self.subTest(code=code), self.assertRaises(ValueError):
+                    runner.check_case(text, case, code, retirement)
+            for extra in ("Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO",
+                          "Vulkan swapchain create: IMMEDIATE", "Acquired window image: acquisition 1, generation 1, image 0",
+                          "Presented red: image 0, graphics timeline 1, generation 1, acquisition 1",
+                          "vkGetPhysicalDeviceSurfacePresentModesKHR: GPU (VkResult -1)",
+                          "vkDeviceWaitIdle: device lost (VkResult -4)", "device shutdown: failed",
+                          "device teardown: completion unconfirmed", "Retained Vulkan device until process exit"):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    runner.check_case(text + extra + "\n", case, 3, retirement)
+        for bad in ("", fences, surface, absent + fences, "Vulkan surface IMMEDIATE: yes\n" + surface):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 3, PRESENT_FENCES)
+
+    def test_native_rebuild_requires_matching_creation_and_completed_present_fences(self):
+        def call(name, result=runner.VK_SUCCESS, **fields):
+            args = "".join(f"    {key}: type = {value}\n" for key, value in fields.items())
+            return f"{name}() returns {result}:\n{args}\n"
+
+        def generation(number, handle, old):
+            return (call("vkCreateSwapchainKHR", device="D", surface="W", width=640, height=360,
+                         oldSwapchain=old, pSwapchain=handle, presentMode="VK_PRESENT_MODE_IMMEDIATE_KHR") +
+                    f"Swapchain generation {number}: 640x360, BGRA8_SRGB, 2 images, IMMEDIATE\n")
+
+        def present(number, handle, fence, result=runner.VK_SUCCESS):
+            native = call("vkQueuePresentKHR", result, swapchainCount=1, **{"pSwapchains[0]": handle})
+            if fence:
+                native = native[:-1] + f"    swapchainCount: type = 1\n    pFences[0]: type = {fence}\n\n"
+            frame = number if number < 3 else 3
+            return (native + f"Presented red: image 0, graphics timeline {number}, "
+                    f"generation {frame}, acquisition {number}\n")
+
+        def wait(fence, count=1, wait_all=1):
+            fields = {"pFences[0]": fence}
+            if count == 2:
+                fields["pFences[1]"] = "other"
+            return call("vkWaitForFences", fenceCount=count, waitAll=wait_all, **fields)
+
+        def release(number, handle, fence):
+            reason = "shutdown" if number == 3 else "present fences" if fence else "reacquire proof"
+            settle = wait(fence) + call("vkDestroyFence", fence=fence) if fence else ""
+            return (settle + call("vkDestroySwapchainKHR", swapchain=handle) +
+                    f"Released swapchain generation {number}: {reason}\n")
+
+        # The third generation recycles both handles from the first after its destruction.
+        reset = call("vkResetFences", fenceCount=1, **{"pFences[0]": "A"})
+        second = present(2, "Y", "B")
+        text = (generation(1, "X", "0") + present(1, "X", "A") + generation(2, "Y", "X") +
+                release(1, "X", "A") + second + generation(3, "X", "Y") + release(2, "Y", "B") +
+                present(3, "X", "A") + wait("A") + reset + present(4, "X", "A") + release(3, "X", "A"))
+        frames = [{"generation": n} for n in (1, 2, 3, 3)]
+        marker = "Released swapchain generation 2: present fences\n"
+        stale = "VkResult VK_ERROR_OUT_OF_DATE_KHR (-1000001004)"
+        for mode in ("immediate", "fifo", "mailbox"):
+            def check(log):
+                return runner.check_rebuild_api_dump(log.replace("IMMEDIATE", mode.upper()), mode, frames, PRESENT_FENCES)
+
+            with self.subTest(mode=mode):
+                self.assertEqual(check(text)["presentFences"], ["A", "B", "A", "A"])
+                for fault, bad in (
+                    ("predecessor", text.replace("oldSwapchain: type = X", "oldSwapchain: type = Z")),
+                    ("wrong fence", text.replace(second, present(2, "Y", "A"))),
+                    ("no fence or wait", text.replace(second, present(2, "Y", None)).replace(wait("B"), "")),
+                    ("no reset", text.replace(reset, "")),
+                    ("timeout", text.replace(wait("A"), wait("A").replace(runner.VK_SUCCESS, runner.VK_TIMEOUT), 1)),
+                    ("early release", text.replace(marker, "").replace(second, marker + second)),
+                    ("release before wait", text.replace(marker, "").replace(wait("B"), marker + wait("B"))),
+                    ("out of date", text.replace(second, present(2, "Y", "B", stale))),
+                    ("wait any", text.replace(wait("B"), wait("B", 2, 0))),
+                    ("wrong count", text.replace(wait("B"), wait("B", 2, 1))),
+                    ("wrong semantics", text.replace(wait("B"), wait("B", 1, 0))),
+                ):
+                    with self.subTest(fault=fault), self.assertRaises(ValueError):
+                        check(bad)
+        middle = generation(2, "Y", "X")
+        wrong = middle.replace("VK_PRESENT_MODE_IMMEDIATE_KHR", "VK_PRESENT_MODE_FIFO_KHR")
+        with self.assertRaisesRegex(ValueError, "Native swapchain present mode"):
+            runner.check_rebuild_api_dump(text.replace(middle, wrong), "immediate", frames, PRESENT_FENCES)
+        with self.assertRaises(ValueError):
+            runner.check_rebuild_api_dump(text, "immediate", [], PRESENT_FENCES)
+
+        base = (generation(1, "X", "0") + present(1, "X", None) + generation(2, "Y", "X") +
+                present(2, "Y", None) + generation(3, "Z", "Y") + present(3, "Z", None) +
+                release(1, "X", None) + release(2, "Y", None) + present(4, "Z", None) + release(3, "Z", None))
+        fifo = base.replace("IMMEDIATE", "FIFO")
+        self.assertEqual(runner.check_rebuild_api_dump(fifo, "fifo", frames, BASE_WSI)["presentFences"], [])
+        with self.assertRaises(ValueError):
+            runner.check_rebuild_api_dump(fifo, "fifo", frames, PRESENT_FENCES)
+        with self.assertRaises(ValueError):
+            runner.check_rebuild_api_dump(base, "immediate", frames, BASE_WSI)
 
     def test_rebuild_chain_releases_both_old_generations_from_the_third(self):
         evidence = runner.check_rebuild_chain(REBUILD_CHAIN, "fifo", BASE_WSI)
@@ -219,6 +392,11 @@ class SwapchainChecksTests(unittest.TestCase):
                          ["reacquire proof", "reacquire proof", "shutdown"])
         fenced = REBUILD_CHAIN.replace("reacquire proof", "present fences")
         self.assertFalse(runner.check_rebuild_chain(fenced, "fifo", PRESENT_FENCES)["mailboxRejected"])
+        release = "Released swapchain generation 2: present fences\n"
+        early = fenced.replace(release, "").replace("Acquired window image: acquisition 2",
+                                                    release + "Acquired window image: acquisition 2")
+        with self.assertRaisesRegex(ValueError, "before its last presentation"):
+            runner.check_rebuild_chain(early, "fifo", PRESENT_FENCES)
         for text, retirement, error in (
             (REBUILD_CHAIN.replace("generation 1: reacquire proof", "generation 1: shutdown"), BASE_WSI,
              "by reacquire proof"),
@@ -364,6 +542,80 @@ class SwapchainChecksTests(unittest.TestCase):
             runner.check_case(rejected, "rebuild-chain-mailbox", 1, DXGI)
         with self.assertRaisesRegex(ValueError, "was not rejected"):
             runner.check_case(DXGI_REBUILD_CHAIN, "rebuild-chain-mailbox", 0, DXGI)
+
+    def test_dxgi_native_parameters_follow_each_generation(self):
+        text = DXGI_IMMEDIATE
+        case = "rebuild-chain-immediate"
+        result = runner.check_case(text, case, 0, DXGI)
+        self.assertFalse(result["immediateRejected"])
+        self.assertEqual(len(result["frames"]), 4)
+        present = "DXGI Present: interval 0, flags 512\n"
+        resize = "DXGI ResizeBuffers: 672x376, flags 2048\n"
+        for bad in (text.replace(DXGI_QUERY + "yes\n", ""), DXGI_QUERY + "yes\n" + text,
+                    text.replace("yes", "failed"), text.replace("yes", "no"),
+                    text.replace("IMMEDIATE", "FIFO", 1), text.replace("flags 2048", "flags 0", 1),
+                    text.replace(resize, ""), text.replace(resize, resize.replace("2048", "512")),
+                    text.replace("704x392, flags 2048", "704x392, flags 0"),
+                    text.replace("672x376, flags", "704x392, flags"),
+                    resize + text.replace(resize, ""), text.replace(present, "", 1), text + present,
+                    text.replace(present, present.replace("512", "2048"), 1),
+                    text.replace(present, present.replace("512", "0")),
+                    text.replace(present + "Presented cyan", "DXGI Present: interval 1, flags 0\nPresented cyan"),
+                    DXGI_QUERY + "yes\n" + DXGI_REBUILD_CHAIN.replace("FIFO", "IMMEDIATE")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 0, DXGI)
+        for bad in (DXGI_QUERY + "yes\n" + DXGI_REBUILD_CHAIN,
+                    DXGI_REBUILD_CHAIN.replace("interval 1", "interval 0", 1),
+                    DXGI_REBUILD_CHAIN.replace("flags 0", "flags 2048", 1)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, "rebuild-chain-fifo", 0, DXGI)
+
+    def test_dxgi_rejection_requires_a_negative_tearing_query_and_no_window_work(self):
+        case = "rebuild-chain-immediate"
+        query = DXGI_QUERY + "no\n"
+        reason = "create swapchain: DXGI does not support tearing for IMMEDIATE\n"
+        text = query + reason
+        result = runner.check_case(text, case, 3, DXGI)
+        self.assertTrue(result["immediateRejected"])
+        self.assertEqual(result["frames"], [])
+        for code in (0, 1, 77):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                runner.check_case(text, case, code, DXGI)
+        for bad in ("", reason, query, reason + query, query + text, text.replace("no\n", "yes\n"),
+                    text.replace("no\n", "failed\n"), text + "DXGI CreateSwapChainForHwnd: 640x360, flags 0\n",
+                    text + "DXGI Present: interval 0, flags 512\n", text + DXGI_GENERATION_1,
+                    text + "Acquired window image: acquisition 1, generation 1, image 0\n",
+                    text + "IDXGIFactory5::CheckFeatureSupport: tearing (HRESULT 0x80004005)\n",
+                    text + "ID3D12CommandQueue::Signal: device lost (HRESULT 0x887A0005)\n",
+                    text + "device shutdown: failed\n", text + "Retained D3D12 device until process exit\n",
+                    text + "device lost\n", text + "swapchain teardown: failed\n",
+                    text + "WaitForSingleObject: timed out (HRESULT 0x800705B4)\n"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 3, DXGI)
+
+    def test_dxgi_tearing_rejection_is_not_a_failed_or_successful_presentation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            program = root / "test.exe"
+            program.write_bytes(b"test fixture")
+            log = (DXGI_IDENTITY + DXGI_QUERY + "no\n" +
+                   "create swapchain: DXGI does not support tearing for IMMEDIATE\n" + DXGI_TEARDOWN)
+
+            def run(command, *, stdout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, b"rebuild-chain-immediate\n")
+                stdout.write(log.encode())
+                return subprocess.CompletedProcess(command, 3)
+
+            args = SimpleNamespace(test_program=program, output=root / "run", backend="d3d12", adapter=None,
+                                   timeout=1, api_dump=False, case=None)
+            with mock.patch.object(runner.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.run_checks(args), 0)
+            report = json.loads((args.output / "manifest.json").read_text(encoding="utf-8"))
+            entry, = report["runs"]
+            self.assertEqual((entry["expectedTestExitCode"], entry["testExitCode"]), (3, 3))
+            self.assertTrue(entry["immediateRejected"])
+            self.assertEqual(entry["frames"], [])
 
     def test_strict_d3d12_validation_allows_no_messages(self):
         text = DXGI_IDENTITY + DXGI_TEARDOWN
