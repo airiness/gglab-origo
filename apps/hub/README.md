@@ -25,7 +25,7 @@ the Viewer owns collection and closes its session before returning to the Hub.
 | Viewer / Raster Fixture | Open the two-instance test scene. |
 | Console / GPU adapters | List once, enter an interactive prompt or watch for changes every two seconds. |
 
-### Returning from a console task
+## Returning from a console task
 
 The console belongs to the whole debug session. Keep it open. **List once** prints
 the adapters and returns immediately. For **Interactive**, focus the console and
@@ -43,7 +43,7 @@ Each line accepts up to 80 printable ASCII characters. Backspace edits the line.
 An unsupported character or overflow rejects the entire line at Enter. Ctrl+C
 and end of input still work while the rest of that line is being discarded.
 
-### Launch settings
+## Launch settings
 
 **App backend** and **Adapter** configure the target. Open the adapter list or use
 **Refresh** to query the selected backend. Auto leaves selection to the application.
@@ -81,7 +81,7 @@ cannot be saved or the adapter preview fails. Hover a notice for details.
 | `--window-diagnostics` | Show Hub and Viewer without activation. Log Hub control rectangles, monotonic frame starts in nanoseconds and Viewer window diagnostics. |
 | `--console list`, `--console interactive` or `--console watch` | Run a GPU adapter task directly. Cannot be combined with `--window-diagnostics`. |
 
-### Verification
+## Verification
 
 Run `open-vs.bat all` and `open-vs.bat viewer` with the same VS preset.
 From the repository root, run the matching command below to check both solutions'
