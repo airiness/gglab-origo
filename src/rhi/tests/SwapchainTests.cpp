@@ -7,6 +7,9 @@
 #include <origo/rhi/Surface.h>
 #include <origo/rhi/Swapchain.h>
 
+#if ORIGO_RHI_HAS_D3D12
+#include "D3D12PresentProbe.h"
+#endif
 #if ORIGO_RHI_HAS_VULKAN
 #include "VulkanPresentProbe.h"
 #include "VulkanWaitFaults.h"
@@ -54,11 +57,10 @@ namespace
             const auto extent = resize ? rhi::Extent2D{kClientExtent.width + 32 * generation,
                                                        kClientExtent.height + 16 * generation}
                                        : kClientExtent;
-            // Win32 Vulkan uses the current client extent rather than the requested size.
-            if (resize && !dxgi &&
-                !SetWindowPos(handle, nullptr, 0, 0, static_cast<int>(extent.width),
-                              static_cast<int>(extent.height),
-                              SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+            // Keep the hidden client area and the requested back buffers in sync.
+            if (resize && !SetWindowPos(handle, nullptr, 0, 0, static_cast<int>(extent.width),
+                                        static_cast<int>(extent.height),
+                                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
             {
                 std::cerr << "SetWindowPos: Win32 error " << GetLastError() << '\n';
                 return false;
@@ -185,9 +187,9 @@ namespace
          WindowCancelTest{WindowCancelPoint::Recorded, WindowAfterCancel::Close}},
         {"rebuild-chain-fifo", rhi::PresentMode::Fifo},
         {"rebuild-chain-mailbox", rhi::PresentMode::Mailbox},
+        {"rebuild-chain-immediate", rhi::PresentMode::Immediate},
         {"foreign-objects", ForeignObjectTest{}},
 #if ORIGO_RHI_HAS_VULKAN
-        {"rebuild-chain-immediate", rhi::PresentMode::Immediate},
         {"native-rebuild-collect-error", VulkanWaitFault::RetiredPresentFence},
         {"native-shutdown-device-lost", VulkanWaitFault::ShutdownDeviceIdle},
 #endif
@@ -295,8 +297,14 @@ namespace
 #endif
         auto& queue = device.GetGraphicsQueue();
         const auto* mode = std::get_if<rhi::PresentMode>(&scenario);
+#if ORIGO_RHI_HAS_D3D12
+        if (backend == rhi::BackendKind::D3D12 && mode)
+        {
+            ObserveDxgiPresentation(device);
+        }
+#endif
 #if ORIGO_RHI_HAS_VULKAN
-        if (mode && *mode == rhi::PresentMode::Immediate)
+        if (backend == rhi::BackendKind::Vulkan && mode && *mode == rhi::PresentMode::Immediate)
         {
             ObserveVulkanPresentation();
         }
@@ -419,6 +427,12 @@ namespace
 
 int main(int argc, char** argv)
 {
+#if ORIGO_RHI_HAS_D3D12
+    if (argc == 2 && std::string_view(argv[1]) == "--check-dxgi-presentation")
+    {
+        return static_cast<int>(CheckDxgiPresentation() ? ExitCode::Success : ExitCode::Failure);
+    }
+#endif
     if (argc == 2 && std::string_view(argv[1]) == "--list-cases")
     {
         for (const auto& [name, scenario] : kScenarios)
@@ -472,9 +486,7 @@ int main(int argc, char** argv)
         return RunWindow(backend, adapter, desktop);
     }
 #if ORIGO_RHI_HAS_VULKAN
-    if (backend == rhi::BackendKind::D3D12 &&
-        (std::holds_alternative<VulkanWaitFault>(*scenario) ||
-         std::string_view(argv[1]) == "rebuild-chain-immediate"))
+    if (backend == rhi::BackendKind::D3D12 && std::holds_alternative<VulkanWaitFault>(*scenario))
     {
         std::cerr << "The scenario requires Vulkan.\n";
         return static_cast<int>(ExitCode::InvalidArguments);

@@ -42,8 +42,8 @@ REBUILD_CHAIN_CASES = {"rebuild-chain-fifo": "fifo", "rebuild-chain-mailbox": "m
 CANCELLATION_CASES = {f"cancel-{point}-{after}": (point, after)
                       for point in ("acquire", "record") for after in ("continue", "rebuild", "close")}
 FOREIGN_OBJECTS = "foreign-objects"
-CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS, *NATIVE_WAIT_FAULTS)
-DXGI_CASES = (*CANCELLATION_CASES, "rebuild-chain-fifo", "rebuild-chain-mailbox", FOREIGN_OBJECTS)
+DXGI_CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS)
+CASES = (*DXGI_CASES, *NATIVE_WAIT_FAULTS)
 DXGI_RETIREMENT = "DXGI queue tail"
 
 RETAINED = r"Retained (?:Vulkan|D3D12) (\w+) until process exit"
@@ -60,6 +60,12 @@ IMMEDIATE_SURFACE_UNSUPPORTED = "create swapchain: the surface does not support 
 SURFACE_PROBE = r"Vulkan surface IMMEDIATE: (.+)"
 CREATE_PROBE = r"Vulkan swapchain create: (.+)"
 DXGI_MAILBOX_REJECTED = "DXGI rejected MAILBOX"
+DXGI_NO_TEARING = "create swapchain: DXGI does not support tearing for IMMEDIATE"
+DXGI_QUERY = "DXGI CheckFeatureSupport: PRESENT_ALLOW_TEARING "
+DXGI_CALL = r"DXGI (?:CheckFeatureSupport|CreateSwapChainForHwnd|ResizeBuffers|Present): .*"
+# DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING and DXGI_PRESENT_ALLOW_TEARING are different SDK flags.
+DXGI_CHAIN_TEARING = 0x800
+DXGI_PRESENT_TEARING = 0x200
 DXGI_REACQUIRED = "DXGI cancellation: same back buffer reacquired without Present"
 CANCELLATION_PASSED = r"Window cancellation test passed: (\d+) cleanup submissions"
 RECORD_RETURN = "Cancel test after record: returning the image with the recorded list"
@@ -213,12 +219,78 @@ def expected_mailbox_rejection(text, retirement):
 
 
 def expected_immediate_rejection(text, retirement):
+    if retirement == DXGI_RETIREMENT:
+        return DXGI_NO_TEARING if lines(text, re.escape(DXGI_QUERY + "no")) else None
     if retirement.startswith("base WSI ("):
         return IMMEDIATE_NEEDS_PRESENT_FENCES
     probes = lines(text, SURFACE_PROBE)
     if probes and probes[0][1] == "no":
         return IMMEDIATE_SURFACE_UNSUPPORTED
     return None
+
+
+def check_dxgi_rebuild(text, mode):
+    calls = lines(text, DXGI_CALL)
+    errors = lines(text, r"(?:create swapchain|rebuild swapchain|device shutdown|swapchain shutdown|"
+                         r"(?:IDXGI|ID3D12)\w+::\w+): .+")
+    require(not re.search(r"^(?:device lost|device teardown:|swapchain teardown:)|\(HRESULT 0x[89A-F]",
+                          text, re.MULTILINE | re.IGNORECASE), "DXGI device or teardown failure")
+    immediate = mode == "immediate"
+    if immediate and expected_immediate_rejection(text, DXGI_RETIREMENT):
+        require([call[0] for call in calls] == [DXGI_QUERY + "no"] and
+                [error[0] for error in errors] == [DXGI_NO_TEARING] and calls[0].start() < errors[0].start() and
+                not re.search(r"^(?:Swapchain generation|Acquired window image|Presented |Present out of date|"
+                              r"Released swapchain generation|cleanup:|Rebuild chain test:|DXGI Present status:)",
+                              text, re.MULTILINE),
+                "IMMEDIATE rejection requires a negative tearing query and no window work")
+        return {"immediateRejected": True, "reason": DXGI_NO_TEARING, "frames": [],
+                "dxgiCalls": [calls[0][0]]}
+
+    evidence = check_rebuild_chain(text, mode, DXGI_RETIREMENT)
+    require(not errors, "DXGI rebuild reported a native or swapchain error")
+    if mode == "mailbox":
+        require(not calls and not read_presentations(text), "MAILBOX reached DXGI instead of failing before the query")
+        return evidence
+
+    records = lines(text, SWAPCHAIN)
+    frames = evidence["frames"]
+    require(len(records) == 3 and all(m["format"] == "RGBA8_UNORM" and m["image_count"] == "2" for m in records),
+            "Expected three two-buffer DXGI generations")
+    require(len(calls) == int(immediate) + len(records) + len(frames), "Unexpected DXGI call count")
+    require(len(lines(text, r"Swapchain generation .*")) == len(records), "Malformed DXGI generation record")
+    # Match the forwarded calls to their RHI events, not just to the requested mode.
+    chain_flags = DXGI_CHAIN_TEARING if immediate else 0
+    interval, flags = (0, DXGI_PRESENT_TEARING) if immediate else (1, 0)
+    native = iter(calls)
+    start = 0
+    if immediate:
+        query = next(native)
+        require(query[0] == DXGI_QUERY + "yes", "IMMEDIATE requires a successful DXGI tearing query")
+        start = query.end()
+    releases = read_releases(text)
+    images = lines(text, ACQUIRED)
+    reports = lines(text, PRESENTED)
+    require(len(reports) == len(frames), "DXGI did not present every acquired image")
+    index = 0
+    for generation, record in enumerate(records, 1):
+        name = "CreateSwapChainForHwnd" if generation == 1 else "ResizeBuffers"
+        call = next(native)
+        expected = f"DXGI {name}: {record['width']}x{record['height']}, flags {chain_flags}"
+        require(start <= call.start() < record.start() and call[0] == expected,
+                f"Generation {generation} did not use {expected} after retiring its predecessor")
+        start = record.end()
+        while index < len(frames) and frames[index]["generation"] == generation:
+            call = next(native)
+            require(start <= images[index].start() < call.start() < reports[index].start() and
+                    call[0] == f"DXGI Present: interval {interval}, flags {flags}",
+                    f"Wrong DXGI Present call for acquisition {frames[index]['acquisition']}")
+            start = reports[index].end()
+            index += 1
+        require(start <= releases[generation].start(), "DXGI released a generation before its last present")
+        start = releases[generation].end()
+    require(index == len(frames), "DXGI presented an image from the wrong generation")
+    evidence["dxgiCalls"] = [call[0] for call in calls]
+    return evidence
 
 
 def check_immediate(text, retirement):
@@ -333,9 +405,11 @@ def check_rebuild_fault(text, retirement):
     return evidence
 
 def expected_exit_code(case, text=None, retirement=None):
+    if retirement == DXGI_RETIREMENT and case == "rebuild-chain-mailbox":
+        return 0  # The DXGI test program reports its MAILBOX rejection as a pass.
     if case in ("rebuild-chain-mailbox", IMMEDIATE):
         if text is None:
-            return None  # Decided by present fences and the surface's supported modes.
+            return None  # Decided by this run's native capability evidence.
         if case == IMMEDIATE:
             return MODE_REJECTED if expected_immediate_rejection(text, retirement) else 0
         return int(expected_mailbox_rejection(text, retirement) is not None)
@@ -346,14 +420,15 @@ def check_case(text, case, exit_code, retirement):
     require(case in CASES, f"Unknown swapchain test case: {case}")
     dxgi = retirement == DXGI_RETIREMENT
     require(not dxgi or case in DXGI_CASES, f"{case} requires the Vulkan backend")
-    # The DXGI test program reports its MAILBOX rejection as a pass.
-    expected = 0 if dxgi else expected_exit_code(case, text, retirement)
+    expected = expected_exit_code(case, text, retirement)
     require(exit_code == expected, f"Expected test exit {expected}, got {exit_code}")
 
     if case in CANCELLATION_CASES and dxgi:
         evidence = check_dxgi_cancellation(text, *CANCELLATION_CASES[case])
     elif case in CANCELLATION_CASES:
         evidence = check_cancellation(text, *CANCELLATION_CASES[case], retirement)
+    elif dxgi and case in REBUILD_CHAIN_CASES:
+        evidence = check_dxgi_rebuild(text, REBUILD_CHAIN_CASES[case])
     elif case == IMMEDIATE:
         evidence = check_immediate(text, retirement)
     elif case in REBUILD_CHAIN_CASES:
@@ -538,8 +613,9 @@ def run_checks(args):
     require(not unavailable, f"This build of the test program does not offer {', '.join(unavailable)}")
     # Native wait cases are explicit in the strict runner. The rebuild case needs present fences.
     args.case = args.case or [case for case in available if case not in NATIVE_WAIT_FAULTS]
+    retirement = DXGI_RETIREMENT if d3d12 else None
     cases = {case: {"arguments": scenario_arguments(case, args),
-                    "expectedTestExitCode": 0 if d3d12 else expected_exit_code(case)} for case in offered}
+                    "expectedTestExitCode": expected_exit_code(case, retirement=retirement)} for case in offered}
     layer_environments = {D3D12_VALIDATION: {D3D12_DEBUG_ENV: "1"}} if d3d12 else None
     return run_suite(args, args.test_program, "rhi-swapchain-checks", cases, run_case, "testExitCode",
                      layer_environments=layer_environments)

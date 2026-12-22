@@ -112,22 +112,32 @@ Presented cyan: image 0, graphics timeline 2, generation 1, acquisition 9
 Released swapchain generation 1: shutdown
 """
 DXGI_REBUILD_CHAIN = """\
+DXGI CreateSwapChainForHwnd: 640x360, flags 0
 Swapchain generation 1: 640x360, RGBA8_UNORM, 2 images, FIFO
 Acquired window image: acquisition 1, generation 1, image 0
+DXGI Present: interval 1, flags 0
 Presented red: image 0, graphics timeline 1, generation 1, acquisition 1
 Released swapchain generation 1: DXGI queue tail
+DXGI ResizeBuffers: 672x376, flags 0
 Swapchain generation 2: 672x376, RGBA8_UNORM, 2 images, FIFO
 Acquired window image: acquisition 2, generation 2, image 0
+DXGI Present: interval 1, flags 0
 Presented red: image 0, graphics timeline 2, generation 2, acquisition 2
 Released swapchain generation 2: DXGI queue tail
+DXGI ResizeBuffers: 704x392, flags 0
 Swapchain generation 3: 704x392, RGBA8_UNORM, 2 images, FIFO
 Rebuild chain test: generations 1 and 2 presented once before rebuilding to generation 3
 Acquired window image: acquisition 3, generation 3, image 0
+DXGI Present: interval 1, flags 0
 Presented red: image 0, graphics timeline 3, generation 3, acquisition 3
 Acquired window image: acquisition 4, generation 3, image 1
+DXGI Present: interval 1, flags 0
 Presented cyan: image 1, graphics timeline 4, generation 3, acquisition 4
 Released swapchain generation 3: shutdown
 """
+DXGI_QUERY = "DXGI CheckFeatureSupport: PRESENT_ALLOW_TEARING "
+DXGI_IMMEDIATE = DXGI_QUERY + "yes\n" + DXGI_REBUILD_CHAIN.replace("FIFO", "IMMEDIATE").replace(
+    "interval 1, flags 0", "interval 0, flags 512").replace(", flags 0", ", flags 2048")
 
 
 class SwapchainChecksTests(unittest.TestCase):
@@ -457,6 +467,80 @@ class SwapchainChecksTests(unittest.TestCase):
             runner.check_case(rejected, "rebuild-chain-mailbox", 1, DXGI)
         with self.assertRaisesRegex(ValueError, "was not rejected"):
             runner.check_case(DXGI_REBUILD_CHAIN, "rebuild-chain-mailbox", 0, DXGI)
+
+    def test_dxgi_native_parameters_follow_each_generation(self):
+        text = DXGI_IMMEDIATE
+        case = "rebuild-chain-immediate"
+        result = runner.check_case(text, case, 0, DXGI)
+        self.assertFalse(result["immediateRejected"])
+        self.assertEqual(len(result["frames"]), 4)
+        present = "DXGI Present: interval 0, flags 512\n"
+        resize = "DXGI ResizeBuffers: 672x376, flags 2048\n"
+        for bad in (text.replace(DXGI_QUERY + "yes\n", ""), DXGI_QUERY + "yes\n" + text,
+                    text.replace("yes", "failed"), text.replace("yes", "no"),
+                    text.replace("IMMEDIATE", "FIFO", 1), text.replace("flags 2048", "flags 0", 1),
+                    text.replace(resize, ""), text.replace(resize, resize.replace("2048", "512")),
+                    text.replace("704x392, flags 2048", "704x392, flags 0"),
+                    text.replace("672x376, flags", "704x392, flags"),
+                    resize + text.replace(resize, ""), text.replace(present, "", 1), text + present,
+                    text.replace(present, present.replace("512", "2048"), 1),
+                    text.replace(present, present.replace("512", "0")),
+                    text.replace(present + "Presented cyan", "DXGI Present: interval 1, flags 0\nPresented cyan"),
+                    DXGI_QUERY + "yes\n" + DXGI_REBUILD_CHAIN.replace("FIFO", "IMMEDIATE")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 0, DXGI)
+        for bad in (DXGI_QUERY + "yes\n" + DXGI_REBUILD_CHAIN,
+                    DXGI_REBUILD_CHAIN.replace("interval 1", "interval 0", 1),
+                    DXGI_REBUILD_CHAIN.replace("flags 0", "flags 2048", 1)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, "rebuild-chain-fifo", 0, DXGI)
+
+    def test_dxgi_rejection_requires_a_negative_tearing_query_and_no_window_work(self):
+        case = "rebuild-chain-immediate"
+        query = DXGI_QUERY + "no\n"
+        reason = "create swapchain: DXGI does not support tearing for IMMEDIATE\n"
+        text = query + reason
+        result = runner.check_case(text, case, 3, DXGI)
+        self.assertTrue(result["immediateRejected"])
+        self.assertEqual(result["frames"], [])
+        for code in (0, 1, 77):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                runner.check_case(text, case, code, DXGI)
+        for bad in ("", reason, query, reason + query, query + text, text.replace("no\n", "yes\n"),
+                    text.replace("no\n", "failed\n"), text + "DXGI CreateSwapChainForHwnd: 640x360, flags 0\n",
+                    text + "DXGI Present: interval 0, flags 512\n", text + DXGI_GENERATION_1,
+                    text + "Acquired window image: acquisition 1, generation 1, image 0\n",
+                    text + "IDXGIFactory5::CheckFeatureSupport: tearing (HRESULT 0x80004005)\n",
+                    text + "ID3D12CommandQueue::Signal: device lost (HRESULT 0x887A0005)\n",
+                    text + "device shutdown: failed\n", text + "Retained D3D12 device until process exit\n",
+                    text + "device lost\n", text + "swapchain teardown: failed\n",
+                    text + "WaitForSingleObject: timed out (HRESULT 0x800705B4)\n"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 3, DXGI)
+
+    def test_dxgi_tearing_rejection_is_not_a_failed_or_successful_presentation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            program = root / "test.exe"
+            program.write_bytes(b"test fixture")
+            log = (DXGI_IDENTITY + DXGI_QUERY + "no\n" +
+                   "create swapchain: DXGI does not support tearing for IMMEDIATE\n" + DXGI_TEARDOWN)
+
+            def run(command, *, stdout, **kwargs):
+                if command[-1] == "--list-cases":
+                    return subprocess.CompletedProcess(command, 0, b"rebuild-chain-immediate\n")
+                stdout.write(log.encode())
+                return subprocess.CompletedProcess(command, 3)
+
+            args = SimpleNamespace(test_program=program, output=root / "run", backend="d3d12", adapter=None,
+                                   timeout=1, api_dump=False, case=None)
+            with mock.patch.object(runner.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.run_checks(args), 0)
+            report = json.loads((args.output / "manifest.json").read_text(encoding="utf-8"))
+            entry, = report["runs"]
+            self.assertEqual((entry["expectedTestExitCode"], entry["testExitCode"]), (3, 3))
+            self.assertTrue(entry["immediateRejected"])
+            self.assertEqual(entry["frames"], [])
 
     def test_strict_d3d12_validation_allows_no_messages(self):
         text = DXGI_IDENTITY + DXGI_TEARDOWN

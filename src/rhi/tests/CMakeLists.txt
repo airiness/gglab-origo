@@ -380,8 +380,17 @@ if(WIN32)
     else()
         origo_exclude_sources(${origo_vulkan_swapchain_test_sources})
     endif()
+    set(origo_dxgi_swapchain_test_sources
+        D3D12PresentationTests.cpp
+        D3D12PresentProbe.cpp
+        D3D12PresentProbe.h
+    )
     if(ORIGO_ENABLE_D3D12)
+        target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_dxgi_swapchain_test_sources})
+        origo_include_rhi_internals(origo-rhi-swapchain-tests)
         origo_deploy_agility_sdk(origo-rhi-swapchain-tests)
+    else()
+        origo_exclude_sources(${origo_dxgi_swapchain_test_sources})
     endif()
     set_property(TARGET origo-rhi-swapchain-tests PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo-rhi-swapchain-tests .)
@@ -399,6 +408,11 @@ if(WIN32)
             set_tests_properties("${name}" PROPERTIES LABELS extended
                 SKIP_RETURN_CODE ${origoNoAdapterExitCode} TIMEOUT 45)
         endfunction()
+        if(ORIGO_ENABLE_D3D12)
+            add_test(NAME origo-rhi-d3d12-presentation
+                COMMAND origo-rhi-swapchain-tests --check-dxgi-presentation)
+            set_tests_properties(origo-rhi-d3d12-presentation PROPERTIES LABELS core)
+        endif()
         # Without the deployed Debug Layer the D3D12 entries check the logs only.
         set(d3d12_validation)
         if(NOT ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
@@ -427,7 +441,7 @@ if(WIN32)
         foreach(scenario IN ITEMS
                 cancel-acquire-continue cancel-acquire-rebuild cancel-acquire-close
                 cancel-record-continue cancel-record-rebuild cancel-record-close
-                rebuild-chain-fifo rebuild-chain-mailbox foreign-objects)
+                rebuild-chain-fifo rebuild-chain-mailbox rebuild-chain-immediate foreign-objects)
             if(ORIGO_ENABLE_VULKAN)
                 origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
             endif()
@@ -437,7 +451,7 @@ if(WIN32)
             endif()
         endforeach()
         if(ORIGO_ENABLE_VULKAN)
-            foreach(scenario IN ITEMS rebuild-chain-immediate native-rebuild-collect-error native-shutdown-device-lost)
+            foreach(scenario IN ITEMS native-rebuild-collect-error native-shutdown-device-lost)
                 origo_add_swapchain_test("origo-rhi-swapchain-${scenario}" "${scenario}")
             endforeach()
         endif()

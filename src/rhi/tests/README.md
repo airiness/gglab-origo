@@ -59,8 +59,10 @@ for the build, Core and Extended selections and acceptance recipes.
   two Vulkan wait fault scenarios, in every build configuration. The retired
   present-fence scenario needs present fences and is skipped otherwise.
   `origo-rhi-d3d12-swapchain-*` cover the same six cancellation scenarios, FIFO
-  rebuild, MAILBOX rejection and object ownership, and check their logs through
-  the same runner.
+  and IMMEDIATE rebuilds, MAILBOX rejection and object ownership. The CPU-only
+  `origo-rhi-d3d12-presentation` checks the DXGI capability query and creation
+  arguments with controlled COM results, including an unsupported feature, a
+  failed query and device removal.
 - **Window lifecycle.** `origo-rhi-window-clear-<backend>` and
   `origo-rhi-window-triangle-<backend>` drive a Win32 window on a temporary
   desktop without switching the input desktop. See
@@ -362,6 +364,23 @@ corresponding creation diagnostic, child exit 3 and no window work. The
 manifest reports `immediateRejected: true` with a reason and zero frames;
 this is not evidence of successful presentation. A query or shutdown
 failure is not an expected rejection.
+
+For the DXGI comparison, deploy the Debug Layer and use the same adapter
+for both chains:
+
+```powershell
+python src/rhi/tests/run_swapchain_checks.py --backend d3d12 --case rebuild-chain-fifo --case rebuild-chain-immediate --case rebuild-chain-mailbox --output build/runs/dxgi
+```
+
+Add `--adapter luid:<16 hex digits>` to pin the device. A test-only COM
+observer forwards calls to the selected device's factory and swapchain.
+The reader checks the arguments in `dxgiCalls` against each generation,
+acquisition, present and queue-tail release. FIFO must skip the tearing
+query and present with `(1, 0)`. IMMEDIATE requires a positive tearing
+query, `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` at creation and both resizes,
+and `(0, DXGI_PRESENT_ALLOW_TEARING)` on every present. A negative query
+requires the matching creation error, exit 3 and zero frames, as above.
+MAILBOX must fail before the query. None of these checks measures scanout.
 
 To run one scenario without the runner, for example on a specific D3D12
 adapter:

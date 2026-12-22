@@ -21,6 +21,56 @@ namespace origo::rhi::d3d12
                    extent.height <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
         }
 
+        struct PresentConfig
+        {
+            PresentMode mode;
+            UINT swapchainFlags;
+            UINT syncInterval;
+            UINT presentFlags;
+            const char* swapchainContext;
+            const char* presentContext;
+        };
+
+        std::variant<PresentConfig, RhiError> SelectPresentation(Device& owner, PresentMode mode)
+        {
+            constexpr const char* operation = "create swapchain";
+            switch (mode)
+            {
+            case PresentMode::Fifo:
+                return PresentConfig{.mode = mode,
+                                     .swapchainFlags = 0,
+                                     .syncInterval = 1,
+                                     .presentFlags = 0,
+                                     .swapchainContext = "DXGI FIFO swapchain",
+                                     .presentContext = "DXGI FIFO present"};
+            case PresentMode::Mailbox:
+                return detail::UsageError(operation, "DXGI swapchains do not support MAILBOX");
+            case PresentMode::Immediate:
+                break;
+            default:
+                return detail::UsageError(operation, "unknown present mode");
+            }
+
+            BOOL supported = FALSE;
+            const auto result = owner.instance.factory->CheckFeatureSupport(
+                DXGI_FEATURE_PRESENT_ALLOW_TEARING, &supported, sizeof(supported));
+            if (FAILED(result))
+            {
+                return owner.Error("IDXGIFactory5::CheckFeatureSupport",
+                                   "DXGI_FEATURE_PRESENT_ALLOW_TEARING", result);
+            }
+            if (!supported)
+            {
+                return RhiError{operation, "DXGI does not support tearing for IMMEDIATE"};
+            }
+            return PresentConfig{.mode = mode,
+                                 .swapchainFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
+                                 .syncInterval = 0,
+                                 .presentFlags = DXGI_PRESENT_ALLOW_TEARING,
+                                 .swapchainContext = "DXGI IMMEDIATE swapchain",
+                                 .presentContext = "DXGI IMMEDIATE present"};
+        }
+
         struct BackBuffer
         {
             ComPtr<ID3D12Resource> resource;
@@ -30,7 +80,9 @@ namespace origo::rhi::d3d12
 
         struct WindowSwapchain final : detail::SwapchainBackend
         {
-            explicit WindowSwapchain(Device& owner) : owner(owner) {}
+            WindowSwapchain(Device& owner, PresentConfig present) : owner(owner), present(present)
+            {
+            }
             ~WindowSwapchain() override;
 
             SwapchainInfo GetInfo() const override { return info; }
@@ -59,13 +111,14 @@ namespace origo::rhi::d3d12
             void ReleaseBuffers(const char* reason = nullptr);
 
             Device& owner;
+            const PresentConfig present;
             ComPtr<IDXGISwapChain3> swapchain;
             ComPtr<ID3D12Fence> tail;
             HANDLE tailEvent = nullptr;
             uint64_t tailValue = 0;
             std::array<BackBuffer, kBufferCount> buffers;
             ComPtr<ID3D12DescriptorHeap> views;
-            SwapchainInfo info{{}, kBufferCount, TextureFormat::Rgba8Unorm, PresentMode::Fifo, 0};
+            SwapchainInfo info{{}, kBufferCount, TextureFormat::Rgba8Unorm, present.mode, 0};
             std::optional<RhiError> failure;
         };
 
@@ -182,10 +235,10 @@ namespace origo::rhi::d3d12
         std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
         WindowSwapchain::Present(uint32_t, detail::QueueProgress&)
         {
-            const auto result = swapchain->Present(1, 0);
+            const auto result = swapchain->Present(present.syncInterval, present.presentFlags);
             if (FAILED(result))
             {
-                failure = owner.Error("IDXGISwapChain::Present", "DXGI FIFO present", result);
+                failure = owner.Error("IDXGISwapChain::Present", present.presentContext, result);
                 // DXGI does not lend an acquire semaphore or require a return submission.
                 return detail::NativePresentError{*failure, true};
             }
@@ -260,11 +313,12 @@ namespace origo::rhi::d3d12
                 return std::move(*error);
             }
             ReleaseBuffers("DXGI queue tail");
-            const auto result =
-                swapchain->ResizeBuffers(kBufferCount, extent.width, extent.height, kFormat, 0);
+            const auto result = swapchain->ResizeBuffers(kBufferCount, extent.width, extent.height,
+                                                         kFormat, present.swapchainFlags);
             if (FAILED(result))
             {
-                failure = owner.Error("IDXGISwapChain::ResizeBuffers", "DXGI swapchain", result);
+                failure =
+                    owner.Error("IDXGISwapChain::ResizeBuffers", present.swapchainContext, result);
                 return *failure;
             }
             if (auto error = LoadBuffers(extent))
@@ -279,24 +333,17 @@ namespace origo::rhi::d3d12
     std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
     Device::CreateSwapchain(detail::SurfaceBackend& surface, const SwapchainDesc& desc)
     {
-        constexpr const char* operation = "create swapchain";
-        switch (desc.presentMode)
-        {
-        case PresentMode::Fifo:
-            break;
-        case PresentMode::Mailbox:
-            return detail::UsageError(operation, "DXGI swapchains support FIFO only");
-        case PresentMode::Immediate:
-            return RhiError{operation, "the D3D12 backend does not implement IMMEDIATE"};
-        default:
-            return detail::UsageError(operation, "unknown present mode");
-        }
         if (!desc.extent.width || !desc.extent.height || !FitsBackBuffer(desc.extent))
         {
-            return detail::UsageError(operation, "unsupported swapchain extent");
+            return detail::UsageError("create swapchain", "unsupported swapchain extent");
+        }
+        auto selected = SelectPresentation(*this, desc.presentMode);
+        if (auto* error = std::get_if<RhiError>(&selected))
+        {
+            return std::move(*error);
         }
 
-        auto state = std::make_unique<WindowSwapchain>(*this);
+        auto state = std::make_unique<WindowSwapchain>(*this, std::get<PresentConfig>(selected));
         const HWND window = static_cast<const Surface&>(surface).window;
         const DXGI_SWAP_CHAIN_DESC1 native{.Width = desc.extent.width,
                                            .Height = desc.extent.height,
@@ -306,13 +353,15 @@ namespace origo::rhi::d3d12
                                            .BufferCount = kBufferCount,
                                            .Scaling = DXGI_SCALING_STRETCH,
                                            .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                                           .AlphaMode = DXGI_ALPHA_MODE_IGNORE};
+                                           .AlphaMode = DXGI_ALPHA_MODE_IGNORE,
+                                           .Flags = state->present.swapchainFlags};
         ComPtr<IDXGISwapChain1> created;
         auto result = instance.factory->CreateSwapChainForHwnd(graphics.queue.Get(), window,
                                                                &native, nullptr, nullptr, &created);
         if (FAILED(result))
         {
-            return Error("IDXGIFactory2::CreateSwapChainForHwnd", "DXGI FIFO swapchain", result);
+            return Error("IDXGIFactory2::CreateSwapChainForHwnd", state->present.swapchainContext,
+                         result);
         }
         result = created.As(&state->swapchain);
         if (FAILED(result))
