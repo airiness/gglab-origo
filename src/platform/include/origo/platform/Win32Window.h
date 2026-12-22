@@ -2,6 +2,7 @@
 
 #include <origo/platform/WindowEvent.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <span>
@@ -59,6 +60,9 @@ namespace origo::platform
         // Returns for queued input or when the optional timeout in milliseconds expires.
         [[nodiscard]] std::optional<WindowError>
         WaitForEvents(std::optional<uint32_t> timeoutMs = {});
+        // Preserve fractional milliseconds for the timer. An empty timeout waits indefinitely.
+        [[nodiscard]] std::optional<WindowError>
+        WaitForEventsWithTimeout(std::optional<std::chrono::nanoseconds> timeout);
 
     private:
         struct Impl;

@@ -86,10 +86,17 @@ namespace origo::render::detail
         void MergeFree() noexcept;
         void FinishEdit() noexcept;
 
+        [[nodiscard]] MaterialMapCounts* Counts() const noexcept
+        {
+#if defined(ORIGO_DISABLE_PROFILING)
+            return nullptr;
+#else
+            return m_Counts ? &*m_Counts : nullptr;
+#endif
+        }
+
 #if !defined(ORIGO_DISABLE_PROFILING)
         mutable std::optional<MaterialMapCounts> m_Counts;
-#else
-        static constexpr MaterialMapCounts* m_Counts = nullptr;
 #endif
         std::vector<Segment> m_Segments;
         uint32_t m_HighWater = 0;

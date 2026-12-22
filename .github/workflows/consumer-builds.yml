@@ -21,6 +21,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check Develop configuration without graphics dependencies
+        shell: bash
+        run: |
+          args=(-S . -B build/develop -DCMAKE_BUILD_TYPE=Develop -DCMAKE_CONFIGURATION_TYPES=Develop
+                -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF -DBUILD_TESTING=OFF)
+          if cmake "${args[@]}" -DCMAKE_CXX_FLAGS_DEVELOP= > develop.log 2>&1; then
+            echo "Develop accepted empty C++ flags" >&2
+            exit 1
+          fi
+          grep -F "CMAKE_CXX_FLAGS_DEVELOP is empty" develop.log
+          cmake --fresh "${args[@]}" "-DCMAKE_USER_MAKE_RULES_OVERRIDE_CXX=$PWD/cmake/Develop.cmake"
+
       - name: Check standalone frame pacing without graphics or profiling
         shell: bash
         run: |

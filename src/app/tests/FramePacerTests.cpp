@@ -51,6 +51,8 @@ namespace
             const auto done = kStart + 3ms;
             const auto next = pacer.Plan(done, kContinuous);
             Check(next, false, kNext, "Work time added to the frame period");
+            Require(EventWaitTimeout(done, next.wakeDeadline) == kPeriod<60> - 3ms,
+                    "Remaining wait lost the fractional millisecond");
             Require(EventWaitTimeoutMs(done, next.wakeDeadline) == 14u, "Wrong remaining wait");
             if (moving)
             {
@@ -58,6 +60,9 @@ namespace
                 {
                     Check(pacer.Plan(kStart + elapsed, kContinuous), false, kNext,
                           "An input wake moved the deadline");
+                    Require(EventWaitTimeout(kStart + elapsed, next.wakeDeadline) ==
+                                kPeriod<60> - elapsed,
+                            "An input wake lost the remaining clock ticks");
                 }
             }
             Check(pacer.Plan(kNext - kTick, kContinuous), false, kNext, "Rounded down at 60 Hz");
@@ -207,6 +212,11 @@ namespace
 
     void CheckEventTimeouts()
     {
+        Require(!EventWaitTimeout(kStart, std::nullopt) &&
+                    EventWaitTimeout(kStart, kStart - kTick) == 0ns &&
+                    EventWaitTimeout(kStart, kStart) == 0ns &&
+                    EventWaitTimeout(kStart, kStart + kTick) == kTick,
+                "Incorrect idle, expired or single-tick wait");
         Require(!EventWaitTimeoutMs(kStart, std::nullopt), "Idle wait should be indefinite");
         Require(EventWaitTimeoutMs(kStart, kStart - kTick) == 0u &&
                     EventWaitTimeoutMs(kStart, kStart) == 0u,
@@ -220,6 +230,10 @@ namespace
 
         constexpr auto kMaxFiniteMs = std::numeric_limits<uint32_t>::max() - 1;
         const auto firstChunk = kStart + std::chrono::milliseconds{kMaxFiniteMs};
+        Require(EventWaitTimeout(FrameTime::min(), FrameTime::max()) == firstChunk - kStart &&
+                    EventWaitTimeout(kStart, firstChunk + kTick) == firstChunk - kStart &&
+                    EventWaitTimeout(firstChunk, firstChunk + kTick) == kTick,
+                "Precise wait overflowed or lost the final tick");
         Require(EventWaitTimeoutMs(kStart, firstChunk) == kMaxFiniteMs &&
                     EventWaitTimeoutMs(kStart, firstChunk + kTick) == kMaxFiniteMs &&
                     EventWaitTimeoutMs(firstChunk, firstChunk + kTick) == 1u,

@@ -292,10 +292,10 @@ namespace origo::hub
                     }
 
                     const auto next = schedule.Plan(Clock::now(), minimized);
-                    const auto timeout = app::EventWaitTimeoutMs(Clock::now(), next.wakeDeadline);
-                    if (timeout != 0)
+                    const auto timeout = app::EventWaitTimeout(Clock::now(), next.wakeDeadline);
+                    if (timeout != Clock::duration::zero())
                     {
-                        window.WaitForEvents(timeout);
+                        window.WaitForEventsWithTimeout(timeout);
                     }
                 }
             }

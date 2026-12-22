@@ -10,6 +10,6 @@ target_sources(origo_platform PUBLIC
         include/origo/platform/Win32Window.h
         include/origo/platform/WindowEvent.h)
 if(WIN32)
-    target_sources(origo_platform PRIVATE win32/ConsoleInput.cpp win32/Win32Window.cpp)
+    target_sources(origo_platform PRIVATE win32/ConsoleInput.cpp win32/EventWait.h win32/Win32Window.cpp)
 endif()
 origo_source_tree(origo_platform .)

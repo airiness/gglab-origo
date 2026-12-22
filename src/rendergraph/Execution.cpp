@@ -237,9 +237,9 @@ namespace origo::rendergraph::detail
             {
                 return SynchronizationError(*error);
             }
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                m_Counts->baseBarriers = std::get<SynchronizationPlan>(syncResult).barriers.size();
+                counts->baseBarriers = std::get<SynchronizationPlan>(syncResult).barriers.size();
             }
             std::vector<CaptureStorage> captureStorage;
             if (m_CapturePool)
@@ -272,9 +272,9 @@ namespace origo::rendergraph::detail
                 }
             }
             auto& sync = std::get<SynchronizationPlan>(syncResult);
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                m_Counts->resolvedBarriers = sync.barriers.size();
+                counts->resolvedBarriers = sync.barriers.size();
             }
             for (auto& lease : m_Leases)
             {
@@ -360,9 +360,9 @@ namespace origo::rendergraph::detail
             {
                 RecordException(nullptr);
             }
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                m_Counts->passes = batch.m_Recording->run.passes.size();
+                counts->passes = batch.m_Recording->run.passes.size();
             }
             if (batch.m_Failure)
             {
@@ -392,9 +392,9 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(error));
             }
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                ++m_Counts->draws;
+                ++counts->draws;
             }
             auto& command = m_Batch->m_Recording->run.commands.emplace_back(
                 RecordedCommand{m_Pass, std::string(name), arguments, {token.m_Access}});
@@ -419,17 +419,17 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(error));
             }
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                ++m_Counts->dispatches;
+                ++counts->dispatches;
                 const auto count = core::TryMultiply(uint64_t{groups[0]} * groups[1], groups[2]);
                 if (count)
                 {
-                    m_Counts->dispatchGroups.Add(*count);
+                    counts->dispatchGroups.Add(*count);
                 }
                 else
                 {
-                    m_Counts->dispatchGroups.MarkOverflow();
+                    counts->dispatchGroups.MarkOverflow();
                 }
             }
             auto& command = m_Batch->m_Recording->run.commands.emplace_back(
@@ -474,9 +474,9 @@ namespace origo::rendergraph::detail
             {
                 return Fail(std::move(error));
             }
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                m_Counts->bufferCopyBytes.Add(region.sizeBytes);
+                counts->bufferCopyBytes.Add(region.sizeBytes);
             }
             m_Read[source.m_Access] = true;
             return {};
@@ -1386,9 +1386,9 @@ namespace origo::rendergraph::detail
         std::optional<rhi::RhiError> EmitBarrier(const auto&... args)
         {
             auto error = List().Barrier(args...);
-            if (m_Counts && !error)
+            if (auto* counts = Counts(); counts && !error)
             {
-                ++m_Counts->barriers;
+                ++counts->barriers;
             }
             return error;
         }
@@ -1607,6 +1607,15 @@ namespace origo::rendergraph::detail
 
         rhi::CommandList& List() const { return *m_Batch->m_List; }
 
+        CommandCounts* Counts() const noexcept
+        {
+#if defined(ORIGO_DISABLE_PROFILING)
+            return nullptr;
+#else
+            return m_Counts;
+#endif
+        }
+
         const ExecutionPlan& m_Plan;
         rhi::Device& m_Device;
         TransientPool* m_Pool;
@@ -1624,8 +1633,6 @@ namespace origo::rendergraph::detail
         ExecutionBatch* m_Batch = nullptr;
 #if !defined(ORIGO_DISABLE_PROFILING)
         CommandCounts* m_Counts = nullptr;
-#else
-        static constexpr CommandCounts* m_Counts = nullptr;
 #endif
         RecordingStage m_Stage = RecordingStage::Preamble;
         std::optional<PassIndex> m_TimestampPass;

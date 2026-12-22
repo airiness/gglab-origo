@@ -625,15 +625,16 @@ namespace origo::render::detail
         std::vector<RasterInstance> instances;
         std::vector<GeometryReadRequest> reads;
         const auto& scene = m_Gpu.m_Scene;
+        auto* workCounts = scene.GetWorkCounts();
         if (m_View)
         {
             // SubmitView freezes and builds in one host call. Section enumeration therefore
             // observes the same accepted revision as the pending table writes.
             for (uint32_t slot = 0; slot < scene.instances.size(); ++slot)
             {
-                if (scene.workCounts)
+                if (workCounts)
                 {
-                    ++scene.workCounts->rasterSlots;
+                    ++workCounts->rasterSlots;
                 }
                 const auto& instance = scene.instances[slot].value;
                 if (!instance || !instance->rasterEnabled)
@@ -641,9 +642,9 @@ namespace origo::render::detail
                     continue;
                 }
                 const auto& geometry = *scene.geometries[instance->geometry.GetSlot()].value;
-                if (scene.workCounts)
+                if (workCounts)
                 {
-                    ++scene.workCounts->enabledInstances;
+                    ++workCounts->enabledInstances;
                 }
                 instances.push_back({scene.GetInstanceId(slot), instance->objectToWorld,
                                      geometry.sections,
@@ -725,7 +726,7 @@ namespace origo::render::detail
             {
                 status = m_Gpu.m_Raster->AddPass(
                     raster, graph, working->imports, working->passes, view, instances, source,
-                    scene.workCounts ? &scene.workCounts->rasterSections : nullptr);
+                    workCounts ? &workCounts->rasterSections : nullptr);
             }
             if (m_View->work && std::holds_alternative<std::monostate>(status))
             {

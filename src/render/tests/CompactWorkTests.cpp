@@ -434,7 +434,7 @@ namespace origo::render::test
                                         compact.requestedCount == kDemand &&
                                         compact.effectiveCount == kept &&
                                         compact.droppedCount == kDemand - kept &&
-                                        compact.overflow == (c < kDemand),
+                                        compact.overflow == (c < kDemand ? 1u : 0u),
                                     "Mixed truncation expected 3 tested, 2 passed, 4 requested");
                             const auto report = CheckFrustumResult(frozen, result);
                             Require(report.retained == std::vector{0u, 1u} && !report.uncertain,

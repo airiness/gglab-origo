@@ -163,16 +163,15 @@ namespace origo::viewer
                         }
 #endif
                         const auto next = Plan(Clock::now());
-                        const auto timeout =
-                            app::EventWaitTimeoutMs(Clock::now(), next.wakeDeadline);
-                        if (timeout == 0)
+                        const auto timeout = app::EventWaitTimeout(Clock::now(), next.wakeDeadline);
+                        if (timeout == Clock::duration::zero())
                         {
                             continue;
                         }
 #if ORIGO_VIEWER_PROFILING
-                        m_Timing.WaitForEvents([&] { m_Window.WaitForEvents(timeout); });
+                        m_Timing.WaitForEvents([&] { m_Window.WaitForEventsWithTimeout(timeout); });
 #else
-                        m_Window.WaitForEvents(timeout);
+                        m_Window.WaitForEventsWithTimeout(timeout);
 #endif
                     }
                 }

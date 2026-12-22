@@ -92,4 +92,9 @@ namespace origo::app
     {
         Check(m_Impl->window->WaitForEvents(timeoutMs));
     }
+
+    void Window::WaitForEventsWithTimeout(std::optional<std::chrono::nanoseconds> timeout)
+    {
+        Check(m_Impl->window->WaitForEventsWithTimeout(timeout));
+    }
 }

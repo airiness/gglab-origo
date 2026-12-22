@@ -83,15 +83,16 @@ namespace origo::render
         {
             result.push_back({section.defaultMaterial});
         }
-        if (workCounts)
+        auto* counts = GetWorkCounts();
+        if (counts)
         {
-            workCounts->sectionVisits += geometry.sections.size();
+            counts->sectionVisits += geometry.sections.size();
         }
         for (const auto& override : overrides)
         {
-            if (workCounts)
+            if (counts)
             {
-                ++workCounts->overrideChecks;
+                ++counts->overrideChecks;
             }
             const auto index = override.sectionIndex;
             if (index >= result.size())
