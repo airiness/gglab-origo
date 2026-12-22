@@ -80,6 +80,27 @@ cmake --build build/pacing --config Debug --target origo-app-pacing-tests all_ve
 ctest --test-dir build/pacing -C Debug -R '^origo-app-pacing$' --no-tests=error --output-on-failure
 ```
 
+### FIFO window baseline
+
+On both backends, use the [Viewer pacing check](apps/viewer/README.md#window-frame-pacing)
+with a selected adapter and a fresh output directory. Keep the default, explicit `60` and
+`uncapped` runs together. Record the revision, build, driver and desktop refresh rate.
+Compare host intervals, slot checks and event waits, not inferred display FPS.
+
+Separately run the [Hub profiler handoff](apps/hub/README.md#verification) with `--cross-backend`
+and the [continuous measurement check](apps/viewer/README.md#measure-a-window) with
+`--strict-validation --frames 300 --limits` **without** `--window`. Keep the handoff receipts,
+reports and native logs. Offscreen results have no window pacing or presentation mode.
+
+The Core test `origo-viewer-measurement-reports` also checks an unmodified, single-member
+Viewer export. To verify it without a build, GPU or window:
+
+```powershell
+python -I -S apps/viewer/tests/run_measurement.py --report apps/viewer/tests/viewer-window-fifo-v3.json
+```
+
+The archived window was uncapped with FIFO presentation. It did not record a VSync request.
+
 ## Replacing Sandbox commands
 
 Sandbox has been removed. Start with a fresh build and deployment so old

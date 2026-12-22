@@ -8,7 +8,7 @@ import statistics
 import subprocess
 import time
 
-from run_measurement import frame_period_ns
+from run_measurement import COURTYARD_SECTIONS, COURTYARD_TRIANGLES, frame_period_ns
 from run_window_check import Driver
 from viewer_test_support import (
     artifact_hashes, measurement_environment, outputs_by_scene, require, verify_conditions, verify_device,
@@ -35,13 +35,16 @@ def summarize(rows):
             "medianNs": statistics.median(intervals), "p95Ns": intervals[math.ceil(.95 * len(rows)) - 1],
             "scenes": sum(bool(r["scenePoint"]) for r in rows),
             "outputs": sum(bool(r["outputPoint"]) for r in rows),
+            "busyIntervals": sum(r["frameNotReady"] > 0 for r in rows),
             **{k: sum(r[k] for r in rows) for k in
-               ("eventWaits", "eventWaitNs", "frameNotReady", "presentRetries", "pollCalls")}}
+               ("eventWaits", "eventWaitNs", "frameChecks", "frameNotReady", "presentRetries", "pollCalls")}}
 
 
 def check(records, fps):
     verify_conditions(records, fps)
+    device, = [r for r in records if r["event"] == "device"]
     surface, = [r for r in records if r["event"] == "window-conditions"]
+    require(surface["generation"] == 1, "expected an uninterrupted first-generation window")
     settled, = [r for r in records if r["event"] == "profile-settlement"]
     rows = [r for r in records if r["event"] == "window-profile"]
     scenes = [r for r in records if r["event"] == "window-publication"]
@@ -49,6 +52,12 @@ def check(records, fps):
     require(not settled["pending"] and not settled["rejected"] and
             settled["retained"] == len(rows) == len(scenes) >= STILL + MEMBERS
             and rows[0]["hostIntervalNs"] is None, "incomplete or evicted window history")
+    workload = {k: scenes[0][k] for k in ("preset", "extent", "worldToView", "verticalFovRadians",
+                                         "nearPlaneMeters", "clearColor", "directionalLight", "light",
+                                         "animationPhaseSeconds", "rasterDraws", "triangles")}
+    require(workload["preset"] == "First World courtyard" and workload["animationPhaseSeconds"] == 0
+            and workload["directionalLight"] and workload["rasterDraws"] == COURTYARD_SECTIONS
+            and workload["triangles"] == COURTYARD_TRIANGLES, "expected the paused courtyard")
     hz = surface["targetHz"]
     period = frame_period_ns(hz)
     for i, (row, scene) in enumerate(zip(rows, scenes)):
@@ -63,15 +72,19 @@ def check(records, fps):
                     and output["colorRevision"] == scene["colorRevision"]
                     and not row["outputPoint"], f"incorrect skipped output: {key}")
             raise ValueError(f"acquire skipped at {key}: {output.get('acquireSkip', 'unknown')}")
-        require(not scene["animationPlaying"] and scene["animationPhaseSeconds"] == 0
+        require(workload.items() <= scene.items() and not scene["animationPlaying"]
+                and scene["geometryWorkStatus"] == "None" and scene["scene"] == scenes[0]["scene"]
                 and scene["revision"] == scenes[0]["revision"] == output["sceneRevision"]
                 and row["extent"] == scene["extent"] == surface["extent"] == [1000, 780]
-                and row["worldToView"] == scene["worldToView"] == rows[0]["worldToView"],
+                and row["worldToView"] == scene["worldToView"] and row["fov"] == scene["verticalFovRadians"],
                 f"changed workload at {i + 1}")
+        require(row["scopes"] > 0 and row["counters"] > 0 and not row["sceneTimed"] and not row["outputTimed"],
+                f"expected CPU-only recording at {i + 1}")
         require(row["sequence"] == scene["sequence"] == output["sceneSubmissionSequence"] == i + 1
                 and row["scenePoint"] == scene["point"] == row["producerPoint"] == output["sceneSubmissionPoint"]
                 and row["colorRevision"] == scene["colorRevision"] == output["colorRevision"]
-                and row["outputPoint"] == output["outputSubmissionPoint"] and output["status"] == "presented"
+                and row["outputPoint"] == output["outputSubmissionPoint"]
+                and output["presentExport"] and output["status"] == "presented"
                 and row["run"] == settled["run"] and row["configuration"] == 1 and not row["pending"],
                 f"lost submission at {i + 1}")
         # In this uninterrupted run each operation submitted an output. Every reuse
@@ -90,11 +103,22 @@ def check(records, fps):
             require(row["pollCalls"] == 1, "extra preflight on input wake")
             require(hz or not row["eventWaits"], "unblocked uncapped operation waited")
     require(not outputs, "output without a matching scene")
-    result = {"device": next(r for r in records if r["event"] == "device"), "conditions": surface,
-              "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:])}
+    # Keep retries in warmup and transition gaps visible without changing the three samples.
+    result = {"device": device, "conditions": surface, "workload": workload,
+              "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:]),
+              "allIntervals": summarize(rows[1:])}
     for name, start in (("before", WARMUP), ("moving", MOVING), ("after", STILL)):
         result[name] = summarize(rows[start:start + MEMBERS])
     return result
+
+
+def verify_reference(result, reference):
+    # Pacing and presentation are experimental variables, not workload identity.
+    for key in ("device", "sha256", "workload"):
+        require(result[key] == reference.get(key), f"pacing reference mismatch: {key}")
+    for name in ("before", "moving", "after"):
+        require(result[name]["sequences"] == reference[name]["sequences"],
+                f"pacing reference uses a different {name} sample")
 
 
 def run(args):
@@ -138,6 +162,8 @@ def run(args):
     result = check(driver.records, args.window_fps)
     verify_device(result["device"], args.backend, args.adapter)
     result.update(command=command, sha256=artifact_hashes(viewer, overlay=True), moves=moves)
+    if args.reference:
+        verify_reference(result, json.loads(args.reference.read_bytes()))
     (output / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(args.backend, args.window_fps or "default", result["checked"], "intervals verified,",
           len(moves), "pointer messages posted")
@@ -149,5 +175,6 @@ if __name__ == "__main__":
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--reference", type=Path, help="match the deployment and workload of a pacing summary.json")
     parser.add_argument("--window-fps", choices=("30", "60", "uncapped"))
     run(parser.parse_args())

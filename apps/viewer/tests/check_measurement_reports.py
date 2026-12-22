@@ -21,6 +21,16 @@ def check_offline(root):
     complete = review(legacy)
     require(complete.returncode == 0 and "stop=complete, success=True" in complete.stdout,
             f"legacy independent graph rejected: {complete.stderr}")
+    # The original Viewer reported the actual mode, but had no VSync request field.
+    fifo = Path(__file__).with_name("viewer-window-fifo-v3.json").resolve()
+    window = review(fifo)
+    require(window.returncode == 0 and "stop=complete, success=True" in window.stdout
+            and all(field in window.stdout for field in ("framePacing=uncapped", "targetHz=none", "presentMode=fifo")),
+            f"lost archived Viewer conditions: {window.stdout} {window.stderr}")
+    report = json.loads(fifo.read_bytes())
+    reject(report, lambda d: d["header"]["workload"].pop("presentMode"))
+    reject(report, lambda d: d["header"]["workload"].update(targetHz=60))
+
     partial = review(root / "changed.json")
     require(partial.returncode == 1 and "stop=configuration-changed, success=False" in partial.stdout
             and not partial.stderr, "partial report was not verified")

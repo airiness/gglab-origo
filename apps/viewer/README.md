@@ -32,23 +32,35 @@ and GPU availability can still limit throughput. Offscreen actions reject this o
 Input wakes the window without advancing the next frame. Minimizing pauses drawing and animation
 while outstanding submissions settle. Restoring starts a new interval without catching up.
 
-With profiling enabled, compare the same paused view on one adapter. Repeat with the other
-backend and a fresh output path. The driver posts movement to the background window without
-moving the desktop pointer.
+With profiling enabled, record the default window first. Compare explicit limits and uncapped
+starts on the same deployment, one process at a time. Repeat with the other backend and a fresh
+output path. The driver posts movement to the background window without moving the desktop pointer.
 
 ```powershell
-foreach ($rate in "60", "30", "uncapped") {
-    python -B apps/viewer/tests/run_frame_pacing.py --viewer $viewer --backend vulkan `
-        --adapter $adapter --window-fps $rate --output "build/pacing-vulkan-$rate"
+$backend = "vulkan"  # or d3d12
+$out = "build/pacing-$backend"
+$device = @("--viewer", $viewer, "--backend", $backend, "--adapter", $adapter)
+python -B apps/viewer/tests/run_frame_pacing.py @device --output "$out/default"
+if ($LASTEXITCODE) { throw "Default window failed" }
+foreach ($rate in "60", "uncapped", "30") {
+    python -B apps/viewer/tests/run_frame_pacing.py @device --window-fps $rate `
+        --reference "$out/default/summary.json" --output "$out/$rate"
+    if ($LASTEXITCODE) { throw "Window check failed: $rate" }
 }
 ```
+
+`--reference` checks the device, Viewer and shader hashes, courtyard inputs and sample ranges.
+It does not compare timings. Check `conditions` separately: default and `60` must both report
+`fixed-rate`, 60 Hz and `fifo`; `uncapped` must report a null target and still use `fifo`.
 
 The check uses CPU recording with validation disabled. After warmup it samples 120 operations
 each before, during and after pointer movement, leaving gaps at the transitions. Keep
 `native.log` and `summary.json` together. The summary records the posted input, operation
-ranges, median and P95 host intervals, event waits, busy slots and submissions. The check
-matches the selected adapter and each scene to its output. This baseline requires an
-output for every scene. A `window-no-output` event identifies the scene and reports
+ranges, median and P95 host intervals, event waits, busy slots and submissions. `allIntervals`
+includes warmup and transitions, excluding only the first operation with no predecessor.
+`busyIntervals` counts intervals affected by a busy slot; `frameNotReady` counts the individual
+failed checks, possibly several per interval. This baseline requires a matching output for
+every scene. A `window-no-output` event identifies the scene and reports
 `acquireSkip` (`timeout`, `not-ready` or `out-of-date`). The first two submissions use
 empty slots. Each reuse requires one successful check, plus a retry delay for every busy
 check in addition to the frame period. Wait counts alone cannot identify which

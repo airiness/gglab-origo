@@ -132,7 +132,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
         add_executable(origo-measurement-reports tests/MeasurementReports.cpp tests/check_measurement_reports.py
-            tests/sandbox-window-v2.json)
+            tests/sandbox-window-v2.json tests/viewer-window-fifo-v3.json)
         target_link_libraries(origo-measurement-reports PRIVATE origo::measurement_report origo::core)
         origo_set_msvc_options(origo-measurement-reports)
         set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
