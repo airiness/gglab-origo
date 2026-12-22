@@ -26,7 +26,7 @@ namespace origo::rhi
                 VkResult result = query(&count, nullptr);
                 if (result != VK_SUCCESS)
                 {
-                    return RhiError{operation, context, vulkan::Code(result)};
+                    return vulkan::Error(operation, context.c_str(), result);
                 }
                 std::vector<Value> values(count);
                 if (count == 0)
@@ -41,7 +41,7 @@ namespace origo::rhi
                 }
                 if (result != VK_INCOMPLETE)
                 {
-                    return RhiError{operation, context, vulkan::Code(result)};
+                    return vulkan::Error(operation, context.c_str(), result);
                 }
             }
             return RhiError{operation, context + ": list kept changing",
@@ -142,8 +142,7 @@ namespace origo::rhi
         const VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps);
         if (result != VK_SUCCESS)
         {
-            return RhiError{"vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name,
-                            vulkan::Code(result)};
+            return vulkan::Error("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", name.c_str(), result);
         }
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
         {
@@ -186,9 +185,10 @@ namespace origo::rhi
             return *error;
         }
         const auto& presentModes = std::get<std::vector<VkPresentModeKHR>>(modes);
-        const bool mailbox =
-            std::ranges::find(presentModes, VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end();
-        return SwapchainSupport{caps, *preferred, mailbox};
+        const auto supports = [&](VkPresentModeKHR mode)
+        { return std::ranges::find(presentModes, mode) != presentModes.end(); };
+        return SwapchainSupport{caps, *preferred, supports(VK_PRESENT_MODE_MAILBOX_KHR),
+                                supports(VK_PRESENT_MODE_IMMEDIATE_KHR)};
     }
 
     std::variant<vulkan::PresentationSetup, std::monostate, RhiError>

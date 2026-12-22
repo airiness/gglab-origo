@@ -14,6 +14,10 @@ for the build, Core and Extended selections and acceptance recipes.
   that unknown modes never reach the backend, a rejected request is not
   retried, and FIFO (the default), MAILBOX and IMMEDIATE survive a rebuild.
   This checks mode propagation, not native support for those modes.
+  `origo-rhi-vulkan-presentation` uses controlled Vulkan calls in a separate
+  test executable. It checks surface modes with and without enabled present
+  fences, probe errors, support lost on rebuild, and retirement when the
+  first generation's present fence completes after the second's.
   `ctest -R 'origo-rhi-contract-(.*bindless|dispatch-|pipeline-)'` selects
   the descriptor, dispatch and pipeline contracts. Bindless batches use public
   `Dispatch` calls. `bindless-close-failure` checks failed command close and
@@ -339,6 +343,25 @@ the Vulkan wait fault scenarios explicitly with
 The runner writes one log per case and a `manifest.json` to a new directory.
 It runs the VS 2026 Develop build unless told otherwise. See `--help` to choose
 another test program, an adapter or a timeout.
+
+To check IMMEDIATE on a specific Vulkan adapter, use the UUID reported by
+that build, for example:
+
+```powershell
+python src/rhi/tests/run_swapchain_checks.py --case rebuild-chain-immediate --adapter <uuid> --api-dump --output build/runs/immediate
+```
+
+The test resizes a hidden Win32 window twice. Each generation must use
+IMMEDIATE on the same device and surface. The API dump checks the native
+mode, predecessor, extent and per-present fence waits before reuse or
+destruction. The first two generations must retire by their own fences.
+A test-only observer records complete surface mode queries and native
+creation attempts after adapter selection. If the device lacks enabled
+present fences or the surface lacks IMMEDIATE, the runner requires the
+corresponding creation diagnostic, child exit 3 and no window work. The
+manifest reports `immediateRejected: true` with a reason and zero frames;
+this is not evidence of successful presentation. A query or shutdown
+failure is not an expected rejection.
 
 To run one scenario without the runner, for example on a specific D3D12
 adapter:

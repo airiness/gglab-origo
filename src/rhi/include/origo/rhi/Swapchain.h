@@ -22,8 +22,8 @@ namespace origo::rhi
     enum class PresentMode
     {
         Fifo,
-        // Still synchronized to vertical blank. Requires present fences on Vulkan.
-        // DXGI does not support this mode.
+        // Both non-FIFO modes require surface support and enabled present fences on Vulkan.
+        // Mailbox still synchronizes to vertical blank. DXGI does not support this mode.
         Mailbox,
         // Allows tearing without vertical synchronization. Does not promise a nonblocking Present.
         Immediate

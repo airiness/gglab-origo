@@ -35,14 +35,15 @@ NATIVE_WAIT_FAULT = r"Vulkan wait fault: (vk\w+) completed; returning VkResult (
 VK_SUCCESS = "VkResult VK_SUCCESS (0)"
 VK_TIMEOUT = "VkResult VK_TIMEOUT (2)"
 
-REBUILD_CHAIN_CASES = {"rebuild-chain-fifo": "fifo", "rebuild-chain-mailbox": "mailbox"}
+IMMEDIATE = "rebuild-chain-immediate"
+MODE_REJECTED = 3
+REBUILD_CHAIN_CASES = {"rebuild-chain-fifo": "fifo", "rebuild-chain-mailbox": "mailbox", IMMEDIATE: "immediate"}
 
 CANCELLATION_CASES = {f"cancel-{point}-{after}": (point, after)
                       for point in ("acquire", "record") for after in ("continue", "rebuild", "close")}
 FOREIGN_OBJECTS = "foreign-objects"
 CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS, *NATIVE_WAIT_FAULTS)
-# The fault cases exercise Vulkan result handling.
-DXGI_CASES = (*CANCELLATION_CASES, *REBUILD_CHAIN_CASES, FOREIGN_OBJECTS)
+DXGI_CASES = (*CANCELLATION_CASES, "rebuild-chain-fifo", "rebuild-chain-mailbox", FOREIGN_OBJECTS)
 DXGI_RETIREMENT = "DXGI queue tail"
 
 RETAINED = r"Retained (?:Vulkan|D3D12) (\w+) until process exit"
@@ -53,6 +54,11 @@ REBUILD_CHAIN = "Rebuild chain test: generations 1 and 2 presented once before r
 MAILBOX_NEEDS_PRESENT_FENCES = ("create swapchain: MAILBOX needs present fences to release old "
                                "generations, and this device has none")
 MAILBOX_SURFACE_UNSUPPORTED = "create swapchain: the surface does not support MAILBOX"
+IMMEDIATE_NEEDS_PRESENT_FENCES = ("create swapchain: IMMEDIATE needs present fences to release old "
+                                  "generations, and this device has none")
+IMMEDIATE_SURFACE_UNSUPPORTED = "create swapchain: the surface does not support IMMEDIATE"
+SURFACE_PROBE = r"Vulkan surface IMMEDIATE: (.+)"
+CREATE_PROBE = r"Vulkan swapchain create: (.+)"
 DXGI_MAILBOX_REJECTED = "DXGI rejected MAILBOX"
 DXGI_REACQUIRED = "DXGI cancellation: same back buffer reacquired without Present"
 CANCELLATION_PASSED = r"Window cancellation test passed: (\d+) cleanup submissions"
@@ -206,6 +212,42 @@ def expected_mailbox_rejection(text, retirement):
     return None
 
 
+def expected_immediate_rejection(text, retirement):
+    if retirement.startswith("base WSI ("):
+        return IMMEDIATE_NEEDS_PRESENT_FENCES
+    probes = lines(text, SURFACE_PROBE)
+    if probes and probes[0][1] == "no":
+        return IMMEDIATE_SURFACE_UNSUPPORTED
+    return None
+
+
+def check_immediate(text, retirement):
+    probes = lines(text, SURFACE_PROBE)
+    creates = lines(text, CREATE_PROBE)
+    rejection = expected_immediate_rejection(text, retirement)
+    errors = lines(text, r"(?:create swapchain|rebuild swapchain|device shutdown|swapchain shutdown|vk\w+): .+")
+    if rejection:
+        expected = [] if rejection == IMMEDIATE_NEEDS_PRESENT_FENCES else ["no"]
+        require([probe[1] for probe in probes] == expected and [e[0] for e in errors] == [rejection] and
+                (not probes or probes[0].start() < errors[0].start()) and not creates and
+                not re.search(r"^(?:Swapchain generation|Acquired window image|Presented |Present out of date|"
+                              r"Released swapchain generation|cleanup:|Rebuild chain test:|device lost|"
+                              r"device teardown:|swapchain teardown:)", text, re.MULTILINE | re.IGNORECASE),
+                "IMMEDIATE rejection did not match the capability check or included window work")
+        return {"immediateRejected": True, "reason": rejection, "frames": []}
+
+    records = lines(text, SWAPCHAIN)
+    require(not errors and retirement.endswith(" present fences") and len(probes) == len(creates) == len(records) == 3,
+            "IMMEDIATE requires present fences and three surface and native mode checks")
+    start = 0
+    for probe, create, record in zip(probes, creates, records):
+        require(probe[1] == "yes" and create[1] == "IMMEDIATE" and
+                start <= probe.start() < create.start() < record.start(),
+                "IMMEDIATE was not confirmed before each generation")
+        start = record.end()
+    return check_rebuild_chain(text, "immediate", retirement)
+
+
 def check_rebuild_chain(text, mode, retirement):
     records = lines(text, SWAPCHAIN)
     base_wsi = retirement.startswith("base WSI (")
@@ -219,8 +261,9 @@ def check_rebuild_chain(text, mode, retirement):
             "The chain did not create consecutive generations with the requested present mode")
     dxgi = retirement == DXGI_RETIREMENT
     extents = [(int(record["width"]), int(record["height"])) for record in records]
-    require(not dxgi or all(before != after for before, after in zip(extents, extents[1:])),
-            "The DXGI chain did not resize the back buffers for each generation")
+    if dxgi or mode == "immediate":
+        require(all(before != after for before, after in zip(extents, extents[1:])),
+                "The chain did not resize the back buffers for each generation")
     frames = read_completed_frames(text)
     chain = lines(text, re.escape(REBUILD_CHAIN))
     require(len(chain) == 1 and records[2].start() < chain[0].start(), "Missing rebuild chain report")
@@ -249,7 +292,8 @@ def check_rebuild_chain(text, mode, retirement):
     else:
         require(all(released[generation]["reason"] == "present fences" for generation in (1, 2)),
                 "Generations 1 and 2 were not released by their present fences")
-    return {"mailboxRejected": False,
+    rejection_key = "immediateRejected" if mode == "immediate" else "mailboxRejected"
+    return {rejection_key: False,
             "frames": [frame_record(image, value, batch) for _, image, value, batch in frames],
             "generationReleases": check_releases(text, retirement, old_in_run=True)}
 
@@ -288,9 +332,13 @@ def check_rebuild_fault(text, retirement):
     evidence["generationReleases"] = check_releases(text, retirement, old_in_run=True, before=recovered[0].start())
     return evidence
 
-def expected_exit_code(case):
-    if case == "rebuild-chain-mailbox":
-        return None  # Decided by present fences and the surface's supported modes.
+def expected_exit_code(case, text=None, retirement=None):
+    if case in ("rebuild-chain-mailbox", IMMEDIATE):
+        if text is None:
+            return None  # Decided by present fences and the surface's supported modes.
+        if case == IMMEDIATE:
+            return MODE_REJECTED if expected_immediate_rejection(text, retirement) else 0
+        return int(expected_mailbox_rejection(text, retirement) is not None)
     return int(case == NATIVE_SHUTDOWN)
 
 
@@ -299,15 +347,15 @@ def check_case(text, case, exit_code, retirement):
     dxgi = retirement == DXGI_RETIREMENT
     require(not dxgi or case in DXGI_CASES, f"{case} requires the Vulkan backend")
     # The DXGI test program reports its MAILBOX rejection as a pass.
-    expected = 0 if dxgi else expected_exit_code(case)
-    if expected is None:
-        expected = int(expected_mailbox_rejection(text, retirement) is not None)
+    expected = 0 if dxgi else expected_exit_code(case, text, retirement)
     require(exit_code == expected, f"Expected test exit {expected}, got {exit_code}")
 
     if case in CANCELLATION_CASES and dxgi:
         evidence = check_dxgi_cancellation(text, *CANCELLATION_CASES[case])
     elif case in CANCELLATION_CASES:
         evidence = check_cancellation(text, *CANCELLATION_CASES[case], retirement)
+    elif case == IMMEDIATE:
+        evidence = check_immediate(text, retirement)
     elif case in REBUILD_CHAIN_CASES:
         evidence = check_rebuild_chain(text, REBUILD_CHAIN_CASES[case], retirement)
     elif case == FOREIGN_OBJECTS:
@@ -364,8 +412,70 @@ def check_native_rebuild_api_dump(text, fault):
     return {"retiredSwapchain": predecessor, "retiredPresentFence": fence}
 
 
+def check_rebuild_api_dump(text, mode, frames):
+    creates = api_calls(text, "vkCreateSwapchainKHR")
+    destroys = api_calls(text, "vkDestroySwapchainKHR")
+    records = lines(text, SWAPCHAIN)
+    if not frames:
+        require(not creates and not destroys and not api_calls(text, "vkAcquireNextImageKHR") and
+                not api_calls(text, "vkQueuePresentKHR"),
+                "Rejected present mode reached native swapchain creation or acquisition")
+        return {"swapchainCreates": 0}
+    require(len(creates) == len(records) == len(destroys) >= 3,
+            "Native swapchain lifetimes do not match the rebuild chain")
+    ends = []
+    for i, (create, record) in enumerate(zip(creates, records)):
+        require(create.result == VK_SUCCESS and create.position < record.start() and
+                create.field("presentMode") == f"VK_PRESENT_MODE_{mode.upper()}_KHR" and
+                record["mode"] == mode.upper(), "Native swapchain present mode differs from the requested mode")
+        require((create.field("width"), create.field("height")) == (record["width"], record["height"]) and
+                create.field("surface") == creates[0].field("surface") and
+                create.field("device") == creates[0].field("device"), "Native extent, surface or device changed")
+        if i:
+            require(records[i - 1].end() < create.position < ends[-1] and
+                    create.field("oldSwapchain") == creates[i - 1].field("pSwapchain"),
+                    "Native replacement did not name the live predecessor")
+        # Handles can be recycled after destruction.
+        end = next((d.position for d in destroys if d.position > create.position and
+                    d.field("swapchain") == create.field("pSwapchain")), None)
+        require(end is not None and end not in ends, "Missing or shared swapchain destruction")
+        ends.append(end)
+
+    presents = api_calls(text, "vkQueuePresentKHR")
+    require(len(presents) == len(frames), "Missing native presentation records")
+    waits = api_calls(text, "vkWaitForFences")
+    resets = api_calls(text, "vkResetFences")
+    retired = api_calls(text, "vkDestroyFence")
+    fences = []
+    for i, (present, frame) in enumerate(zip(presents, frames)):
+        index = frame["generation"] - 1
+        require(0 <= index < len(records) and records[index].end() < present.position < ends[index] and
+                (index + 1 == len(creates) or present.position < creates[index + 1].position) and
+                present.field("pSwapchains[0]") == creates[index].field("pSwapchain"),
+                "Native presentation used the wrong generation")
+        if mode == "fifo" and not present.fields("pFences[0]"):
+            continue  # Base WSI.
+        fence = present.field("pFences[0]")
+        require(not re.fullmatch(r"(?:0x)?0+|NULL", fence), "Missing present fence")
+        destroy = next((d.position for d in retired if d.position > present.position and d.field("fence") == fence), None)
+        require(destroy is not None and destroy < ends[index], "Present fence outlived its swapchain")
+        reuse = next((p.position for p in presents[i + 1:] if p.position < destroy and
+                      p.fields("pFences[0]") == [fence]), None)
+        reset = next((r for r in resets if present.position < r.position < destroy and
+                      r.fields("pFences[0]") == [fence]), None)
+        require(reuse is None or (reset and reset.result == VK_SUCCESS and reset.position < reuse),
+                "Present fence was reused without a successful reset")
+        deadline = reset.position if reset else destroy
+        require(any(present.position < w.position < deadline and w.fields("pFences[0]") == [fence] and
+                    w.result == VK_SUCCESS for w in waits), "Present fence not confirmed before reset or destruction")
+        fences.append(fence)
+    return {"swapchainCreates": len(creates), "presentMode": mode, "presentFences": fences}
+
+
 def check_case_api_dump(text, case, frames):
     calls = check_api_dump(text, frames, max_command_pools=MAX_COMMAND_POOLS)
+    if case in REBUILD_CHAIN_CASES:
+        calls.update(check_rebuild_api_dump(text, REBUILD_CHAIN_CASES[case], frames))
     if case in NATIVE_WAIT_FAULTS:
         marker = read_native_wait_fault(text, case).start()
         check = check_native_rebuild_api_dump if case == NATIVE_REBUILD else check_native_shutdown_api_dump
@@ -398,7 +508,7 @@ def run_case(args, report, run):
     record_identity(args, report, run, configuration, device, retirement)
     case = run["case"]
     if run["expectedTestExitCode"] is None:
-        run["expectedTestExitCode"] = int(expected_mailbox_rejection(text, retirement) is not None)
+        run["expectedTestExitCode"] = expected_exit_code(case, text, retirement)
     if args.backend == "d3d12":
         run["validation"] = check_d3d12_validation(text, case)
     else:

@@ -214,7 +214,8 @@ class SwapchainChecksTests(unittest.TestCase):
             runner.check_shutdown_fault(NATIVE_IDLE.replace("confirmed timeline 2", "confirmed timeline 1"))
 
     def test_rebuild_chain_requires_exact_present_mode_on_every_generation(self):
-        fenced = REBUILD_CHAIN.replace("reacquire proof", "present fences")
+        fenced = REBUILD_CHAIN.replace("reacquire proof", "present fences").replace(
+            "generation 2: 640x360", "generation 2: 672x376")
         for mode in ("FIFO", "MAILBOX", "IMMEDIATE"):
             with self.subTest(mode=mode):
                 text = fenced.replace("FIFO", mode)
@@ -222,10 +223,88 @@ class SwapchainChecksTests(unittest.TestCase):
                 for wrong in ("FIFO", "MAILBOX", "IMMEDIATE", "UNKNOWN", mode + "_EXTRA"):
                     if wrong == mode:
                         continue
-                    changed = text.replace(f"generation 2: 640x360, BGRA8_SRGB, 2 images, {mode}",
-                                           f"generation 2: 640x360, BGRA8_SRGB, 2 images, {wrong}")
+                    changed = text.replace(f"generation 2: 672x376, BGRA8_SRGB, 2 images, {mode}",
+                                           f"generation 2: 672x376, BGRA8_SRGB, 2 images, {wrong}")
                     with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "requested present mode"):
                         runner.check_rebuild_chain(changed, mode.lower(), PRESENT_FENCES)
+
+    def test_immediate_requires_fences_exact_modes_and_two_resizes(self):
+        chain = REBUILD_CHAIN.replace("reacquire proof", "present fences").replace("FIFO", "IMMEDIATE")
+        chain = chain.replace("generation 2: 640x360", "generation 2: 672x376").replace(
+            "generation 3: 640x360", "generation 3: 704x392")
+        probe = "Vulkan surface IMMEDIATE: yes\nVulkan swapchain create: IMMEDIATE\n"
+        text = chain.replace("Swapchain generation", probe + "Swapchain generation")
+        case = "rebuild-chain-immediate"
+        self.assertTrue(runner.check_case(text, case, 0, PRESENT_FENCES)["frames"])
+        for bad in (text.replace("672x376", "640x360"), text.replace(probe, "", 1),
+                    text.replace("create: IMMEDIATE", "create: FIFO", 1),
+                    text.replace("IMMEDIATE: yes", "IMMEDIATE: no", 1),
+                    text.replace("Released swapchain generation 2: present fences\n", ""),
+                    text.replace("generation 1: present fences", "generation 1: reacquire proof")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 0, PRESENT_FENCES)
+        for retirement in (BASE_WSI, DXGI):
+            with self.subTest(retirement=retirement), self.assertRaises(ValueError):
+                runner.check_case(text, case, 0, retirement)
+
+    def test_immediate_rejection_requires_independent_evidence_and_clean_shutdown(self):
+        case = "rebuild-chain-immediate"
+        fences = "create swapchain: IMMEDIATE needs present fences to release old generations, and this device has none\n"
+        surface = "create swapchain: the surface does not support IMMEDIATE\n"
+        absent = "Vulkan surface IMMEDIATE: no\n"
+        for retirement, text in ((BASE_WSI, fences), (PRESENT_FENCES, absent + surface)):
+            evidence = runner.check_case(text, case, 3, retirement)
+            self.assertTrue(evidence["immediateRejected"])
+            self.assertEqual(evidence["frames"], [])
+            for code in (0, 1, 77):
+                with self.subTest(code=code), self.assertRaises(ValueError):
+                    runner.check_case(text, case, code, retirement)
+            for extra in ("Swapchain generation 1: 640x360, BGRA8_SRGB, 2 images, FIFO",
+                          "Vulkan swapchain create: IMMEDIATE", "Acquired window image: acquisition 1, generation 1, image 0",
+                          "Presented red: image 0, graphics timeline 1, generation 1, acquisition 1",
+                          "vkGetPhysicalDeviceSurfacePresentModesKHR: GPU (VkResult -1)",
+                          "vkDeviceWaitIdle: device lost (VkResult -4)", "device shutdown: failed",
+                          "device teardown: completion unconfirmed", "Retained Vulkan device until process exit"):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    runner.check_case(text + extra + "\n", case, 3, retirement)
+        for bad in ("", fences, surface, absent + fences, "Vulkan surface IMMEDIATE: yes\n" + surface):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.check_case(bad, case, 3, PRESENT_FENCES)
+
+    def test_native_immediate_requires_matching_creation_and_completed_present_fences(self):
+        def call(name, **fields):
+            args = "".join(f"    {key}: type = {value}\n" for key, value in fields.items())
+            return f"{name}() returns {runner.VK_SUCCESS}:\n{args}\n"
+
+        def generation(number, handle, old):
+            return (call("vkCreateSwapchainKHR", device="D", surface="W", width=640, height=360,
+                         oldSwapchain=old, pSwapchain=handle, presentMode="VK_PRESENT_MODE_IMMEDIATE_KHR") +
+                    f"Swapchain generation {number}: 640x360, BGRA8_SRGB, 2 images, IMMEDIATE\n")
+
+        def present(handle, fence):
+            return call("vkQueuePresentKHR", **{"pSwapchains[0]": handle, "pFences[0]": fence})
+
+        def release(handle, fence):
+            return (call("vkWaitForFences", **{"pFences[0]": fence}) + call("vkDestroyFence", fence=fence) +
+                    call("vkDestroySwapchainKHR", swapchain=handle))
+
+        # The third generation recycles both handles from the first after its destruction.
+        reset = call("vkResetFences", **{"pFences[0]": "A"})
+        text = (generation(1, "X", "0") + present("X", "A") + generation(2, "Y", "X") +
+                release("X", "A") + present("Y", "B") + generation(3, "X", "Y") + release("Y", "B") +
+                present("X", "A") + call("vkWaitForFences", **{"pFences[0]": "A"}) + reset +
+                present("X", "A") + release("X", "A"))
+        frames = [{"generation": n} for n in (1, 2, 3, 3)]
+        result = runner.check_rebuild_api_dump(text, "immediate", frames)
+        self.assertEqual(result["presentFences"], ["A", "B", "A", "A"])
+        for bad in (text.replace("VK_PRESENT_MODE_IMMEDIATE_KHR", "VK_PRESENT_MODE_FIFO_KHR", 1),
+                    text.replace("oldSwapchain: type = X", "oldSwapchain: type = Z"),
+                    text.replace(present("Y", "B"), present("Y", "A")), text.replace(reset, ""),
+                    text.replace(release("X", "A"), release("X", "A").replace(runner.VK_SUCCESS, runner.VK_TIMEOUT), 1)):
+            with self.assertRaises(ValueError):
+                runner.check_rebuild_api_dump(bad, "immediate", frames)
+        with self.assertRaises(ValueError):
+            runner.check_rebuild_api_dump(text, "immediate", [])
 
     def test_rebuild_chain_releases_both_old_generations_from_the_third(self):
         evidence = runner.check_rebuild_chain(REBUILD_CHAIN, "fifo", BASE_WSI)

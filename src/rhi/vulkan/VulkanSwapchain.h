@@ -15,6 +15,10 @@ namespace origo::rhi::vulkan
         {
             PresentMode mode;
             VkPresentModeKHR nativeMode;
+            const char* name;
+
+            [[nodiscard]] std::optional<RhiError> CheckSurface(const SwapchainSupport& support,
+                                                               bool rebuilding) const;
         };
 
         WindowSwapchain(Device& device, Surface& target, PresentConfig config);
@@ -72,7 +76,7 @@ namespace origo::rhi::vulkan
         Device& owner;
         Surface& surface;
         const PresentConfig present;
-        bool presentFences;
+        const bool presentFences;
         // Oldest first. The last one is current while currentUsable is set.
         std::vector<Generation> generations;
         bool currentUsable = false;
