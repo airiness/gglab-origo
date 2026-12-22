@@ -8,7 +8,7 @@ else()
     origo_exclude_sources(Win32Digest.cpp)
 endif()
 if(NOT ORIGO_BUILD_CAPTURE_IO)
-    origo_exclude_sources(${captureSources} ${captureHeader})
+    origo_exclude_sources(${captureSources} ${captureHeader} Main.cpp)
     return()
 endif()
 
@@ -27,3 +27,24 @@ origo_set_msvc_options(origo_capture_io)
 origo_source_tree(origo_capture_io .)
 origo_verify_interface_headers(origo_capture_io)
 set_property(TARGET origo_capture_io PROPERTY FOLDER "Engine/DevTools")
+
+add_executable(origo-capture Main.cpp)
+target_link_libraries(origo-capture PRIVATE origo::capture_io)
+origo_set_msvc_options(origo-capture)
+origo_source_tree(origo-capture .)
+set_property(TARGET origo-capture PROPERTY FOLDER "Tools")
+
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    set(reader "${PROJECT_BINARY_DIR}/capture-reader.pyz")
+    set(tools "${PROJECT_SOURCE_DIR}/tools")
+    set(readerSources "${tools}/capture/build_reader.py" "${tools}/capture/verify_package.py"
+        "${tools}/d3d12_diagnostics.py" "${tools}/rhi_diagnostics.py" "${tools}/vulkan_layers.py")
+    add_custom_command(OUTPUT "${reader}"
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${reader}"
+        DEPENDS ${readerSources} VERBATIM)
+    add_custom_target(origo-capture-reader DEPENDS "${reader}" SOURCES ${readerSources})
+    origo_source_tree(origo-capture-reader "${tools}/capture")
+    set_property(TARGET origo-capture-reader PROPERTY FOLDER "Tools")
+    add_dependencies(origo-capture origo-capture-reader)
+endif()
