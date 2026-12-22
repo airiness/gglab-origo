@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 sys.path.insert(0, str(ROOT))
 from courtyard_reference import verify_courtyard_data
 from run_courtyard_capture import VIEW_FIELDS, adapter_id, verify_view
+from run_measurement import frame_period_ns
 from run_window_check import Driver
 from viewer_test_support import PREFIX, validation_evidence, verify_work
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV
@@ -175,6 +176,23 @@ def check_releases(text, generation):
     return [releases[n]["reason"] for n in range(1, last + 1)]
 
 
+def check_hub_frames(part, run):
+    frames = re.findall(r"^Frame (\d+) generation (\d+) extent .* startNs=(\d+)$", part, re.M)
+    require(frames and len(frames) == len(re.findall(r"^Frame ", part, re.M)),
+            "Missing Hub frame start")
+    require(frames[0][1] == "1", "Missing fresh Hub swapchain")
+    # A restore can start a new timing baseline. Check each uninterrupted generation.
+    period_ns = frame_period_ns(60)
+    intervals = []
+    for previous, current in zip(frames, frames[1:]):
+        require(int(current[0]) > int(previous[0]), "Repeated Hub output submission")
+        if previous[1] == current[1]:
+            intervals.append(int(current[2]) - int(previous[2]))
+    require(intervals and min(intervals) >= period_ns, "Hub exceeded its 60 Hz frame limit")
+    run.update(firstPoint=int(frames[0][0]), generation=int(frames[-1][1]),
+               intervals=len(intervals), shortestIntervalNs=min(intervals))
+
+
 def verify_log(log, runs, strict, root, case):
     # JSON evidence was checked on the live, per-launch driver. Keep the native lines
     # together for layer checks; a later run must not supply a missing signal.
@@ -203,11 +221,8 @@ def verify_log(log, runs, strict, root, case):
                     verify_runtime(part, root)
                 if end:
                     require(f"Origo Hub | {name} |" in part, "Wrong Hub device")
-                    frames = re.findall(r"^Frame (\d+) generation (\d+) extent ", part, re.M)
-                    require(frames and frames[0][1] == "1", "Missing fresh Hub swapchain")
-                    run["firstPoint"] = int(frames[0][0])
+                    check_hub_frames(part, run)
                     require(run["firstPoint"] == runs[0]["firstPoint"], "Hub reused a graphics timeline")
-                    run["generation"] = int(frames[-1][1])
                 else:
                     require("Origo Hub (shader):" in part and "ImGui.orsc" in part,
                             "Hub rebuild did not report the missing overlay")
@@ -374,7 +389,25 @@ class Handoff:
                 "window-publication", start, lambda e: e["worldToView"] != before))
         self.finish(app)
 
+    def check_pacing(self):
+        # Wake the Hub faster than its frame limit without changing the launch selection.
+        generation = int(self.frame().split()[3])
+        for i in range(48):
+            self.hub.move_pointer(40 + i, 20)
+            time.sleep(.002)
+        self.hub.minimize()
+        self.wait(lambda s: "Minimized\n" in s, "Hub minimize")
+        for i in range(12):
+            self.hub.move_pointer(80 + i, 20)
+            time.sleep(.002)
+        self.hub.restore()
+        self.wait(lambda s: s.partition("Restored\n")[2].count("passes 2") >= 3, "Hub restore")
+        paused = read_tail(self.log, self.offset).partition("Minimized\n")[2].partition("Restored\n")[0]
+        require("Frame " not in paused and int(self.frame().split()[3]) > generation,
+                "Hub rendered while minimized or failed to rebuild after restore")
+
     def reenter(self, shot_backend):
+        self.check_pacing()
         self.choose("courtyard", self.backend, "pause")
         if self.detailed:
             self.choose("work-detailed")

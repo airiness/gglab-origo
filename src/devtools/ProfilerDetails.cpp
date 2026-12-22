@@ -380,21 +380,31 @@ namespace origo::devtools::detail
             }
             if (s.host)
             {
-                ImGui::TextDisabled("Before operation: event wait %.3f us (%llu calls, no queue "
+                ImGui::TextDisabled("Before operation: Event Wait %.3f us (%llu calls, no queue "
                                     "target). See Observation.",
                                     static_cast<double>(s.host->eventWait.nanoseconds) / 1000,
                                     s.host->eventWait.calls);
             }
         }
 
-        void DrawObservation(const p::Sample& s)
+        void DrawObservation(const p::Sample& s, std::string_view pacing)
         {
             if (s.host)
             {
                 const auto& host = *s.host;
-                ImGui::Text("Host start %llu ns   interval %s", host.startNs,
-                            host.intervalNs ? std::format("{} ns", *host.intervalNs).c_str()
-                                            : "unavailable");
+                if (pacing.empty())
+                {
+                    pacing = "unknown";
+                }
+                ImGui::Text("Frame pacing   %.*s", static_cast<int>(pacing.size()), pacing.data());
+                ImGui::Text("Host Interval  %s",
+                            host.intervalNs
+                                ? std::format("{:.3f} ms  ({} ns)",
+                                              static_cast<double>(*host.intervalNs) * 1e-6,
+                                              *host.intervalNs)
+                                      .c_str()
+                                : "unavailable");
+                ImGui::Text("Host start     %llu ns", host.startNs);
                 const auto span = [](const char* label, const p::HostSpan& part)
                 {
                     ImGui::Text("%-32s %4llu calls   %llu ns", label, part.calls, part.nanoseconds);
@@ -403,7 +413,7 @@ namespace origo::devtools::detail
                 span("  of which: decode + delivery", host.profileDelivery);
                 span("Present retry", host.presentRetry);
                 span("Frame slot check (nonblocking)", host.frameCheck);
-                span("Event wait (no queue target)", host.eventWait);
+                span("Event Wait (no queue target)", host.eventWait);
                 ImGui::Text("Slot not ready %llu", host.frameNotReady);
             }
             const auto& d = s.diagnostics;
@@ -704,7 +714,8 @@ namespace origo::devtools::detail
     }
 
     void ProfilerDetails::Draw(const ProfileView& view, ProfilerHistory& history,
-                               ProfilerAction& action, const GraphRequest& request, bool recording)
+                               ProfilerAction& action, const GraphRequest& request, bool recording,
+                               std::string_view pacing)
     {
         if (!view.sample)
         {
@@ -792,7 +803,7 @@ namespace origo::devtools::detail
             {
                 tab("Work", [&] { DrawWork(s); });
             }
-            tab("Observation", [&] { DrawObservation(s); });
+            tab("Observation", [&] { DrawObservation(s, pacing); });
             tab("Identity", [&] { DrawIdentity(*view.sample, view.cutoff); });
             ImGui::EndTabBar();
         }

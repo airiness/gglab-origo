@@ -21,6 +21,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check standalone frame pacing without graphics or profiling
+        shell: bash
+        run: |
+          cmake -S . -B build/pacing -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
+            -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF \
+            -DORIGO_BUILD_APP_PACING=ON -DBUILD_TESTING=ON
+          cmake --build build/pacing --config ${{ matrix.config }} --parallel \
+            --target origo-app-pacing-tests all_verify_interface_header_sets
+          ctest --test-dir build/pacing -C ${{ matrix.config }} \
+            -R '^origo-app-pacing$' --no-tests=error --output-on-failure
+
       - name: Configure without graphics backends
         run: >-
           cmake -S . -B build/profiling -DCMAKE_BUILD_TYPE=${{ matrix.config }}

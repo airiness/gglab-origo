@@ -1,4 +1,5 @@
 #include "../HubFrame.h"
+#include "../HubSchedule.h"
 #include "../HubUi.h"
 
 #include <origo/app/ImGuiSession.h>
@@ -461,6 +462,60 @@ namespace origo::hub
                     "restore did not reset the suboptimal retry");
         }
 
+        void CheckSchedule()
+        {
+            using namespace std::chrono_literals;
+            const app::FrameTime start{};
+            HubSchedule schedule;
+            schedule.Reset(start);
+            Require(schedule.Plan(start, false).frameDue, "Hub delayed its first frame");
+            schedule.OnFrameStarted(start);
+            for (const auto elapsed : {3ms, 6ms, 9ms, 12ms})
+            {
+                const auto plan = schedule.Plan(start + elapsed, false);
+                Require(!plan.frameDue && plan.wakeDeadline == start + 16'666'667ns &&
+                            !schedule.CheckOutputDue(start + elapsed, false),
+                        "Input triggered an early Hub frame or graphics query");
+            }
+            Require(schedule.CheckOutputDue(start + 1ms, true),
+                    "Minimize did not start draining the previous output");
+
+            // A rejected Present needs progress before the next frame. Input, minimize and
+            // restore must neither consume its retry nor push it into the future.
+            schedule.PollLater(start + 1ms);
+            schedule.Reset(start + 2ms);
+            for (const bool paused : {false, true})
+            {
+                const auto plan = schedule.Plan(start + 3ms, paused);
+                Require(!plan.frameDue && plan.wakeDeadline == start + 6ms &&
+                            !schedule.CheckOutputDue(start + 5ms, paused) &&
+                            schedule.CheckOutputDue(start + 6ms, paused),
+                        "Pending presentation followed the message pump");
+            }
+            schedule.PollLater(start + 6ms);
+            Require(!schedule.CheckOutputDue(start + 10ms, true) &&
+                        schedule.CheckOutputDue(start + 11ms, true),
+                    "The previous graphics point lost its bounded recheck");
+            schedule.OutputReady();
+            Require(!schedule.Plan(start + 11ms, true).wakeDeadline &&
+                        schedule.Plan(start + 11ms, false).frameDue,
+                    "An idle Hub kept waking or blocked restore");
+
+            schedule.RetryFrame(start + 11ms);
+            Require(!schedule.Plan(start + 14ms, false).frameDue &&
+                        schedule.Plan(start + 16ms, false).frameDue &&
+                        !schedule.Plan(start + 14ms, true).wakeDeadline,
+                    "Deferred rebuild spun, drifted or woke a minimized window");
+            schedule.OnFrameStarted(start + 16ms);
+            schedule.RetryFrame(start + 17ms);
+            Require(!schedule.Plan(start + 22ms, false).frameDue &&
+                        schedule.Plan(start + 33ms, false).frameDue,
+                    "An acquire skip discarded the actual frame start");
+            HubSchedule reentered;
+            Require(reentered.Plan(start + 17ms, false).frameDue,
+                    "Hub reentry inherited an earlier deadline");
+        }
+
         void CheckWindow(const std::vector<std::byte>& shader)
         {
             // The expanded panel's non-indexed vertex stream can exceed the fake's 64 KiB.
@@ -562,6 +617,7 @@ try
     hub::CheckRetiredSelection(shader);
     hub::CheckRecordingFailure(shader);
     hub::CheckRebuildPolicy(shader);
+    hub::CheckSchedule();
     hub::CheckWindow(shader);
     hub::CheckUnknownSubmission(shader);
     return 0;

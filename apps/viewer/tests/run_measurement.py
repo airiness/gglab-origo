@@ -37,6 +37,7 @@ def text(value):
 
 
 NO_SCOPE = 2**32 - 1
+NS_PER_SECOND = 1_000_000_000
 SCHEMAS = ("origo.measurement/1", "origo.measurement/2", "origo.measurement/3")
 ATTEMPTS = {"started", "recorded", "rejected", "cancelled", "submitted", "unknown"}
 TIMING_MODES = {"off", "graph", "selected", "all"}
@@ -87,6 +88,20 @@ def native_definitions(host, version):
     return catalog
 
 
+def frame_period_ns(hz):
+    return (NS_PER_SECOND + hz - 1) // hz if hz else 0
+
+
+def window_conditions(workload):
+    # Legacy window reports predate pacing. Never attribute the current default to them.
+    if not {"framePacing", "targetHz", "presentMode", "generation"}.intersection(workload):
+        return "framePacing=unknown, targetHz=unknown, presentMode=unknown"
+    mode, hz, present = workload["framePacing"], workload["targetHz"], workload["presentMode"]
+    require(((mode == "fixed-rate" and 0 < uint(hz) <= NS_PER_SECOND) or (mode == "uncapped" and hz is None))
+            and present == "fifo" and uint(workload["generation"]) > 0, "invalid window conditions")
+    return f"framePacing={mode}, targetHz={hz if hz is not None else 'none'}, presentMode={present}"
+
+
 def verify_source(header, rows, version):
     workload, device = header["workload"], header["device"]
     host = "viewer" if version == 1 else header["host"]
@@ -114,7 +129,8 @@ def verify_source(header, rows, version):
         "Driver version (raw)" if vulkan else "Driver version")
     require(text(adapter["details"][driver]), "missing driver version")
     if event == "courtyard-benchmark":
-        require("firstMember" not in workload and all("hostStartNs" not in r for r in rows),
+        require(not {"firstMember", "framePacing", "targetHz", "presentMode"}.intersection(workload)
+                and all("hostStartNs" not in r for r in rows),
                 "window members in a courtyard batch")
         return host
     require("frames" not in workload and "composites" not in workload and header["deadlineMs"]
@@ -128,6 +144,17 @@ def verify_source(header, rows, version):
                 and header["anchor"] != "scene-submission" and not header["requireWork"],
                 "wrong sandbox plan")
     else:
+        window_conditions(workload)
+        if "framePacing" in workload:
+            period = frame_period_ns(workload["targetHz"])
+            for i, row in enumerate(rows):
+                require("hostStartNs" in row, "missing window operation origin")
+                interval = row["hostIntervalNs"]
+                if interval is None:
+                    # Warm-up is recorded in the same uninterrupted measurement.
+                    require(not i and not header["warmed"], "missing interval after a recorded operation")
+                else:
+                    require(number(interval) >= period, "early window operation")
         require(workload["scene"] in ("courtyard", "raster-fixture")
                 and header["anchor"] != "independent-graph"
                 and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
@@ -853,6 +880,30 @@ def window_negatives(doc):
         index = d["members"][0]["counters"][0]["definition"]
         d["header"]["definitions"][index]["key"] = "work.unknown"
 
+    def first_member(d):
+        return min(d["members"], key=lambda row: number(row["operation"]))
+
+    def early_first_member(d):
+        first = first_member(d)
+        first["hostIntervalNs"] = str(frame_period_ns(d["header"]["workload"]["targetHz"]) - 1)
+        # Keep the spans consistent so only the pacing bound can reject the interval.
+        for span in ("poll", "profileDelivery", "frameCheck", "presentRetry", "eventWait"):
+            first["hostTiming"][span]["ns"] = "0"
+
+    legacy = copy.deepcopy(doc)
+    for key in ("framePacing", "targetHz", "presentMode", "generation"):
+        legacy["header"]["workload"].pop(key)
+    verify(legacy)
+    require("targetHz=unknown" in window_conditions(legacy["header"]["workload"]), "assumed default rate")
+    for fields in ({"framePacing": "uncapped", "targetHz": 60}, {"framePacing": "fixed-rate", "targetHz": None},
+                   {"framePacing": "fixed-rate", "targetHz": 0}, {"presentMode": "invalid"}, {"generation": 0}):
+        reject(doc, lambda d: d["header"]["workload"].update(fields))
+    reject(doc, lambda d: d["header"]["workload"].pop("targetHz"))
+    if doc["header"]["warmed"]:
+        reject(doc, lambda d: first_member(d).update(hostIntervalNs=None))
+    if doc["header"]["workload"]["targetHz"]:
+        reject(doc, early_first_member)
+    reject(doc, lambda d: d["header"]["workload"].update(framePacing="fixed-rate", targetHz=1))
     reject(doc, reuse_points)
     reject(doc, rename_counter)
     reject(doc, lambda d: d["header"].update(definitions=[]))
@@ -931,11 +982,13 @@ def check_limits(base, env, root, args):
 
 def check_window(base, env, root, args):
     from run_window_check import Driver
-    from viewer_test_support import validation_evidence, verify_work
+    from viewer_test_support import validation_evidence, verify_conditions, verify_work
 
     path = root / "window.log"
     command = base + ["--profile-window", "all", "--window-diagnostics",
                       "--work-budget", "3248", "--work-poll-interval", "2"]
+    if args.window_fps is not None:
+        command.extend(("--window-fps", args.window_fps))
     with path.open("wb") as log, path.open("rb") as reader:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
@@ -969,6 +1022,7 @@ def check_window(base, env, root, args):
     begin, end = (records.index(driver.event(kind)) for kind in ("minimized", "restored"))
     require(not any(r["event"] in ("window-publication", "window-output") for r in records[begin:end]),
             "submitted while minimized")
+    verify_conditions(records, args.window_fps)
     verify_work(records, args.work)
     publications = {r["sequence"]: r for r in records if r["event"] == "window-publication"}
     outputs = {r["sceneSubmissionSequence"]: r for r in records if r["event"] == "window-output"}
@@ -979,12 +1033,21 @@ def check_window(base, env, root, args):
             and len({r["run"] for r in rows}) == 1, "incorrect shutdown history")
     if rows[0]["operation"] == 1:
         require(rows[0]["hostIntervalNs"] is None, "invented first host interval")
+    for row in rows:
+        require((row["eventWaits"] > 0 or row["eventWaits"] == row["eventWaitNs"] == 0)
+                and row["frameNotReady"] <= row["frameChecks"], "invalid event or slot accounting")
+    hz = 0 if args.window_fps == "uncapped" else int(args.window_fps or 60)
+    period = frame_period_ns(hz)
     for previous, row in zip(rows, rows[1:]):
         elapsed = row["hostStartNs"] - previous["hostStartNs"]
         measured = sum(row[k] for k in ("pollNs", "presentRetryNs", "frameCheckNs", "eventWaitNs"))
-        require(elapsed == row["hostIntervalNs"] and 0 <= measured <= elapsed
-                and row["eventWaits"] >= 1 and row["frameNotReady"] <= row["frameChecks"],
+        require(elapsed == row["hostIntervalNs"] and 0 <= measured <= elapsed,
                 "host interval or pre-operation accounting mismatch")
+        # Restore resets the pacer. Compare only operations on the same swapchain generation.
+        prior = outputs.get(previous["sequence"])
+        current = outputs.get(row["sequence"])
+        if prior and current and prior["generation"] == current["generation"]:
+            require(elapsed >= period, "frame started before the configured limit")
     require(any(row["pollCalls"] for row in rows), "missing host collection")
     observed = [row for row in rows if row["sequence"]]
     require(observed and [r["sequence"] for r in observed] == sorted(publications)[-len(observed):],
@@ -1088,6 +1151,7 @@ def main():
     parser.add_argument("--limits", action="store_true", help="exercise deadline, memory and file failures")
     parser.add_argument("--window", action="store_true", help="exercise a live Win32 window with deferred work")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped for --window")
     parser.add_argument("--frames", type=int, default=8)
     parser.add_argument("--work", default="detailed:auto", help="none or a Viewer --geometry-work value")
     args = parser.parse_args()
@@ -1098,10 +1162,14 @@ def main():
             verify(report)
         except (OSError, ValueError) as error:
             parser.exit(1, f"Cannot verify {args.report}: {error}\n")
+        workload = report["header"]["workload"]
+        if workload["event"] == "viewer-window":
+            print(window_conditions(workload))
         summary = report["summary"]
         print(f"Verified {summary['members']} members; stop={summary['stop']}, success={summary['success']}")
         return 0 if summary["success"] else 1
     require(args.backend and args.frames >= 2, "expected backend and at least two measured frames")
+    require(args.window or args.window_fps is None, "--window-fps requires --window")
     require(not args.window or args.work == "detailed:auto", "window check requires detailed:auto")
     if args.output:
         args.output.mkdir(parents=True, exist_ok=False)

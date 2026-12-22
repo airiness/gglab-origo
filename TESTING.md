@@ -54,16 +54,31 @@ Also run the affected checks outside CTest:
 | Change | Checks |
 |---|---|
 | C++ or module boundaries | `python tools/check_format.py`, `python tools/check_module_boundaries.py` |
+| Frame scheduling and event timeouts | [Frame pacing](#frame-pacing) |
 | Python checks and runners | Run `python -B -m unittest discover -s <directory>` separately for `tools/tests`, `src/rhi/tests` and `src/app/tests/graphs`. Check the number discovered in each directory. |
 | Dependencies, options or public headers | [Consumer builds](.github/workflows/consumer-builds.yml), including `python tools/check_reader_only.py` on Linux; check the affected backend and feature combinations |
 | Bindings, queues or presentation | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) |
 | Adapter selection, clear capture or archived NPY files | [RHI clear and offline recipe checks](src/rhi/tests/README.md#offscreen-recipes), including strict validation on each available backend |
 | DrawTriangle, shader deployment or graph timestamps | [Manual and RenderGraph triangle checks](src/rhi/tests/README.md#drawtriangle-and-graph-timing), including a graph-disabled build and the four timing modes with CPU instrumentation disabled |
 | Independent submissions, delayed GPU timings or Inspector composition | [Independent graph and composition](#independent-graph-and-composition), including the no-UI build and the private desktop checks |
+| Window pacing or event waits | [Quiet and moving pointer intervals](apps/viewer/README.md#window-frame-pacing), [measurement start under early input (`--profiler-start`)](apps/viewer/README.md#measure-a-window) and [Profiler layout cost](apps/viewer/README.md#profiler-display-comparison-and-report-review) on both backends |
 | Profiler selection, measurement or archived reports | [Standalone reader](apps/viewer/README.md#measuring-a-fixed-set-of-submissions), [Viewer `--profiler-graphs` and `--profiler-measure`](apps/viewer/README.md#interactive-profiler), and [Hub re-entry](apps/hub/README.md#verification) |
 | Window resizing, image return, graph cancellation or shutdown deadlines | [Win32 lifecycle and settlement](src/rhi/tests/README.md#win32-lifecycle-and-settlement), including the Viewer cancellation timeout when the shutdown policy changes |
 | Desktop input, presentation or deployment | [RHI windows](src/rhi/tests/README.md#win32-lifecycle-and-settlement), [Viewer](apps/viewer/README.md#verification), [Hub handoff and console](apps/hub/README.md#verification) |
 | Courtyard, work delivery, drawing or capture | [Full three-shot matrix for the affected modes](apps/viewer/README.md#offscreen-courtyard-regression) |
+
+## Frame pacing
+
+Windowed Viewer builds include `origo::app_pacing`. To exercise the scheduler
+on its own, use a fresh directory with both backends disabled. The tests pass
+explicit clock values and never open a window or sleep.
+
+```powershell
+cmake -S . -B build/pacing -DBUILD_TESTING=ON -DORIGO_BUILD_APP_PACING=ON `
+    -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF
+cmake --build build/pacing --config Debug --target origo-app-pacing-tests all_verify_interface_header_sets
+ctest --test-dir build/pacing -C Debug -R '^origo-app-pacing$' --no-tests=error --output-on-failure
+```
 
 ## Replacing Sandbox commands
 

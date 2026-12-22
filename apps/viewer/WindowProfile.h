@@ -9,19 +9,27 @@ struct ImDrawData;
 namespace origo::viewer
 {
     class WindowOutput;
+    class WindowTiming;
     struct OutputSubmission;
 
-    // The host drives polling and presentation. This adapter applies the previous UI
-    // intents before polling and publishes both graphs at the end of one operation.
+    // The host drives polling and presentation. Maintain existing measurements before
+    // polling and admit a new measurement at the next operation boundary.
     class WindowProfile
     {
     public:
         WindowProfile(rhi::Device& device, render::RenderScene& scene, const ViewOptions& options,
-                      const nlohmann::json& deviceInfo);
+                      const nlohmann::json& deviceInfo, const WindowConditions& conditions);
         [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
         [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
-        void Prepare(rhi::Extent2D extent, bool workEnabled, bool changed);
+        void Prepare(const WindowConditions& conditions, bool workEnabled, bool changed);
+        void BeginOperation(app::FrameTime start, const WindowConditions& conditions,
+                            WindowTiming& timing);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
+        [[nodiscard]] bool Collecting() const { return m_Measurement.Collecting(); }
+        [[nodiscard]] std::optional<app::FrameTime> Deadline() const
+        {
+            return m_Measurement.Deadline();
+        }
         void Advance(bool rebuild) { m_Measurement.Advance(*m_Profile, rebuild); }
         [[nodiscard]] std::optional<devtools::GraphRole> BeginGraph();
         void FinishAttempt(profiling::Presentation status);
@@ -29,10 +37,10 @@ namespace origo::viewer
                           const render::ScenePublishReceipt& scene, const ImDrawData* draws);
         void Close();
 
-        void Draw(uint64_t sequence, bool workEnabled);
+        // Draw the profiler and return the height available for the scene controls.
+        [[nodiscard]] float Draw(uint64_t sequence, bool workEnabled, float availableHeight);
         [[nodiscard]] devtools::ProfilerPanel& Panel() { return m_Profiler; }
         [[nodiscard]] const devtools::ProfilerPanel& Panel() const { return m_Profiler; }
-        [[nodiscard]] bool MeasuringDisplay() const { return m_DisplayMeasurement.has_value(); }
         [[nodiscard]] bool DisplayDone() const
         {
             return m_DisplayMeasurement && m_DisplayMeasurement->Done();
@@ -50,6 +58,7 @@ namespace origo::viewer
         render::RenderScene& m_Scene;
         bool m_Diagnostics;
         bool m_FixedShot;
+        std::string m_PacingLabel;
         std::unique_ptr<ViewerProfile> m_Profile;
         std::optional<devtools::ProfileInspection> m_Inspection;
         std::optional<devtools::GraphRole> m_RecordingGraph;

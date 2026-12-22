@@ -16,8 +16,8 @@ namespace origo::devtools
         namespace p = profiling;
         using namespace detail;
         using Kind = ProfilerAction::Kind;
-        constexpr const char* kNames[] = {"Host interval", "CPU",       "Wait",      "Scene GPU",
-                                          "Output GPU",    "Requested", "Effective", "Dropped"};
+        constexpr const char* kNames[] = {"Host Interval", "CPU",       "Event Wait", "Scene GPU",
+                                          "Output GPU",    "Requested", "Effective",  "Dropped"};
         constexpr ImU32 kColors[] = {IM_COL32(181, 200, 222, 255), IM_COL32(100, 194, 255, 255),
                                      IM_COL32(255, 191, 98, 255),  IM_COL32(97, 230, 184, 255),
                                      IM_COL32(171, 153, 255, 255), IM_COL32(161, 203, 230, 255),
@@ -633,6 +633,15 @@ namespace origo::devtools
     {
         return m_State->display;
     }
+    float ProfilerPanel::ExpandedHeight() const
+    {
+        // Leave enough space for the second toolbar row and the coverage strip.
+        const auto screen = ImGui::GetIO().DisplaySize;
+        const float minimum = screen.x < 750 ? 266.0f : 242.0f;
+        return std::floor(
+            std::max(std::min(minimum, screen.y * 0.75f), screen.y * m_State->fraction));
+    }
+
     float ProfilerPanel::BottomHeight() const
     {
         return m_State->bottom;
@@ -713,7 +722,8 @@ namespace origo::devtools
 
     ProfilerAction ProfilerPanel::Draw(const ProfileInspection* reader,
                                        const std::function<void()>& drawRecording, bool recording,
-                                       const std::function<void()>& drawMeasurement)
+                                       const std::function<void()>& drawMeasurement,
+                                       std::string_view pacing)
     {
         auto& s = *m_State;
         ProfilerAction action;
@@ -751,10 +761,7 @@ namespace origo::devtools
                 s.fraction = std::clamp(1 - ImGui::GetIO().MousePos.y / std::max(1.0f, screen.y),
                                         0.28f, 0.82f);
             }
-            // Leave enough space for the second toolbar row and the coverage strip.
-            const float minimum = screen.x < 750 ? 266.0f : 242.0f;
-            s.bottom =
-                std::floor(std::max(std::min(minimum, screen.y * 0.75f), screen.y * s.fraction));
+            s.bottom = ExpandedHeight();
             s.origin = {0, screen.y - s.bottom};
             s.size = {screen.x, s.bottom};
         }
@@ -891,7 +898,8 @@ namespace origo::devtools
                 }
                 if (expanded && (!narrow || s.focusDetails))
                 {
-                    s.details.Draw(selected, s.history, action, reader->Request(), recording);
+                    s.details.Draw(selected, s.history, action, reader->Request(), recording,
+                                   pacing);
                     s.revealHistory |= action.revealHistory;
                     if (s.history.Tracks() != tracks)
                     {

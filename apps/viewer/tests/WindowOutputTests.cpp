@@ -4,7 +4,9 @@
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
 #include "../ViewerScene.h"
+#include "../WindowDiagnostics.h"
 #include "../WindowOutput.h"
+#include "../WindowSchedule.h"
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
 #include "../WindowTiming.h"
@@ -261,7 +263,9 @@ namespace origo::viewer
                     [](auto&&) { throw std::runtime_error("Unexpected probe"); }, observe);
             }
 
-            TimedView Submit(CourtyardShot shot, Status status, bool skip = false)
+            TimedView
+            Submit(CourtyardShot shot, Status status, bool skip = false,
+                   [[maybe_unused]] app::FrameTime start = std::chrono::steady_clock::now())
             {
                 auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
                 view.directionalLight = kCourtyardLight;
@@ -272,7 +276,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    profile->Begin(timingHistory.Start());
+                    profile->Begin(timingHistory.Start(start));
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
@@ -427,6 +431,103 @@ namespace origo::viewer
                     core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
             }
         };
+
+        void CheckWindowSchedule()
+        {
+            using namespace std::chrono_literals;
+            const app::FrameTime start{};
+            WindowSchedule fixed({}, 2);
+            fixed.Reset(start);
+            fixed.OnFrameStarted(start);
+            fixed.OnSceneSubmitted();
+            for (const auto elapsed : {3ms, 6ms, 9ms, 12ms})
+            {
+                const auto now = start + elapsed;
+                const auto plan = fixed.Plan(now, true, {});
+                Require(!plan.frameDue && !fixed.PollDue(now) && fixed.CanDeferPoll() &&
+                            plan.wakeDeadline == start + 16'666'667ns,
+                        "An early message consumed a deferred collection or moved the next frame");
+            }
+            const auto cutoff = start + 13ms;
+            const auto measurement = fixed.Plan(start + 12ms, true, cutoff);
+            Require(!measurement.frameDue && measurement.wakeDeadline == cutoff &&
+                        fixed.Plan(cutoff, false, cutoff).wakeDeadline == cutoff,
+                    "The frame limit or a minimized window hid a measurement deadline");
+            const auto second = start + 17ms;
+            Require(fixed.Plan(second, true, {}).frameDue && fixed.CanDeferPoll(),
+                    "The second fixed shot must still see the original outstanding budget");
+            fixed.OnFrameStarted(second);
+            fixed.OnSceneSubmitted();
+            Require(!fixed.CanDeferPoll(), "A third submission bypassed collection");
+            fixed.OnPoll();
+            fixed.OnSceneSubmitted();
+            fixed.RetryFrame(second);
+            Require(!fixed.CanDeferPoll() && !fixed.Plan(second + 2ms, true, {}).frameDue,
+                    "An acquire skip bypassed collection or discarded its actual start");
+
+            WindowSchedule free({app::FramePacing::Uncapped}, 1);
+            free.OnFrameStarted(start);
+            Require(free.Plan(start, true, {}).frameDue, "Uncapped added a frame delay");
+            free.RetryRebuild(start);
+            free.SchedulePoll(start, true);
+            const auto early = free.Plan(start + 1ms, true, {});
+            Require(!early.frameDue && early.wakeDeadline == start + 2ms &&
+                        !free.PollDue(start + 1ms) && free.PollDue(start + 2ms),
+                    "A deferred rebuild lost its earlier maintenance deadline");
+            free.SchedulePoll(start + 2ms, false);
+            Require(!free.Plan(start + 4ms, true, {}).frameDue &&
+                        free.Plan(start + 5ms, true, {}).frameDue,
+                    "Maintenance advanced or delayed the rebuild");
+            for (const auto elapsed : {5ms, 7ms})
+            {
+                free.RetryFrame(start + elapsed);
+                Require(!free.Plan(start + elapsed + 1ms, true, {}).frameDue &&
+                            free.Plan(start + elapsed + 2ms, true, {}).frameDue,
+                        "Slot backpressure spun or drifted after an early wake");
+            }
+            free.OnFrameStarted(start + 9ms);
+            free.SchedulePoll(start + 9ms, true);
+            const auto pending = free.Plan(start + 10ms, false, {});
+            Require(!pending.frameDue && pending.wakeDeadline == start + 11ms,
+                    "An unsettled presentation needs a poll without a new frame");
+            free.SchedulePoll(start + 11ms, false);
+            Require(!free.Plan(start + 11ms, false, {}).wakeDeadline && !free.Retrying(),
+                    "An idle window kept waking");
+            fixed.Reset(second + 3ms);
+            Require(fixed.Plan(second + 3ms, true, {}).frameDue,
+                    "Restore inherited the last frame limit");
+
+            WindowSchedule blocked({app::FramePacing::Uncapped}, 2);
+            blocked.OnSceneSubmitted();
+            unsigned checks = 0, polls = 0;
+            const auto prepare = [&](app::FrameTime now)
+            {
+                return blocked.Prepare(
+                    now, true, false,
+                    [&]
+                    {
+                        if (++checks <= 2)
+                        {
+                            blocked.RetryFrame(now);
+                            return false;
+                        }
+                        return true;
+                    },
+                    [&](bool defer, bool)
+                    {
+                        Require(!defer, "A blocked slot deferred collection");
+                        blocked.OnPoll();
+                        ++polls;
+                    });
+            };
+            using Preflight = WindowSchedule::Preflight;
+            Require(prepare(start) == Preflight::Maintained &&
+                        prepare(start + 1ms) == Preflight::Idle &&
+                        prepare(start + 2ms) == Preflight::Maintained &&
+                        prepare(start + 3ms) == Preflight::Idle &&
+                        prepare(start + 4ms) == Preflight::Ready && checks == 3 && polls == 3,
+                    "Early wakes changed slot checks or collection during backpressure");
+        }
 
         void CheckPresentOnClose(const render::SceneShaderArtifacts& shaders)
         {
@@ -962,6 +1063,7 @@ namespace origo::viewer
             auto& records = run.profile->Records();
             auto& timing = run.timingHistory;
             timing = WindowTiming({&clock, FakeClock::Read, 1'000'000'000});
+            const auto now = [&] { return app::FrameTime{std::chrono::nanoseconds{clock.now}}; };
             auto surface = run.swapchain.GetInfo();
             MeasurementSurface displayed{surface.generation};
             auto resized = surface.extent;
@@ -982,12 +1084,12 @@ namespace origo::viewer
                     timing.Enable(false);
                     timing.Enable(true);
                 });
-            Require(clock.reads == 1 && !timing.Start()->poll.calls,
+            Require(clock.reads == 1 && !timing.Start(now())->poll.calls,
                     "An old span leaked across a configuration change");
             timing.Enable(false);
             clock.reads = 0;
             timing.Enable(run.profile->Enabled());
-            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted, false, now());
             const auto selected = records.At(0);
             const auto& start = records.Find(selected)->host.value();
             Require(start.startNs == clock.now && !start.intervalNs && records.Hold(selected),
@@ -1001,38 +1103,58 @@ namespace origo::viewer
             records.Release(selected);
             const auto attempts = run.fixture.GetSubmitAttempts();
             const auto waits = run.fixture.GetWaitAttempts();
+            WindowSchedule schedule({app::FramePacing::Uncapped}, 1);
+            constexpr uint64_t kRetryNs = 2'000'000;
             clock.now += 10;
             for (int tick = 0; tick < 3; ++tick)
             {
-                timing.WaitForEvents([&] { clock.now += 11; });
+                timing.WaitForEvents([&] { clock.now += kRetryNs; });
                 if (tick == 2)
                 {
                     run.fixture.Complete(*first.output.point);
                 }
-                run.profile->BeforeWindowPoll();
-                static_cast<void>(timing.Poll(
+                const auto preflight = schedule.Prepare(
+                    now(), true, false,
                     [&]
                     {
-                        clock.now += 3;
-                        return run.Poll();
-                    }));
-                if (tick == 0)
-                {
-                    timing.RetryPresentation([&] { clock.now += 5; });
-                }
-                if (!timing.FrameReady(
-                        [&]
+                        const bool ready = timing.FrameReady(
+                            [&]
+                            {
+                                clock.now += 2;
+                                return Take(run.queue.Query(*first.output.point)) ==
+                                       rhi::CompletionStatus::Completed;
+                            });
+                        if (!ready)
                         {
-                            clock.now += 2;
-                            return Take(run.queue.Query(*first.output.point)) ==
-                                   rhi::CompletionStatus::Completed;
-                        }))
+                            schedule.RetryFrame(now());
+                        }
+                        return ready;
+                    },
+                    [&](bool defer, bool)
+                    {
+                        Require(!defer, "Interactive slot check deferred collection");
+                        run.profile->BeforeWindowPoll();
+                        static_cast<void>(timing.Poll(
+                            [&]
+                            {
+                                clock.now += 3;
+                                return run.Poll();
+                            }));
+                        if (tick == 0)
+                        {
+                            timing.RetryPresentation([&] { clock.now += 5; });
+                        }
+                    });
+                if (preflight != WindowSchedule::Preflight::Ready)
                 {
-                    Require(records.Size() == 1 && run.fixture.GetSubmitAttempts() == attempts,
+                    Require(preflight == WindowSchedule::Preflight::Maintained &&
+                                records.Size() == 1 && run.fixture.GetSubmitAttempts() == attempts,
                             "A blocked frame slot created a submission");
                     continue;
                 }
-                const auto next = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+                schedule.OnFrameStarted(now());
+                const auto next =
+                    run.Submit(CourtyardShot::Reverse, Status::Submitted, false, now());
                 run.fixture.Complete(*next.output.point);
                 static_cast<void>(run.Poll());
             }
@@ -1042,14 +1164,22 @@ namespace origo::viewer
                     "Expected one more scene and output without a queue wait");
             const auto& row = *records.Find(records.At(1));
             const auto& host = row.host.value();
+            constexpr auto kElapsedNs = 10 + 3 * (kRetryNs + 2 + 3) + 5;
             Require(row.sequence == first.receipt.sequence + 1 && row.step == 2 &&
-                        host.startNs == 1063 && host.intervalNs == 63 && host.poll.calls == 3 &&
+                        host.startNs == start.startNs + kElapsedNs &&
+                        host.intervalNs == kElapsedNs && host.poll.calls == 3 &&
                         host.poll.nanoseconds == 9 && host.presentRetry.calls == 1 &&
                         host.presentRetry.nanoseconds == 5 && host.frameCheck.calls == 3 &&
                         host.frameCheck.nanoseconds == 6 && host.frameNotReady == 2 &&
-                        host.eventWait.calls == 3 && host.eventWait.nanoseconds == 33,
+                        host.eventWait.calls == 3 && host.eventWait.nanoseconds == 3 * kRetryNs,
                     "Host time lost a retry, counted a query as a wait or moved the start");
 
+            const auto actualStart = now();
+            clock.now += 7;
+            const auto immediate = timing.Start(actualStart);
+            Require(immediate && immediate->startNs == host.startNs && immediate->intervalNs == 0 &&
+                        !immediate->eventWait.calls && !immediate->eventWait.nanoseconds,
+                    "An immediate frame re-read its start or invented a window wait");
             Require(run.session->Close().canDestroy, "Host timing left a submission outstanding");
             const auto visits = [&](const profiling::Sample& sample)
             {
@@ -1079,11 +1209,11 @@ namespace origo::viewer
             timing.RetryPresentation([&] { ++retries; });
             timing.WaitForEvents([&] { ++events; });
             const bool ready = timing.FrameReady([&] { return ++checks == 1; });
-            Require(ready && !timing.Start() && reads == clock.reads && checks == 1 && polls == 1 &&
-                        retries == 1 && events == 1,
+            Require(ready && !timing.Start(now()) && reads == clock.reads && checks == 1 &&
+                        polls == 1 && retries == 1 && events == 1,
                     "Disabled measurement read a clock or changed business calls");
             timing.Enable(true);
-            const auto resumed = timing.Start();
+            const auto resumed = timing.Start(now());
             Require(resumed && !resumed->intervalNs && !resumed->frameCheck.calls &&
                         !resumed->poll.calls && !resumed->eventWait.calls &&
                         !resumed->presentRetry.calls,
@@ -1239,6 +1369,61 @@ namespace origo::viewer
             const auto baseline = exercise(false);
             Require(exercise(true) == baseline,
                     "Readers changed timing traffic or resource lifetime");
+        }
+
+        void CheckSlotTimingReuse(const render::SceneShaderArtifacts& shaders)
+        {
+            using State = profiling::Availability;
+            ObservationSequence run(shaders);
+            run.profile =
+                std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph");
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto second = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+            const auto& records = run.profile->Records();
+
+            // Only the scene page has returned. The other three pages are still occupied.
+            run.fixture.Complete(first.receipt.point);
+            static_cast<void>(run.Poll());
+            const auto& oldest = *records.Find(records.At(0));
+            Require(oldest.sceneGraph.state == State::Available &&
+                        oldest.outputGraph.state == State::Pending,
+                    "Expected separate scene and output completion");
+
+            // Complete the output at the slot check. Polling before that check would
+            // leave only one free page for the two timing requests on the next frame.
+            WindowSchedule schedule({app::FramePacing::Uncapped}, 1);
+            unsigned queries = 0, polls = 0;
+            const auto preflight = schedule.Prepare(
+                app::FrameTime{}, true, false,
+                [&]
+                {
+                    ++queries;
+                    run.fixture.Complete(*first.output.point);
+                    return Take(run.queue.Query(*first.output.point)) ==
+                           rhi::CompletionStatus::Completed;
+                },
+                [&](bool defer, bool)
+                {
+                    if (!defer)
+                    {
+                        ++polls;
+                        static_cast<void>(run.Poll());
+                    }
+                });
+            Require(preflight == WindowSchedule::Preflight::Ready && queries == 1 && polls == 1 &&
+                        oldest.outputGraph.state == State::Available,
+                    "Slot preflight failed to reclaim the completed output timing page");
+            const auto next = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto& reused = *records.Find(records.At(2));
+            Require(reused.sceneGraph.state == State::Pending &&
+                        reused.outputGraph.state == State::Pending &&
+                        second.output.point->GetValue() < next.receipt.point.GetValue(),
+                    "Slot reuse lost timing coverage");
+            run.fixture.Complete(*next.output.point);
+            static_cast<void>(run.Poll());
+            Require(!records.Pending() && reused.outputGraph.state == State::Available &&
+                        run.session->Close().canDestroy,
+                    "Reused timing pages did not settle");
         }
 
         void CheckIndependentBudgets(const render::SceneShaderArtifacts& shaders)
@@ -1523,6 +1708,7 @@ namespace origo::viewer
             auto frameB = Take(session->SubmitView(
                 {.view = view, .includeGraphDiagnostics = true, .geometryWork = work}, start()));
             const auto b = frameB.publication;
+            const auto bColor = frameB.color.GetContentRevision();
             script(b);
             fixture.SkipNextAcquire(rhi::AcquireStatus::NotReady);
             show(frameB);
@@ -1537,6 +1723,13 @@ namespace origo::viewer
                     output.GetAcquireStatus() == rhi::AcquireStatus::NotReady,
                 "B must retain its own scene submission while the last output submission still "
                 "names A");
+            const auto skipped = DescribeSkippedOutput(b, bColor, *output.GetAcquireStatus());
+            core::Require(skipped["acquireSkip"] == "not-ready" &&
+                              skipped["sceneSubmissionSequence"] == b.sequence &&
+                              skipped["sceneSubmissionPoint"] == b.point.GetValue() &&
+                              skipped["colorRevision"] == bColor &&
+                              !skipped.contains("outputSubmissionPoint"),
+                          "Skipped output diagnostics lost the scene identity or acquire reason");
             core::Require(session->Poll().probes.empty() && fixture.GetMapAttempts() == 0,
                           "A's readback mapped before its completion point");
 
@@ -1798,6 +1991,7 @@ try
     }
     const auto shaders = origo::viewer::SceneShaders::Load(
         argv[1], true, origo::render::GeometryWorkInspection::Detailed);
+    origo::viewer::CheckWindowSchedule();
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_PROFILING
@@ -1809,6 +2003,7 @@ try
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckTimingDelivery(shaders.GetArtifacts());
+    origo::viewer::CheckSlotTimingReuse(shaders.GetArtifacts());
     origo::viewer::CheckIndependentBudgets(shaders.GetArtifacts());
 #endif
     origo::viewer::CheckPresentOnClose(shaders.GetArtifacts());

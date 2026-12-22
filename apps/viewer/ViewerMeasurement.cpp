@@ -1,5 +1,6 @@
 #include "ViewerMeasurement.h"
 #include "ViewerDiagnostics.h"
+#include "WindowDiagnostics.h"
 
 #include <origo/app/GraphProfile.h>
 #include <origo/app/MeasurementReport.h>
@@ -16,11 +17,16 @@ namespace origo::viewer
         using Command = devtools::MeasurementCommand::Kind;
         using Json = nlohmann::json;
 
-        uint64_t NowMs()
+        uint64_t TimeMs(app::FrameTime time)
         {
             using namespace std::chrono;
             return static_cast<uint64_t>(
-                duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+                duration_cast<milliseconds>(time.time_since_epoch()).count());
+        }
+
+        uint64_t NowMs()
+        {
+            return TimeMs(std::chrono::steady_clock::now());
         }
     }
 
@@ -46,8 +52,25 @@ namespace origo::viewer
                 selected && recording.output[0]};
     }
 
-    void ViewerMeasurement::Start(ViewerProfile& profile, rhi::Extent2D extent)
+    std::optional<app::FrameTime> ViewerMeasurement::Deadline() const
     {
+        if (!Active())
+        {
+            return {};
+        }
+        // The measurement plan stores absolute steady-clock milliseconds, just like NowMs().
+        return app::FrameTime{std::chrono::milliseconds{m_Window->Plan().deadline}};
+    }
+
+    void ViewerMeasurement::StartIfRequested(ViewerProfile& profile,
+                                             const WindowConditions& conditions,
+                                             app::FrameTime start)
+    {
+        if (m_Command.kind != Command::Start)
+        {
+            return;
+        }
+        m_Command.kind = Command::None;
         const auto& s = m_Command.settings;
         if (const auto* reason = Limits(profile).Refusal(s))
         {
@@ -64,7 +87,7 @@ namespace origo::viewer
         const p::WindowPlan plan{static_cast<size_t>(s.members),
                                  static_cast<size_t>(s.warmup),
                                  static_cast<size_t>(s.attempts),
-                                 NowMs() + static_cast<uint64_t>(s.deadlineMs),
+                                 TimeMs(start) + static_cast<uint64_t>(s.deadlineMs),
                                  s.anchor,
                                  s.requireScene,
                                  s.requireOutput,
@@ -79,14 +102,15 @@ namespace origo::viewer
             return;
         }
         m_Settings = s;
-        m_Extent = extent;
+        m_Conditions = conditions;
         m_FirstMember = m_FirstWarmup = 0;
         m_Message.clear();
         profile.Configure(requested);
     }
 
-    void ViewerMeasurement::Prepare(ViewerProfile& profile, rhi::Queue& queue, rhi::Extent2D extent,
-                                    bool workEnabled, bool changed)
+    void ViewerMeasurement::Prepare(ViewerProfile& profile, rhi::Queue& queue,
+                                    const WindowConditions& conditions, bool workEnabled,
+                                    bool changed)
     {
         if (!m_Gpu)
         {
@@ -103,7 +127,9 @@ namespace origo::viewer
                 {
                     m_Window->Stop();
                 }
-                else if (changed || extent != m_Extent || m_WorkEnabled != workEnabled)
+                else if (changed ||
+                         conditions.surface.generation != m_Conditions.surface.generation ||
+                         m_WorkEnabled != workEnabled)
                 {
                     m_Window->ConfigurationChanged();
                 }
@@ -121,14 +147,13 @@ namespace origo::viewer
             m_WorkEnabled = workEnabled;
             if (m_Command.kind == Command::Start)
             {
-                if (changed || !extent.width || !extent.height)
+                if (!changed && conditions.surface.extent.width && conditions.surface.extent.height)
                 {
-                    m_Message = "Window conditions changed. Confirm settings and start again.";
+                    // Keep the intent through input wakes and busy slots. Only an admitted
+                    // operation starts the deadline and changes the recording configuration.
+                    return;
                 }
-                else
-                {
-                    Start(profile, extent);
-                }
+                m_Message = "Window conditions changed. Confirm settings and start again.";
             }
         }
         if (m_Command.kind == Command::Export && m_Review)
@@ -189,20 +214,19 @@ namespace origo::viewer
                 m_Message = "Choose a new .json file.";
                 return;
             }
-            const Json workload{
-                {"event", "viewer-window"},
-                {"scene", m_Courtyard ? "courtyard" : "raster-fixture"},
-                {"extent", {m_Extent.width, m_Extent.height}},
-                {"inspection", m_WorkEnabled && m_Work.request
-                                   ? InspectionName(m_Work.request->inspection)
-                                   : "None"},
-                {"capacity", m_WorkEnabled && m_Work.request && m_Work.request->capacity
-                                 ? Json(*m_Work.request->capacity)
-                                 : Json(nullptr)},
-                {"workBudgetBytes", std::to_string(m_Work.Budget().maxOutstandingBytes)},
-                {"startSequence", std::to_string(m_StartSequence)},
-                {"firstWarmup", std::to_string(m_FirstWarmup)},
-                {"firstMember", std::to_string(m_FirstMember)}};
+            Json workload{{"event", "viewer-window"},
+                          {"scene", m_Courtyard ? "courtyard" : "raster-fixture"},
+                          {"inspection", m_WorkEnabled && m_Work.request
+                                             ? InspectionName(m_Work.request->inspection)
+                                             : "None"},
+                          {"capacity", m_WorkEnabled && m_Work.request && m_Work.request->capacity
+                                           ? Json(*m_Work.request->capacity)
+                                           : Json(nullptr)},
+                          {"workBudgetBytes", std::to_string(m_Work.Budget().maxOutstandingBytes)},
+                          {"startSequence", std::to_string(m_StartSequence)},
+                          {"firstWarmup", std::to_string(m_FirstWarmup)},
+                          {"firstMember", std::to_string(m_FirstMember)}};
+            workload.update(DescribeWindowConditions(m_Conditions));
             const bool success = app::WriteMeasurementReport(
                 path, *m_Window,
                 {"viewer", app::MeasurementMode(m_Settings.timing), m_Device, workload,

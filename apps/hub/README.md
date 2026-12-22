@@ -9,6 +9,11 @@ a mode or a favorite to launch it immediately. Close the application window to r
 to the Hub. Press Enter to repeat the last launch, including after a fresh F5.
 Close the Hub to end the session.
 
+Each Hub window starts with a fresh 60 Hz frame limit. Input wakes the window immediately.
+While minimized, Hub finishes pending output and then waits for input. Restoring the window
+rebuilds the swapchain and allows a frame as soon as the previous output is ready. Run ends
+the current UI frame without acquiring another image.
+
 Viewer launches can request Geometry Work statistics or Detailed per-item checks. Choose
 automatic capacity or an explicit limit (including zero). The setting is saved with the launch;
 the Viewer owns collection and closes its session before returning to the Hub.
@@ -80,7 +85,7 @@ cannot be saved or the adapter preview fails. Hover a notice for details.
 |---|---|
 | `--backend vulkan` or `--backend d3d12` | Default to Vulkan if compiled in, otherwise D3D12. |
 | `--adapter <uuid>` or `--adapter luid:<16 hex digits>` | Require a matching adapter. Use `origo-viewer --list-adapters` with the same backend to inspect identifiers. |
-| `--window-diagnostics` | Show Hub and Viewer without activation. Log Hub control rectangles in client coordinates and Viewer window diagnostics. |
+| `--window-diagnostics` | Show Hub and Viewer without activation. Log Hub control rectangles, monotonic frame starts in nanoseconds and Viewer window diagnostics. |
 | `--console list`, `--console interactive` or `--console watch` | Run a GPU adapter task directly. Cannot be combined with `--window-diagnostics`. |
 
 ### Verification
@@ -106,7 +111,8 @@ On a Windows desktop, run the following from the repository root. Hub returns
 between four Viewer launches: interactive courtyard, Raster Fixture, fixed shot,
 then courtyard again. Additional runs check saved settings, favorites, detailed
 work, missing shaders with unreadable preferences and thread quit. The driver
-clicks named controls using the latest frame for the current window and client extent.
+checks the Hub frame limit during pointer motion and across reentry, exercises minimize and
+restore, then clicks named controls using the latest frame for the current client extent.
 For D3D12 the handoff check verifies the SDK version requested and loaded by each Hub
 instance and checks that the runtime came from the temporary deployment.
 With both backends enabled, add `--cross-backend` to the handoff or profiler

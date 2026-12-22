@@ -154,7 +154,7 @@ namespace origo::viewer
         }
     }
 
-    void WindowProfile::Draw(uint64_t sequence, bool workEnabled)
+    float WindowProfile::Draw(uint64_t sequence, bool workEnabled, float availableHeight)
     {
         std::function<void()> measure;
         if (m_ShowMeasure && m_Profile)
@@ -162,8 +162,9 @@ namespace origo::viewer
             measure = [this, sequence] { m_Measurement.Draw(*m_Profile, sequence); };
         }
         const auto action = m_Profiler.Draw(
-            m_Inspection ? &*m_Inspection : nullptr, [this, workEnabled]
-            { DrawRecording(workEnabled); }, m_Profile && m_Profile->Enabled(), measure);
+            m_Inspection ? &*m_Inspection : nullptr,
+            [this, workEnabled] { DrawRecording(workEnabled); }, m_Profile && m_Profile->Enabled(),
+            measure, m_PacingLabel);
         if (m_OpenMeasure)
         {
             m_Profiler.Show(devtools::ProfilerDisplay::Expanded);
@@ -177,6 +178,8 @@ namespace origo::viewer
         {
             ReportUi();
         }
+        return m_DisplayMeasurement ? m_DisplayMeasurement->ToolHeight(availableHeight, m_Profiler)
+                                    : availableHeight - m_Profiler.BottomHeight();
     }
 
     void WindowProfile::ApplyAction(const devtools::ProfilerAction& action)

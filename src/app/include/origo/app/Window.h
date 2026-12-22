@@ -17,6 +17,8 @@ namespace origo::app
         platform::ClientExtent clientExtent;
         bool showWithoutActivation = false;
         bool capturePointerOnPress = true;
+        // Prefer a per-window timer for finite waits when supported by the platform.
+        bool preciseEventWait = false;
     };
 
     // Main-thread owner. Window operations throw on platform errors. Create hidden so the

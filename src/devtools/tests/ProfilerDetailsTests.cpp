@@ -309,6 +309,7 @@ namespace
         ProfilerHistory history;
         std::string text;
         float width = 1000;
+        std::string_view pacing;
 
         Fixture()
         {
@@ -338,7 +339,7 @@ namespace
                          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoNavInputs);
             ImGui::LogToClipboard(0);
             ProfilerAction action;
-            details.Draw(view, history, action);
+            details.Draw(view, history, action, {}, false, pacing);
             ImGui::LogFinish();
             ImGui::End();
             ImGui::Render();
@@ -451,7 +452,7 @@ namespace
         ui.Expect("frame slot reuse at graphics point 17");
         ui.Expect("140.000 us");
         ui.Expect("50.000 us");
-        ui.Expect("event wait 3.000 us");
+        ui.Expect("Event Wait 3.000 us");
         s.scopes[2].complete = false;
         ++s.diagnostics.droppedScopes;
         ui.Frame();
@@ -544,6 +545,18 @@ namespace
                     coverage.nonzeroWork == 1 && coverage.excluded == 1,
                 "Statistics disagree with Work details");
         ui.Click(355, kTabs);
+        ui.Expect("Frame pacing   unknown");
+        ui.Expect("Host Interval  unavailable");
+        ui.Expect("Event Wait (no queue target)");
+        ui.pacing = "Fixed Rate  30 Hz";
+        s.host->intervalNs = 34'567'890;
+        ui.Frame();
+        ui.Expect("Fixed Rate  30 Hz");
+        ui.Expect("Host Interval  34.568 ms  (34567890 ns)");
+        ui.pacing = "Uncapped";
+        ui.Frame();
+        ui.Expect("Frame pacing   Uncapped");
+        Require(ui.text.find(" Hz") == std::string::npos, "Uncapped retained a rate");
         ui.Expect("decode + delivery");
         ui.Expect("120 ns");
         ui.Click(430, kTabs);

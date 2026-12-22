@@ -69,6 +69,9 @@ namespace origo::viewer
         {
             Options options;
             bool courtyardRequested = false;
+#if ORIGO_VIEWER_WINDOW
+            bool pacingRequested = false;
+#endif
             auto& work = options.view.work;
             for (int i = 1; i < argc; ++i)
             {
@@ -103,6 +106,25 @@ namespace origo::viewer
                     options.action = Action::Profile;
                     options.profile = argv[i];
                 }
+#if ORIGO_VIEWER_WINDOW
+                else if (arg == "--window-fps")
+                {
+                    core::Require(!pacingRequested && ++i < argc,
+                                  "expected one --window-fps <hz|uncapped>");
+                    pacingRequested = true;
+                    auto& pacing = options.view.pacing;
+                    if (std::string_view(argv[i]) == "uncapped")
+                    {
+                        pacing.pacing = app::FramePacing::Uncapped;
+                    }
+                    else
+                    {
+                        pacing.targetHz = ParseUnsigned<uint32_t>(argv[i], "invalid --window-fps");
+                        // Validate against the same clock as the host before creating a device.
+                        static_cast<void>(app::FramePacer{pacing});
+                    }
+                }
+#endif
                 else if (arg == "--window-diagnostics")
                 {
                     options.view.diagnostics = true;
@@ -268,7 +290,9 @@ namespace origo::viewer
                     throw std::runtime_error(std::format("unknown option {}", arg));
                 }
             }
-#if !ORIGO_VIEWER_WINDOW
+#if ORIGO_VIEWER_WINDOW
+            core::Require(!pacingRequested || !options.action, "--window-fps requires a window");
+#else
             core::Require(options.action.has_value(),
                           "Viewer built without window support. Select an offscreen action.");
 #endif
@@ -355,6 +379,9 @@ namespace origo::viewer
                        "       --raster-fixture opens the two-instance raster fixture\n"
                        "       --animation-time <seconds> opens the courtyard paused at a "
                        "fixed pose\n"
+                       "       --window-fps <hz|uncapped> limits frame starts (default "
+                    << app::FramePacerDesc{}.targetHz
+                    << " Hz)\n"
                        "       --profile-window cpu|graph|all enables rolling history\n"
                        "       --measure-display hidden|compact|expanded samples the fixed "
                        "courtyard window\n"

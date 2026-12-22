@@ -10,9 +10,18 @@ import statistics
 import subprocess
 import time
 
-from viewer_test_support import PREFIX, artifact_hashes, require, measurement_environment
+from run_measurement import frame_period_ns
+from viewer_test_support import (
+    PREFIX, artifact_hashes, expected_conditions, measurement_environment, require, verify_device,
+)
 
 MODES = {"H": "hidden", "C": "compact", "E": "expanded"}
+WARMUP, MEMBERS = 120, 300
+HELD_INDEX = WARMUP // 2 - 1
+EXTENT = [1000, 780]
+TOOL_MARGIN = 12
+EXPANDED_HEIGHT_FRACTION = .45
+TOOL_HEIGHT = EXTENT[1] - 2 * TOOL_MARGIN - math.floor(EXTENT[1] * EXPANDED_HEIGHT_FRACTION)
 # Two directions in each independent block, with the order reversed on alternate blocks.
 BLOCKS = ("HCEECH", "ECHHCE")
 CALIBRATION = "HH" * 5
@@ -64,32 +73,39 @@ def compare(blocks, a, b):
     return {"pairs": pairs, "effects": result}
 
 
-def read_run(path, mode):
+def read_run(path, mode, conditions):
     events = [json.loads(line[len(PREFIX):]) for line in path.read_text(encoding="utf-8").splitlines()
               if line.startswith(PREFIX)]
     device, header, *rows, done = events
     require(device["event"] == "device" and header["event"] == "display-measurement"
             and done["status"] == "passed" and header["mode"] == MODES[mode], "wrong run")
-    require(len(rows) == header["peakSamples"] == 420 and header["members"] == 300
-            and header["warmup"] == 120 and header["held"] == rows[59]["operation"]
-            and header["toolHeight"] == 405, "changed measurement/selection")
+    require(len(rows) == header["peakSamples"] == WARMUP + MEMBERS and header["members"] == MEMBERS
+            and header["warmup"] == WARMUP and header["held"] == rows[HELD_INDEX]["operation"]
+            and header["toolHeight"] == TOOL_HEIGHT, "changed measurement/selection")
+    require(conditions.items() <= header.items() and header["extent"] == EXTENT
+            and header["generation"] == 1, f"changed display conditions in {path}")
+    period = frame_period_ns(conditions["targetHz"])
     inputs = []
     samples = []
-    previous = rows[119]
-    for n, row in enumerate(rows[120:], 121):
+    previous = rows[WARMUP - 1]
+    for n, row in enumerate(rows[WARMUP:], WARMUP + 1):
         scene, output, cost = row["scene"], row["output"], row["cost"]
         require(row["valid"] and row["presented"] and not row["retained"]
-                and row["extent"] == [1000, 780] and n == row["sequence"] == row["step"]
-                and row["configuration"] == 1 and row["color"] == row["import"]
+                and row["extent"] == EXTENT and n == row["sequence"] == row["step"]
+                and row["configuration"] == 1 and 0 < row["color"] == row["import"]
                 and row["draws"] == 25 and row["uploads"] == 0
-                and row["startNs"] - previous["startNs"] == row["intervalNs"]
+                and row["startNs"] - previous["startNs"] == row["intervalNs"] >= period
+                and (row["eventWaits"] or not row["eventWaitNs"])
+                and 0 <= row["eventWaitNs"] <= row["intervalNs"]
                 and "ns" in scene and "ns" in output and scene["point"] == row["producer"]
                 and output["point"] == scene["point"] + 1
                 and len(scene["passes"]) == 1 and len(output["passes"]) == 2,
                 f"wrong path or missing timing at {n} in {path}")
         previous = row
+        # Color revisions belong to individual pooled textures. Check the import above
+        # and compare the publication and commands across independently scheduled runs.
         signature = {k: row[k] for k in ("camera", "extent", "fov", "revision", "draws",
-                                          "triangles", "uploads", "sequence", "color", "producer")}
+                                          "triangles", "uploads", "sequence", "producer")}
         signature["passes"] = [p[0] for p in scene["passes"] + output["passes"]]
         signature["commands"] = {k: v for k, v in cost.items() if k not in ("uiNs", "output.draws")}
         inputs.append(signature)
@@ -97,6 +113,7 @@ def read_run(path, mode):
                         "overlayNs": output["passes"][1][1], "draws": cost["output.draws"],
                         "vertices": row["vertices"], "indices": row["indices"],
                         "intervalNs": row["intervalNs"], "eventWaitNs": row["eventWaitNs"],
+                        "eventWaits": row["eventWaits"],
                         "deliveryNs": row["deliveryNs"], "ageNs": output["ageNs"],
                         "sceneAgeNs": scene["ageNs"], "ageSteps": output["ageSteps"]})
     return {"mode": mode, "file": path.name, "header": header, "device": device,
@@ -108,12 +125,17 @@ def run(args):
     root.mkdir(parents=True, exist_ok=False)
     viewer = args.viewer.resolve()
     env = measurement_environment()
-    plan = {"backend": args.backend, "adapter": args.adapter, "viewer": artifact_hashes(viewer, overlay=True),
+    conditions = expected_conditions(args.window_fps)
+    plan = {**conditions, "backend": args.backend, "adapter": args.adapter,
+            "viewer": artifact_hashes(viewer, overlay=True),
             "validation": "off", "seed": SEED, "pilot": CALIBRATION, "blocks": BLOCKS,
-            "warmup": 120, "members": 300, "input": "paused courtyard, no interaction",
+            "warmup": WARMUP, "members": MEMBERS, "input": "paused courtyard, no interaction",
             "statistic": "median paired delta of per-run nearest-rank p50, 2000 block resamples",
             "decision": "descriptive only; require complete matched coverage, no outlier removal"}
     (root / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    # Allow for the requested pacing in addition to startup, rendering and shutdown.
+    hz = conditions["targetHz"]
+    timeout = 60 + ((plan["warmup"] + plan["members"]) / hz if hz else 0)
     runs = []
     groups = []
     for order in (CALIBRATION, *BLOCKS):
@@ -122,14 +144,16 @@ def run(args):
             path = root / f"{len(runs):02d}-{mode}.log"
             command = [viewer, "--backend", args.backend, "--adapter", args.adapter,
                        "--measure-display", MODES[mode]]
+            if args.window_fps is not None:
+                command.extend(("--window-fps", args.window_fps))
             start = time.monotonic()
             with path.open("wb") as log:
                 subprocess.run(command, env=env, cwd=root, stdout=log, stderr=subprocess.STDOUT,
-                               timeout=60, check=True)
-            record = read_run(path, mode)
+                               timeout=timeout, check=True)
+            record = read_run(path, mode, conditions)
             record["seconds"] = time.monotonic() - start
-            require(record["device"]["backend"] == args.backend and
-                    (not runs or all(record[k] == runs[0][k] for k in ("device", "business"))),
+            verify_device(record["device"], args.backend, args.adapter)
+            require(not runs or all(record[k] == runs[0][k] for k in ("device", "business")),
                     f"adapter or workload drifted in {path}")
             group.append(record)
             runs.append(record)
@@ -149,5 +173,6 @@ if __name__ == "__main__":
     parser.add_argument("--viewer", type=Path, required=True)
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--adapter", required=True)
+    parser.add_argument("--window-fps", help="Viewer limit in Hz or uncapped for every run")
     parser.add_argument("--output", type=Path, required=True)
     run(parser.parse_args())
