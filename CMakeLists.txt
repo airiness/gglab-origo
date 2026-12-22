@@ -185,6 +185,9 @@ if(ORIGO_BUILD_VIEWER)
     endif()
 endif()
 
+option(ORIGO_BUILD_CAPTURE_IO "Build offline evidence package tools" OFF)
+add_subdirectory(src/devtools/capture)
+
 # Headless Viewer tests use profile inspection without the ImGui renderer.
 if(ORIGO_BUILD_VIEWER_WINDOW OR (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS) OR
    (ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING))

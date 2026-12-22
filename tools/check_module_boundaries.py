@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = tuple(Path(path) for path in (
+    "src/devtools/capture",
     "src/app", "src/core", "src/devtools", "src/math", "src/platform", "src/profiling",
     "src/render", "src/rendergraph", "src/rhi", "src/shader",
     "tools/shaderc",
@@ -31,6 +32,7 @@ WRITER_HEADERS = {Path("src/profiling/include/origo/profiling") / name
                   for name in ("Context.h", "Definition.h")}
 PRODUCTION_DEPENDENCIES = {
     "core": set(),
+    "capture": {"core"},
     "math": {"core"},
     "platform": {"core"},
     "shader": {"core"},

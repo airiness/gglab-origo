@@ -27,6 +27,8 @@ function(origo_check_links target)
 endfunction()
 
 origo_check_links(origo_core)
+origo_check_links(origo_capture_io PUBLIC origo_core
+    PRIVATE nlohmann_json nlohmann_json::nlohmann_json bcrypt OpenSSL::Crypto)
 origo_check_links(origo_math PUBLIC origo_core)
 origo_check_links(origo_shader PRIVATE origo_core)
 origo_check_links(origo_profiling_api PUBLIC origo_core)
