@@ -1,7 +1,7 @@
 #pragma once
 
 #include "ViewerProfile.h"
-#include "WindowDiagnostics.h"
+#include "WindowConditions.h"
 
 #include <origo/devtools/ProfilerPanel.h>
 
@@ -18,10 +18,10 @@ namespace origo::viewer
         static constexpr size_t kWarmup = 120;
         static constexpr size_t kMembers = 300;
         static constexpr size_t kHeldIndex = kWarmup / 2 - 1;
-        static constexpr float kToolHeight = 405; // 780 - 24 margin - 45% history pane.
 
         DisplayMeasurement(std::string_view mode, devtools::ProfilerPanel& panel,
                            const WindowConditions& conditions);
+        [[nodiscard]] float ToolHeight(float available, const devtools::ProfilerPanel& panel);
         void Observe(devtools::ProfileInspection& reader, profiling::Handle handle,
                      const devtools::ProfilerPanel& panel, int vertices, int indices);
         [[nodiscard]] bool Done() const { return m_Frames.size() == kWarmup + kMembers; }
@@ -36,6 +36,7 @@ namespace origo::viewer
         };
         devtools::ProfilerDisplay m_Display;
         WindowConditions m_Conditions;
+        float m_ToolHeight = 0;
         std::vector<Frame> m_Frames;
         size_t m_PeakPending = 0;
     };

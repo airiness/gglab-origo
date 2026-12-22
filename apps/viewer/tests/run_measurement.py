@@ -37,6 +37,7 @@ def text(value):
 
 
 NO_SCOPE = 2**32 - 1
+NS_PER_SECOND = 1_000_000_000
 SCHEMAS = ("origo.measurement/1", "origo.measurement/2", "origo.measurement/3")
 ATTEMPTS = {"started", "recorded", "rejected", "cancelled", "submitted", "unknown"}
 TIMING_MODES = {"off", "graph", "selected", "all"}
@@ -87,12 +88,16 @@ def native_definitions(host, version):
     return catalog
 
 
+def frame_period_ns(hz):
+    return (NS_PER_SECOND + hz - 1) // hz if hz else 0
+
+
 def window_conditions(workload):
     # Legacy window reports predate pacing. Never attribute the current default to them.
     if not {"framePacing", "targetHz", "presentMode", "generation"}.intersection(workload):
         return "framePacing=unknown, targetHz=unknown, presentMode=unknown"
     mode, hz, present = workload["framePacing"], workload["targetHz"], workload["presentMode"]
-    require(((mode == "fixed-rate" and 0 < uint(hz) <= 10**9) or (mode == "uncapped" and hz is None))
+    require(((mode == "fixed-rate" and 0 < uint(hz) <= NS_PER_SECOND) or (mode == "uncapped" and hz is None))
             and present == "fifo" and uint(workload["generation"]) > 0, "invalid window conditions")
     return f"framePacing={mode}, targetHz={hz if hz is not None else 'none'}, presentMode={present}"
 
@@ -141,10 +146,15 @@ def verify_source(header, rows, version):
     else:
         window_conditions(workload)
         if "framePacing" in workload:
-            hz = workload["targetHz"]
-            period = (1_000_000_000 + hz - 1) // hz if hz else 0
-            require(all("hostStartNs" in row and (not i or number(row["hostIntervalNs"]) >= period)
-                        for i, row in enumerate(rows)), "missing origin or early window operation")
+            period = frame_period_ns(workload["targetHz"])
+            for i, row in enumerate(rows):
+                require("hostStartNs" in row, "missing window operation origin")
+                interval = row["hostIntervalNs"]
+                if interval is None:
+                    # Warm-up is recorded in the same uninterrupted measurement.
+                    require(not i and not header["warmed"], "missing interval after a recorded operation")
+                else:
+                    require(number(interval) >= period, "early window operation")
         require(workload["scene"] in ("courtyard", "raster-fixture")
                 and header["anchor"] != "independent-graph"
                 and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
@@ -870,6 +880,16 @@ def window_negatives(doc):
         index = d["members"][0]["counters"][0]["definition"]
         d["header"]["definitions"][index]["key"] = "work.unknown"
 
+    def first_member(d):
+        return min(d["members"], key=lambda row: number(row["operation"]))
+
+    def early_first_member(d):
+        first = first_member(d)
+        first["hostIntervalNs"] = str(frame_period_ns(d["header"]["workload"]["targetHz"]) - 1)
+        # Keep the spans consistent so only the pacing bound can reject the interval.
+        for span in ("poll", "profileDelivery", "frameCheck", "presentRetry", "eventWait"):
+            first["hostTiming"][span]["ns"] = "0"
+
     legacy = copy.deepcopy(doc)
     for key in ("framePacing", "targetHz", "presentMode", "generation"):
         legacy["header"]["workload"].pop(key)
@@ -879,6 +899,10 @@ def window_negatives(doc):
                    {"framePacing": "fixed-rate", "targetHz": 0}, {"presentMode": "invalid"}, {"generation": 0}):
         reject(doc, lambda d: d["header"]["workload"].update(fields))
     reject(doc, lambda d: d["header"]["workload"].pop("targetHz"))
+    if doc["header"]["warmed"]:
+        reject(doc, lambda d: first_member(d).update(hostIntervalNs=None))
+    if doc["header"]["workload"]["targetHz"]:
+        reject(doc, early_first_member)
     reject(doc, lambda d: d["header"]["workload"].update(framePacing="fixed-rate", targetHz=1))
     reject(doc, reuse_points)
     reject(doc, rename_counter)
@@ -1013,7 +1037,7 @@ def check_window(base, env, root, args):
         require((row["eventWaits"] > 0 or row["eventWaits"] == row["eventWaitNs"] == 0)
                 and row["frameNotReady"] <= row["frameChecks"], "invalid event or slot accounting")
     hz = 0 if args.window_fps == "uncapped" else int(args.window_fps or 60)
-    period = (1_000_000_000 + hz - 1) // hz if hz else 0
+    period = frame_period_ns(hz)
     for previous, row in zip(rows, rows[1:]):
         elapsed = row["hostStartNs"] - previous["hostStartNs"]
         measured = sum(row[k] for k in ("pollNs", "presentRetryNs", "frameCheckNs", "eventWaitNs"))

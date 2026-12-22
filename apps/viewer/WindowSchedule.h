@@ -8,6 +8,13 @@ namespace origo::viewer
     class WindowSchedule
     {
     public:
+        enum class Preflight
+        {
+            Idle,
+            Maintained,
+            Ready
+        };
+
         WindowSchedule(app::FramePacerDesc desc, uint32_t pollInterval)
             : m_Pacer(desc), m_PollInterval(pollInterval)
         {
@@ -24,6 +31,24 @@ namespace origo::viewer
         }
 
         void Reset(app::FrameTime now) { m_Pacer.Reset(now); }
+
+        // A slot may complete between a poll and a query. Check readiness first so that
+        // this poll can reclaim its timing pages before the next submission. A busy
+        // slot still needs collection, even for a fixed shot that normally defers it.
+        template <typename CheckSlot, typename Maintain>
+        [[nodiscard]] Preflight Prepare(app::FrameTime now, bool drawable, bool interrupted,
+                                        CheckSlot checkSlot, Maintain maintain)
+        {
+            const bool frameDue = Plan(now, drawable, {}).frameDue;
+            const bool pollDue = PollDue(now);
+            if (!frameDue && !pollDue && !interrupted)
+            {
+                return Preflight::Idle;
+            }
+            const bool ready = frameDue && checkSlot();
+            maintain(ready && !interrupted && CanDeferPoll(), pollDue);
+            return ready ? Preflight::Ready : Preflight::Maintained;
+        }
 
         void OnFrameStarted(app::FrameTime start)
         {

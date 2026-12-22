@@ -1,9 +1,8 @@
 #pragma once
 
 #include "ViewerProfile.h"
-#include "WindowDiagnostics.h"
+#include "WindowConditions.h"
 
-#include <origo/app/FramePacer.h>
 #include <origo/devtools/MeasurementPanel.h>
 
 #include <nlohmann/json_fwd.hpp>
@@ -19,6 +18,8 @@ namespace origo::viewer
 
         void Prepare(ViewerProfile& profile, rhi::Queue& queue, const WindowConditions& conditions,
                      bool workEnabled, bool changed);
+        void StartIfRequested(ViewerProfile& profile, const WindowConditions& conditions,
+                              app::FrameTime start);
         void Advance(ViewerProfile& profile, bool rebuild = false);
         void Close(ViewerProfile& profile);
         void Observe(profiling::Handle handle);
@@ -32,7 +33,6 @@ namespace origo::viewer
 
     private:
         [[nodiscard]] devtools::MeasurementLimits Limits(ViewerProfile& profile) const;
-        void Start(ViewerProfile& profile, const WindowConditions& conditions);
         void Export();
         void Report() const;
 

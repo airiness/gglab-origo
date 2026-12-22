@@ -9,10 +9,11 @@ struct ImDrawData;
 namespace origo::viewer
 {
     class WindowOutput;
+    class WindowTiming;
     struct OutputSubmission;
 
-    // The host drives polling and presentation. This adapter applies the previous UI
-    // intents before polling and publishes both graphs at the end of one operation.
+    // The host drives polling and presentation. Maintain existing measurements before
+    // polling and admit a new measurement at the next operation boundary.
     class WindowProfile
     {
     public:
@@ -21,6 +22,8 @@ namespace origo::viewer
         [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
         [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
         void Prepare(const WindowConditions& conditions, bool workEnabled, bool changed);
+        void BeginOperation(app::FrameTime start, const WindowConditions& conditions,
+                            WindowTiming& timing);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
         [[nodiscard]] bool Collecting() const { return m_Measurement.Collecting(); }
         [[nodiscard]] std::optional<app::FrameTime> Deadline() const
@@ -34,10 +37,10 @@ namespace origo::viewer
                           const render::ScenePublishReceipt& scene, const ImDrawData* draws);
         void Close();
 
-        void Draw(uint64_t sequence, bool workEnabled);
+        // Draw the profiler and return the height available for the scene controls.
+        [[nodiscard]] float Draw(uint64_t sequence, bool workEnabled, float availableHeight);
         [[nodiscard]] devtools::ProfilerPanel& Panel() { return m_Profiler; }
         [[nodiscard]] const devtools::ProfilerPanel& Panel() const { return m_Profiler; }
-        [[nodiscard]] bool MeasuringDisplay() const { return m_DisplayMeasurement.has_value(); }
         [[nodiscard]] bool DisplayDone() const
         {
             return m_DisplayMeasurement && m_DisplayMeasurement->Done();

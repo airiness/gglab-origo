@@ -47,8 +47,11 @@ The check uses CPU recording with validation disabled. After warmup it samples 1
 each before, during and after pointer movement, leaving gaps at the transitions. Keep
 `native.log` and `summary.json` together. The summary records the posted input, operation
 ranges, median and P95 host intervals, event waits, busy slots and submissions. The check
-matches the selected adapter and each scene to its output. A busy slot must leave room for
-its retry delay in addition to the frame period. Wait counts alone cannot identify which
+matches the selected adapter and each scene to its output. This baseline requires an
+output for every scene. A `window-no-output` event identifies the scene and reports
+`acquireSkip` (`timeout`, `not-ready` or `out-of-date`). The first two submissions use
+empty slots. Each reuse requires one successful check, plus a retry delay for every busy
+check in addition to the frame period. Wait counts alone cannot identify which
 message woke the host. Run the separate input and measurement checks below with validation
 enabled.
 
@@ -438,10 +441,12 @@ uses targets set in **Recording**. To include geometry work, launch with
 `--geometry-work auto` for statistics or `--geometry-work detailed:8` for details
 and leave observation enabled in the scene controls.
 
-**Start measurement** takes effect on the next complete operation. With zero
-warm-up, the next matching operation becomes the first member. The Viewer
-temporarily enables CPU scopes and counters with the chosen timing mode. It
-keeps collecting while the panel is hidden. **History** returns to investigation.
+**Start measurement** takes effect on the next complete operation. Its deadline
+runs from the operation start, after frame pacing and slot checks. Earlier input
+cannot consume that budget. With zero warm-up, the next matching operation
+becomes the first member. The Viewer temporarily enables CPU scopes and
+counters with the chosen timing mode. It keeps collecting while the panel is
+hidden. **History** returns to investigation.
 Changing the recording configuration, switching work observation, resizing,
 minimizing or rebuilding the swapchain ends the current window. The previous
 recording settings return after collection unless replaced by a new request.
@@ -466,6 +471,8 @@ Use `--profiler-measure` instead to check Start, hidden collection, ranked
 member lookup, partial results, a byte-identical retry after a blocked export
 and a CPU-only output window.
 This check also runs the independent reader with reversed member order.
+Use `--profiler-start` to compare one-member measurements with and without a
+pointer message between Start and the next operation (5 Hz, 100 ms deadline).
 
 With `--window-diagnostics` the Viewer emits `window-conditions` on creation and each
 successful rebuild, even without profiling. Match `generation` and `extent` to the output.
@@ -480,10 +487,12 @@ on close. The window reserves space for 300 measurement members and one independ
 selection. The Viewer checks the frame slot before polling so the poll can reclaim
 completed GPU timing pages before the next submission. Each `window-profile` row
 timestamps the start after this preflight and any required swapchain rebuild.
-`hostIntervalNs` measures elapsed time since the previous
-start, including pauses and retries. The first interval is null. Poll, presentation
-retries, frame slot queries and explicit event waits accumulate separately until
-the next start. A busy slot increments `frameNotReady` without starting an operation.
+`hostIntervalNs` measures elapsed time since the previous start, including pauses
+and retries. The first recorded operation has a null interval. After warm-up, the
+first exported member already has a preceding operation and must include its
+interval. Poll, presentation retries, frame slot queries and explicit event waits
+accumulate separately until the next start. A busy slot increments `frameNotReady`
+without starting an operation.
 In the report, `hostTiming.profileDelivery` is part of `hostTiming.poll`. With
 counters enabled, the next operation includes reference releases, reclamation and
 merges from these polls. Changing the recording configuration discards unassigned

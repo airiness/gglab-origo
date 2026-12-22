@@ -180,15 +180,21 @@ def verify_observation(entry, option, failures=None):
     return data
 
 
-def verify_work(records, capacity):
-    pending = {}
-    delivered = []
+def outputs_by_scene(records):
     outputs = {}
     for entry in records:
         if entry["event"] in ("window-output", "window-no-output", "courtyard-capture"):
             key = (entry["scene"], entry["sceneSubmissionSequence"])
             require(key not in outputs, f"duplicate output association: {key}")
             outputs[key] = entry
+    return outputs
+
+
+def verify_work(records, capacity):
+    pending = {}
+    delivered = []
+    outputs = outputs_by_scene(records)
+    for entry in records:
         if entry["event"] not in ("window-publication", "courtyard-capture"):
             continue
         status = entry["geometryWorkStatus"]

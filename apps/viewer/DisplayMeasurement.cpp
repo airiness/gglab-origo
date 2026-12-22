@@ -1,5 +1,6 @@
 #include "DisplayMeasurement.h"
 #include "ViewerDiagnostics.h"
+#include "WindowDiagnostics.h"
 
 #include <origo/core/Require.h>
 
@@ -70,6 +71,16 @@ namespace origo::viewer
         panel.Show(m_Display);
     }
 
+    float DisplayMeasurement::ToolHeight(float available, const devtools::ProfilerPanel& panel)
+    {
+        // Keep the scene controls identical across hidden, compact and expanded runs.
+        if (m_Frames.empty())
+        {
+            m_ToolHeight = std::max(1.0f, available - panel.ExpandedHeight());
+        }
+        return m_ToolHeight;
+    }
+
     void DisplayMeasurement::Observe(devtools::ProfileInspection& reader, p::Handle handle,
                                      const devtools::ProfilerPanel& panel, int vertices,
                                      int indices)
@@ -105,8 +116,8 @@ namespace origo::viewer
                     {"peakPending", m_PeakPending},
                     {"frameBufferBytes", m_Frames.capacity() * sizeof(Frame)},
                     {"snapshotAvailableBytes", history.SnapshotBytesAvailable()},
-                    {"toolHeight", kToolHeight}};
-        header.update(m_Conditions.Describe());
+                    {"toolHeight", m_ToolHeight}};
+        header.update(DescribeWindowConditions(m_Conditions));
         Emit(header);
         for (const auto& frame : m_Frames)
         {

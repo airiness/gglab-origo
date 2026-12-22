@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 sys.path.insert(0, str(ROOT))
 from courtyard_reference import verify_courtyard_data
 from run_courtyard_capture import VIEW_FIELDS, adapter_id, verify_view
+from run_measurement import frame_period_ns
 from run_window_check import Driver
 from viewer_test_support import PREFIX, validation_evidence, verify_work
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV
@@ -181,7 +182,7 @@ def check_hub_frames(part, run):
             "Missing Hub frame start")
     require(frames[0][1] == "1", "Missing fresh Hub swapchain")
     # A restore can start a new timing baseline. Check each uninterrupted generation.
-    period_ns = (1_000_000_000 + 59) // 60
+    period_ns = frame_period_ns(60)
     intervals = []
     for previous, current in zip(frames, frames[1:]):
         require(int(current[0]) > int(previous[0]), "Repeated Hub output submission")

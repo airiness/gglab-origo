@@ -154,7 +154,7 @@ namespace origo::viewer
         }
     }
 
-    void WindowProfile::Draw(uint64_t sequence, bool workEnabled)
+    float WindowProfile::Draw(uint64_t sequence, bool workEnabled, float availableHeight)
     {
         std::function<void()> measure;
         if (m_ShowMeasure && m_Profile)
@@ -178,6 +178,8 @@ namespace origo::viewer
         {
             ReportUi();
         }
+        return m_DisplayMeasurement ? m_DisplayMeasurement->ToolHeight(availableHeight, m_Profiler)
+                                    : availableHeight - m_Profiler.BottomHeight();
     }
 
     void WindowProfile::ApplyAction(const devtools::ProfilerAction& action)

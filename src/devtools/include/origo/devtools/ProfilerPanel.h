@@ -51,6 +51,8 @@ namespace origo::devtools
         void Show(ProfilerDisplay display);
         [[nodiscard]] ProfilerDisplay Display() const;
         [[nodiscard]] float BottomHeight() const;
+        // Height the expanded panel would occupy at its current split, even while hidden.
+        [[nodiscard]] float ExpandedHeight() const;
         [[nodiscard]] float CompactWidth() const;
         [[nodiscard]] std::string_view TrackedPass() const;
         [[nodiscard]] std::optional<size_t> SelectedPass(ProfileGraphKey graph) const;

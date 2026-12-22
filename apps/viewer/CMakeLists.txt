@@ -26,7 +26,8 @@ add_library(origo-viewer-runtime STATIC
 )
 target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
     origo_viewer_geometry nlohmann_json::nlohmann_json)
-set(windowSources WindowHost.cpp WindowHost.h WindowDiagnostics.cpp WindowDiagnostics.h
+set(windowSources SceneEditor.cpp SceneEditor.h WindowHost.cpp WindowHost.h
+    WindowConditions.h WindowDiagnostics.cpp WindowDiagnostics.h
     WindowOutput.cpp WindowOutput.h WindowSchedule.h WindowTiming.h)
 set(windowProfileSources DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp
     ViewerMeasurement.h WindowProfile.cpp WindowProfile.h WindowProfileUi.cpp)
@@ -266,6 +267,21 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo_profiler_panel AND PROJECT_IS_TOP_
     origo_source_tree(origo-measurement-review .)
 else()
     origo_exclude_sources(tests/ReviewMeasurement.cpp)
+endif()
+
+if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-viewer-window-arguments-tests tests/WindowArgumentsTests.cpp)
+    target_link_libraries(origo-viewer-window-arguments-tests PRIVATE origo::viewer)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-viewer-window-arguments-tests)
+    endif()
+    origo_set_msvc_options(origo-viewer-window-arguments-tests)
+    set_property(TARGET origo-viewer-window-arguments-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-window-arguments-tests .)
+    add_test(NAME origo-viewer-window-arguments COMMAND origo-viewer-window-arguments-tests)
+    set_tests_properties(origo-viewer-window-arguments PROPERTIES LABELS "core;viewer" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/WindowArgumentsTests.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)

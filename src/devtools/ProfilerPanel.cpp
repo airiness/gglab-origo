@@ -633,6 +633,15 @@ namespace origo::devtools
     {
         return m_State->display;
     }
+    float ProfilerPanel::ExpandedHeight() const
+    {
+        // Leave enough space for the second toolbar row and the coverage strip.
+        const auto screen = ImGui::GetIO().DisplaySize;
+        const float minimum = screen.x < 750 ? 266.0f : 242.0f;
+        return std::floor(
+            std::max(std::min(minimum, screen.y * 0.75f), screen.y * m_State->fraction));
+    }
+
     float ProfilerPanel::BottomHeight() const
     {
         return m_State->bottom;
@@ -752,10 +761,7 @@ namespace origo::devtools
                 s.fraction = std::clamp(1 - ImGui::GetIO().MousePos.y / std::max(1.0f, screen.y),
                                         0.28f, 0.82f);
             }
-            // Leave enough space for the second toolbar row and the coverage strip.
-            const float minimum = screen.x < 750 ? 266.0f : 242.0f;
-            s.bottom =
-                std::floor(std::max(std::min(minimum, screen.y * 0.75f), screen.y * s.fraction));
+            s.bottom = ExpandedHeight();
             s.origin = {0, screen.y - s.bottom};
             s.size = {screen.x, s.bottom};
         }

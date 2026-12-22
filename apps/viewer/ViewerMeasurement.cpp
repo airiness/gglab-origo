@@ -1,5 +1,6 @@
 #include "ViewerMeasurement.h"
 #include "ViewerDiagnostics.h"
+#include "WindowDiagnostics.h"
 
 #include <origo/app/GraphProfile.h>
 #include <origo/app/MeasurementReport.h>
@@ -16,11 +17,16 @@ namespace origo::viewer
         using Command = devtools::MeasurementCommand::Kind;
         using Json = nlohmann::json;
 
-        uint64_t NowMs()
+        uint64_t TimeMs(app::FrameTime time)
         {
             using namespace std::chrono;
             return static_cast<uint64_t>(
-                duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+                duration_cast<milliseconds>(time.time_since_epoch()).count());
+        }
+
+        uint64_t NowMs()
+        {
+            return TimeMs(std::chrono::steady_clock::now());
         }
     }
 
@@ -56,8 +62,15 @@ namespace origo::viewer
         return app::FrameTime{std::chrono::milliseconds{m_Window->Plan().deadline}};
     }
 
-    void ViewerMeasurement::Start(ViewerProfile& profile, const WindowConditions& conditions)
+    void ViewerMeasurement::StartIfRequested(ViewerProfile& profile,
+                                             const WindowConditions& conditions,
+                                             app::FrameTime start)
     {
+        if (m_Command.kind != Command::Start)
+        {
+            return;
+        }
+        m_Command.kind = Command::None;
         const auto& s = m_Command.settings;
         if (const auto* reason = Limits(profile).Refusal(s))
         {
@@ -74,7 +87,7 @@ namespace origo::viewer
         const p::WindowPlan plan{static_cast<size_t>(s.members),
                                  static_cast<size_t>(s.warmup),
                                  static_cast<size_t>(s.attempts),
-                                 NowMs() + static_cast<uint64_t>(s.deadlineMs),
+                                 TimeMs(start) + static_cast<uint64_t>(s.deadlineMs),
                                  s.anchor,
                                  s.requireScene,
                                  s.requireOutput,
@@ -134,15 +147,13 @@ namespace origo::viewer
             m_WorkEnabled = workEnabled;
             if (m_Command.kind == Command::Start)
             {
-                if (changed || !conditions.surface.extent.width ||
-                    !conditions.surface.extent.height)
+                if (!changed && conditions.surface.extent.width && conditions.surface.extent.height)
                 {
-                    m_Message = "Window conditions changed. Confirm settings and start again.";
+                    // Keep the intent through input wakes and busy slots. Only an admitted
+                    // operation starts the deadline and changes the recording configuration.
+                    return;
                 }
-                else
-                {
-                    Start(profile, conditions);
-                }
+                m_Message = "Window conditions changed. Confirm settings and start again.";
             }
         }
         if (m_Command.kind == Command::Export && m_Review)
@@ -215,7 +226,7 @@ namespace origo::viewer
                           {"startSequence", std::to_string(m_StartSequence)},
                           {"firstWarmup", std::to_string(m_FirstWarmup)},
                           {"firstMember", std::to_string(m_FirstMember)}};
-            workload.update(m_Conditions.Describe());
+            workload.update(DescribeWindowConditions(m_Conditions));
             const bool success = app::WriteMeasurementReport(
                 path, *m_Window,
                 {"viewer", app::MeasurementMode(m_Settings.timing), m_Device, workload,

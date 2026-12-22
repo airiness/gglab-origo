@@ -379,7 +379,9 @@ namespace origo::viewer
                        "       --raster-fixture opens the two-instance raster fixture\n"
                        "       --animation-time <seconds> opens the courtyard paused at a "
                        "fixed pose\n"
-                       "       --window-fps <hz|uncapped> limits frame starts (default 60 Hz)\n"
+                       "       --window-fps <hz|uncapped> limits frame starts (default "
+                    << app::FramePacerDesc{}.targetHz
+                    << " Hz)\n"
                        "       --profile-window cpu|graph|all enables rolling history\n"
                        "       --measure-display hidden|compact|expanded samples the fixed "
                        "courtyard window\n"

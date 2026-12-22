@@ -10,11 +10,18 @@ import statistics
 import subprocess
 import time
 
+from run_measurement import frame_period_ns
 from viewer_test_support import (
     PREFIX, artifact_hashes, expected_conditions, measurement_environment, require, verify_device,
 )
 
 MODES = {"H": "hidden", "C": "compact", "E": "expanded"}
+WARMUP, MEMBERS = 120, 300
+HELD_INDEX = WARMUP // 2 - 1
+EXTENT = [1000, 780]
+TOOL_MARGIN = 12
+EXPANDED_HEIGHT_FRACTION = .45
+TOOL_HEIGHT = EXTENT[1] - 2 * TOOL_MARGIN - math.floor(EXTENT[1] * EXPANDED_HEIGHT_FRACTION)
 # Two directions in each independent block, with the order reversed on alternate blocks.
 BLOCKS = ("HCEECH", "ECHHCE")
 CALIBRATION = "HH" * 5
@@ -72,20 +79,19 @@ def read_run(path, mode, conditions):
     device, header, *rows, done = events
     require(device["event"] == "device" and header["event"] == "display-measurement"
             and done["status"] == "passed" and header["mode"] == MODES[mode], "wrong run")
-    require(len(rows) == header["peakSamples"] == 420 and header["members"] == 300
-            and header["warmup"] == 120 and header["held"] == rows[59]["operation"]
-            and header["toolHeight"] == 405, "changed measurement/selection")
-    require(conditions.items() <= header.items() and header["extent"] == [1000, 780]
+    require(len(rows) == header["peakSamples"] == WARMUP + MEMBERS and header["members"] == MEMBERS
+            and header["warmup"] == WARMUP and header["held"] == rows[HELD_INDEX]["operation"]
+            and header["toolHeight"] == TOOL_HEIGHT, "changed measurement/selection")
+    require(conditions.items() <= header.items() and header["extent"] == EXTENT
             and header["generation"] == 1, f"changed display conditions in {path}")
-    hz = conditions["targetHz"]
-    period = (1_000_000_000 + hz - 1) // hz if hz else 0
+    period = frame_period_ns(conditions["targetHz"])
     inputs = []
     samples = []
-    previous = rows[119]
-    for n, row in enumerate(rows[120:], 121):
+    previous = rows[WARMUP - 1]
+    for n, row in enumerate(rows[WARMUP:], WARMUP + 1):
         scene, output, cost = row["scene"], row["output"], row["cost"]
         require(row["valid"] and row["presented"] and not row["retained"]
-                and row["extent"] == [1000, 780] and n == row["sequence"] == row["step"]
+                and row["extent"] == EXTENT and n == row["sequence"] == row["step"]
                 and row["configuration"] == 1 and 0 < row["color"] == row["import"]
                 and row["draws"] == 25 and row["uploads"] == 0
                 and row["startNs"] - previous["startNs"] == row["intervalNs"] >= period
@@ -123,7 +129,7 @@ def run(args):
     plan = {**conditions, "backend": args.backend, "adapter": args.adapter,
             "viewer": artifact_hashes(viewer, overlay=True),
             "validation": "off", "seed": SEED, "pilot": CALIBRATION, "blocks": BLOCKS,
-            "warmup": 120, "members": 300, "input": "paused courtyard, no interaction",
+            "warmup": WARMUP, "members": MEMBERS, "input": "paused courtyard, no interaction",
             "statistic": "median paired delta of per-run nearest-rank p50, 2000 block resamples",
             "decision": "descriptive only; require complete matched coverage, no outlier removal"}
     (root / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")

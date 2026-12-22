@@ -1,9 +1,11 @@
 #include "WindowHost.h"
 
 #include "OrbitCamera.h"
+#include "SceneEditor.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
+#include "WindowConditions.h"
 #include "WindowDiagnostics.h"
 #include "WindowOutput.h"
 #include "WindowSchedule.h"
@@ -30,11 +32,11 @@ namespace origo::viewer
 {
     namespace
     {
-        namespace rg = rendergraph;
         using Clock = std::chrono::steady_clock;
         using Json = nlohmann::json;
         constexpr platform::ClientExtent kInitialExtent{1000, 780};
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
+        constexpr auto kShutdownPollInterval = std::chrono::milliseconds(5);
 
         [[noreturn]] void ExitWithUnsettledWork(const char* operation)
         {
@@ -60,7 +62,8 @@ namespace origo::viewer
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
                  const ViewOptions& options, [[maybe_unused]] const Json& deviceInfo)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
-                  m_Output(device, swapchain, [this](const auto& output) { ReportOutput(output); }),
+                  m_Output(device, swapchain,
+                           [this](const auto& output) { OnOutputSettled(output); }),
                   m_Diagnostics(options.diagnostics),
                   m_Conditions{options.pacing, swapchain.GetInfo()}, m_Shot(options.shot),
                   m_Ui(m_Shot ? nullptr : std::make_unique<app::ImGuiSession>(device, imgui)),
@@ -68,7 +71,7 @@ namespace origo::viewer
                   m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
                            : options.courtyard ? OrbitCamera::ForCourtyard()
                                                : OrbitCamera{}),
-                  m_Draft(m_Scene.GetSelected().GetTranslation()),
+                  m_Editor(m_Scene, m_Diagnostics),
                   m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders,
                                                               kViewerGeometryStorageBytes,
                                                               options.work.Budget()))),
@@ -266,7 +269,7 @@ namespace origo::viewer
             {
                 if (m_Diagnostics)
                 {
-                    auto record = m_Conditions.Describe();
+                    auto record = DescribeWindowConditions(m_Conditions);
                     record["event"] = "window-conditions";
                     Emit(record);
                 }
@@ -302,19 +305,14 @@ namespace origo::viewer
                 const auto* profile = m_Profiler.Recorder();
                 m_Timing.Enable(profile && profile->Enabled());
 #endif
-                const auto now = Clock::now();
-                const auto before = Plan(now);
-                const bool pollDue = m_Schedule.PollDue(now);
-                if (!before.frameDue && !pollDue && !interrupted)
+                const auto preflight = m_Schedule.Prepare(
+                    Clock::now(), Drawable(), interrupted, [this] { return FrameSlotReady(); },
+                    [this](bool defer, bool pollDue) { Maintain(defer, pollDue); });
+                if (preflight == WindowSchedule::Preflight::Idle)
                 {
                     return;
                 }
-
-                // A slot can complete between Poll and Query. Establish readiness first so
-                // this poll can reclaim its timing pages and work before the next submission.
-                const bool ready = before.frameDue && FrameSlotReady();
-                Maintain(!interrupted && ready && m_Schedule.CanDeferPoll(), pollDue);
-                if (ready && Plan(Clock::now()).frameDue)
+                if (preflight == WindowSchedule::Preflight::Ready && Plan(Clock::now()).frameDue)
                 {
                     TryRenderFrame(client);
                 }
@@ -443,7 +441,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    profile->Begin(m_Timing.Start(start));
+                    m_Profiler.BeginOperation(start, m_Conditions, m_Timing);
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
@@ -528,7 +526,7 @@ namespace origo::viewer
                 }
                 if (m_Diagnostics)
                 {
-                    ReportPublication(view);
+                    ReportPublication(m_Scene, frame, view, m_Shot, IsAnimationPlaying());
                 }
                 const ImDrawData* draws = nullptr;
                 if (!m_Shot)
@@ -565,9 +563,9 @@ namespace origo::viewer
                                   "Window output has a different scene producer");
                     m_OutputPublication = m_Latest;
                 }
-                if (m_Output.GetSceneSequenceWithoutOutput() == m_Latest->sequence)
+                if (const auto skipped = m_Output.GetAcquireStatus())
                 {
-                    if (m_Output.GetAcquireStatus() == rhi::AcquireStatus::OutOfDate)
+                    if (*skipped == rhi::AcquireStatus::OutOfDate)
                     {
                         m_Schedule.RetryRebuild(Clock::now());
                     }
@@ -578,12 +576,7 @@ namespace origo::viewer
                     m_WithoutOutput = m_Latest;
                     if (m_Diagnostics)
                     {
-                        Emit({{"event", "window-no-output"},
-                              {"scene", m_Latest->sceneId},
-                              {"revision", m_Latest->revision},
-                              {"sceneSubmissionPoint", m_Latest->point.GetValue()},
-                              {"sceneSubmissionSequence", m_Latest->sequence},
-                              {"colorRevision", m_ColorRevision}});
+                        Emit(DescribeSkippedOutput(*m_Latest, m_ColorRevision, *skipped));
                     }
                 }
                 // An acquire skip still leaves the scene submission graphics use in flight.
@@ -615,51 +608,15 @@ namespace origo::viewer
 
             void ApplyEdit()
             {
-                if (!m_Edit)
+                if (!m_Editor.HasEdit())
                 {
                     return;
                 }
-                const auto [id, edit] = *m_Edit;
-                m_Edit.reset();
-                core::Require(m_Scene.Select(id), "Cannot edit an unknown Viewer instance");
                 const auto revision = m_Session->GetState().acceptedRevision;
-                std::optional<render::SceneError> error;
-                if (const auto* translation = std::get_if<glm::vec3>(&edit))
+                if (m_Editor.Apply(m_ProbeSection))
                 {
-                    error = m_Scene.SetSelectedTranslation(*translation);
-                }
-                else if (const auto* enabled = std::get_if<bool>(&edit))
-                {
-                    error = m_Scene.SetSelectedRasterEnabled(*enabled);
-                }
-                else
-                {
-                    const auto& [section, material] = std::get<SectionMaterial>(edit);
-                    error = m_Scene.SetSelectedMaterialOverride(section, material);
-                }
-                if (error)
-                {
-                    m_EditError = FormatError(*error);
-                    return;
-                }
-                m_EditError.reset();
-                m_Edited |= m_Session->GetState().acceptedRevision != revision;
-                m_RequestProbe = true;
-                if (const auto* material = std::get_if<SectionMaterial>(&edit))
-                {
-                    m_ProbeSection = material->section;
-                }
-                else
-                {
-                    m_ProbeSection.reset();
-                }
-                if (const auto* p = std::get_if<glm::vec3>(&edit); m_Diagnostics && p)
-                {
-                    const auto& selected = m_Scene.GetSelected();
-                    Emit({{"event", "edit"},
-                          {"key", selected.name},
-                          {"instance", ObjectId(selected.id)},
-                          {"translation", {p->x, p->y, p->z}}});
+                    m_Edited |= m_Session->GetState().acceptedRevision != revision;
+                    m_RequestProbe = true;
                 }
             }
 
@@ -670,7 +627,7 @@ namespace origo::viewer
                 {
                     if (m_Diagnostics)
                     {
-                        ReportProbe(probe);
+                        ReportProbe(m_Scene, probe);
                     }
                     if (m_LastEdit && m_LastEdit->sequence == probe.publication.sequence)
                     {
@@ -797,7 +754,7 @@ namespace origo::viewer
                         }
                         ExitWithUnsettledWork("scene session or window output");
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    std::this_thread::sleep_for(kShutdownPollInterval);
                 }
             }
 
@@ -806,16 +763,12 @@ namespace origo::viewer
                 m_InputExtent = extent;
                 m_Ui->BeginFrame(extent);
                 const auto& io = ImGui::GetIO();
-                float toolsHeight = io.DisplaySize.y - 24;
+                constexpr float kToolMargin = 12;
+                float toolsHeight = io.DisplaySize.y - 2 * kToolMargin;
 #if ORIGO_VIEWER_PROFILING
-                m_Profiler.Draw(m_Latest->sequence, m_WorkEnabled);
-                toolsHeight -= m_Profiler.Panel().BottomHeight();
-                if (m_Profiler.MeasuringDisplay())
-                {
-                    toolsHeight = DisplayMeasurement::kToolHeight;
-                }
+                toolsHeight = m_Profiler.Draw(m_Latest->sequence, m_WorkEnabled, toolsHeight);
 #endif
-                ImGui::SetNextWindowPos({12, 12});
+                ImGui::SetNextWindowPos({kToolMargin, kToolMargin});
                 ImGui::SetNextWindowSize(
                     {std::min(376.0f, std::max(1.0f, io.DisplaySize.x * 0.43f)),
                      std::max(1.0f, toolsHeight)});
@@ -878,58 +831,10 @@ namespace origo::viewer
                         ImGui::TextUnformatted("Paused while selected");
                     }
                 }
-                if (m_Scene.IsFixture())
+                if (m_Editor.Draw())
                 {
-                    for (const auto& instance : m_Scene.GetInstances())
-                    {
-                        DrawInstanceChoice(instance, {100, 0});
-                        ImGui::SameLine();
-                    }
-                    ImGui::NewLine();
-                }
-                else if (ImGui::BeginListBox(
-                             "##instances",
-                             {-FLT_MIN, 5.5f * ImGui::GetTextLineHeightWithSpacing()}))
-                {
-                    for (const auto& instance : m_Scene.GetInstances())
-                    {
-                        DrawInstanceChoice(instance, {});
-                    }
-                    ImGui::EndListBox();
-                }
-                const auto& selected = m_Scene.GetSelected();
-                ImGui::Text("Slot %u | Generation %u", selected.id.GetSlot(),
-                            selected.id.GetGeneration());
-                const auto translation = selected.GetTranslation();
-                ImGui::Text("Accepted translation  (%.3f, %.3f, %.3f)", translation.x,
-                            translation.y, translation.z);
-                const std::array axes{"X", "Y", "Z"};
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    ImGui::SetNextItemWidth(65);
-                    ImGui::InputFloat(axes[axis], &m_Draft[axis], 0, 0, "%.3f",
-                                      ImGuiInputTextFlags_AutoSelectAll);
-                    ReportControl(m_Diagnostics, axes[axis]);
-                    ImGui::SameLine();
-                }
-                if (ImGui::Button("Apply"))
-                {
-                    m_Edit.emplace(selected.id, m_Draft);
-                }
-                ReportControl(m_Diagnostics, "Apply");
-                auto enabled = selected.rasterEnabled;
-                if (ImGui::Checkbox("Raster enabled", &enabled))
-                {
-                    m_Edit.emplace(selected.id, enabled);
-                }
-                ReportControl(m_Diagnostics, "Raster enabled");
-                for (uint32_t section = 0; section < selected.overrides.size(); ++section)
-                {
-                    DrawMaterial(selected, section);
-                }
-                if (m_EditError)
-                {
-                    ImGui::TextWrapped("%s", m_EditError->c_str());
+                    m_ProbeSection.reset();
+                    m_RequestProbe = true;
                 }
                 if (ImGui::Button("Read GPU"))
                 {
@@ -942,74 +847,6 @@ namespace origo::viewer
                     m_RequestProbe = true;
                 }
                 ReportControl(m_Diagnostics, "Inspect graphs");
-            }
-
-            void DrawInstanceChoice(const SceneInstance& instance, ImVec2 size)
-            {
-                if (ImGui::Selectable(instance.label, m_Scene.GetSelected().id == instance.id,
-                                      ImGuiSelectableFlags_None, size))
-                {
-                    core::Require(m_Scene.Select(instance.id),
-                                  "Cannot select an unknown Viewer instance");
-                    m_Draft = instance.GetTranslation();
-                    m_EditError.reset();
-                    if (!m_Scene.IsFixture())
-                    {
-                        m_ProbeSection.reset();
-                        m_RequestProbe = true;
-                    }
-                }
-                ReportControl(m_Diagnostics, instance.label);
-            }
-
-            void DrawMaterial(const SceneInstance& selected, uint32_t section)
-            {
-                const auto materials = m_Scene.GetMaterials();
-                const auto current = selected.overrides[section];
-                if (!m_Scene.IsFixture())
-                {
-                    const auto material = std::ranges::find(
-                        materials, current.value_or(render::MaterialId{}), &SceneMaterial::id);
-                    const auto label = std::format("Section {}", section);
-                    ImGui::SetNextItemWidth(130);
-                    if (ImGui::BeginCombo(label.c_str(), material == materials.end()
-                                                             ? "Default"
-                                                             : material->label))
-                    {
-                        if (ImGui::Selectable("Default", !current))
-                        {
-                            m_Edit.emplace(selected.id, SectionMaterial{section, std::nullopt});
-                        }
-                        for (const auto& choice : materials)
-                        {
-                            if (ImGui::Selectable(choice.label, current == choice.id))
-                            {
-                                m_Edit.emplace(selected.id, SectionMaterial{section, choice.id});
-                            }
-                        }
-                        ImGui::EndCombo();
-                    }
-                    return;
-                }
-                ImGui::PushID(static_cast<int>(section));
-                ImGui::Text("Section %u", section);
-                const std::array<std::optional<render::MaterialId>, 3> choices{
-                    std::nullopt, materials[0].id, materials[1].id};
-                const std::array labels{"Default", "Red", "Green"};
-                for (size_t i = 0; i < choices.size(); ++i)
-                {
-                    ImGui::SameLine();
-                    if (ImGui::RadioButton(labels[i], current == choices[i]))
-                    {
-                        m_Edit.emplace(selected.id, SectionMaterial{section, choices[i]});
-                    }
-                    if (m_Diagnostics)
-                    {
-                        ReportControl(m_Diagnostics,
-                                      std::format("Section {} {}", section, labels[i]).c_str());
-                    }
-                }
-                ImGui::PopID();
             }
 
             void DrawState()
@@ -1356,84 +1193,7 @@ namespace origo::viewer
                 ImGui::PopID();
             }
 
-            void ReportPublication(const render::SceneViewDesc& view) const
-            {
-                const auto& receipt = *m_Latest;
-                const auto* graph =
-                    std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
-                        &receipt.graphDiagnostics);
-                const bool hostRead =
-                    graph && *graph &&
-                    std::ranges::any_of(
-                        (*graph)->run.barriers,
-                        [](const rg::RecordedBarrier& recorded)
-                        {
-                            const auto& barrier = recorded.barrier;
-                            return !barrier.beforePass &&
-                                   barrier.source == rhi::AccessScope{rhi::PipelineStage::Copy,
-                                                                      rhi::Access::CopyWrite} &&
-                                   barrier.destination == rhi::AccessScope{rhi::PipelineStage::Host,
-                                                                           rhi::Access::HostRead};
-                        });
-                const auto phase = m_Scene.GetAnimationPhaseSeconds();
-                Json record{{"event", "window-publication"},
-                            {"scene", receipt.sceneId},
-                            {"preset", m_Scene.GetName()},
-                            {"sequence", receipt.sequence},
-                            {"geometryWorkStatus", WorkStatusName(m_WorkStatus)},
-                            {"revision", receipt.revision},
-                            {"point", receipt.point.GetValue()},
-                            {"bytes", receipt.uploadBytes},
-                            {"uploads", receipt.uploadCounts},
-                            {"colorRevision", m_ColorRevision},
-                            {"geometryUploads", m_Raster.geometryUploads},
-                            {"geometryBytes", m_Raster.geometryUploadBytes},
-                            {"geometryClearBytes", m_Raster.geometryClearBytes},
-                            {"geometryDirectoryBytes", m_Raster.geometryDirectoryBytes},
-                            {"geometrySectionBytes", m_Raster.geometrySectionBytes},
-                            {"geometryPaddingBytes", m_Raster.geometryPaddingBytes},
-                            {"geometryClearDispatches", m_Raster.geometryClearDispatches},
-                            {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
-                            {"animationPlaying", IsAnimationPlaying()},
-                            {"rasterDraws", m_Raster.draws},
-                            {"triangles", m_Raster.triangles},
-                            {"graph", graph && *graph},
-                            {"hostRead", hostRead},
-                            {"probeStatus", static_cast<int>(receipt.probeStatus)}};
-                record.update(DescribeView(view));
-                if (m_Shot)
-                {
-                    record["shot"] = GetShotName(*m_Shot);
-                    if (graph && *graph)
-                    {
-                        record["graphSnapshot"] = DescribeGraph((*graph)->graph, (*graph)->run);
-                    }
-                }
-                Emit(record);
-            }
-
-            void ReportProbe(const render::SceneProbeResult& probe) const
-            {
-                const auto& receipt = probe.publication;
-                Json record{{"event", "window-probe"},
-                            {"sequence", receipt.sequence},
-                            {"revision", receipt.revision},
-                            {"point", receipt.point.GetValue()},
-                            {"key", m_Scene.GetInstanceName(probe.request.instance)},
-                            {"section", probe.request.sectionIndex},
-                            {"instance", ObjectId(probe.request.instance)}};
-                if (const auto* value = std::get_if<render::SceneProbeValue>(&probe.value))
-                {
-                    record.update(DescribeProbeValue(*value));
-                }
-                else
-                {
-                    record["error"] = FormatError(std::get<render::SceneSessionError>(probe.value));
-                }
-                Emit(record);
-            }
-
-            void ReportOutput(const OutputSubmission& output)
+            void OnOutputSettled(const OutputSubmission& output)
             {
                 if (output.presentation == rhi::PresentStatus::OutOfDate)
                 {
@@ -1451,14 +1211,6 @@ namespace origo::viewer
                 }
             }
 
-            struct SectionMaterial
-            {
-                uint32_t section;
-                std::optional<render::MaterialId> material;
-            };
-
-            using Edit = std::variant<glm::vec3, bool, SectionMaterial>;
-
             app::Window& m_Window;
             rhi::Device& m_Device;
             rhi::Swapchain& m_Swapchain;
@@ -1469,7 +1221,7 @@ namespace origo::viewer
             std::unique_ptr<app::ImGuiSession> m_Ui;
             ViewerScene m_Scene;
             OrbitCamera m_Camera;
-            glm::vec3 m_Draft;
+            SceneEditor m_Editor;
             std::unique_ptr<render::SceneSession> m_Session;
             render::ScenePollResult m_Observations = m_Session->CreatePollBuffer();
 #if ORIGO_VIEWER_PROFILING
@@ -1485,7 +1237,6 @@ namespace origo::viewer
             WindowSchedule m_Schedule;
             int m_ItemIndex = 0;
             std::optional<FollowedItem> m_Followed;
-            std::optional<std::pair<render::InstanceId, Edit>> m_Edit;
             std::optional<uint32_t> m_ProbeSection;
             rhi::Extent2D m_InputExtent{};
             glm::vec2 m_PanelMin{};
@@ -1493,7 +1244,6 @@ namespace origo::viewer
             glm::vec2 m_DragPoint{};
             std::optional<platform::PointerButton> m_Drag;
             unsigned m_UiButtons = 0;
-            std::optional<std::string> m_EditError;
             std::optional<std::string> m_PublishError;
             std::optional<render::ScenePublishReceipt> m_Latest;
             std::optional<render::ScenePublishReceipt> m_LastEdit;

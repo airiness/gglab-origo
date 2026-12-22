@@ -8,9 +8,10 @@ import statistics
 import subprocess
 import time
 
+from run_measurement import frame_period_ns
 from run_window_check import Driver
 from viewer_test_support import (
-    artifact_hashes, measurement_environment, require, verify_conditions, verify_device,
+    artifact_hashes, measurement_environment, outputs_by_scene, require, verify_conditions, verify_device,
 )
 
 
@@ -20,6 +21,11 @@ MOVING = WARMUP + MEMBERS + GUARD
 STILL = MOVING + MEMBERS + GUARD
 # Viewer retries a busy slot no sooner than 2 ms after the failed check.
 SLOT_RETRY_NS = 2_000_000
+FRAME_SLOTS = 2
+SAMPLE_TIMEOUT_SECONDS = 45
+POINTER_INTERVAL_SECONDS = .002
+# Stay in the unobstructed part of the paused courtyard viewport.
+POINTER_LEFT, POINTER_WIDTH, POINTER_Y = 665, 100, 264
 
 
 def summarize(rows):
@@ -39,13 +45,24 @@ def check(records, fps):
     settled, = [r for r in records if r["event"] == "profile-settlement"]
     rows = [r for r in records if r["event"] == "window-profile"]
     scenes = [r for r in records if r["event"] == "window-publication"]
-    outputs = [r for r in records if r["event"] == "window-output"]
+    outputs = outputs_by_scene(records)
     require(not settled["pending"] and not settled["rejected"] and
-            settled["retained"] == len(rows) == len(scenes) == len(outputs) >= STILL + MEMBERS
+            settled["retained"] == len(rows) == len(scenes) >= STILL + MEMBERS
             and rows[0]["hostIntervalNs"] is None, "incomplete or evicted window history")
     hz = surface["targetHz"]
-    period = (1_000_000_000 + hz - 1) // hz if hz else 0
-    for i, (row, scene, output) in enumerate(zip(rows, scenes, outputs)):
+    period = frame_period_ns(hz)
+    for i, (row, scene) in enumerate(zip(rows, scenes)):
+        key = scene["scene"], scene["sequence"]
+        output = outputs.pop(key, None)
+        require(output is not None, f"missing output association: {key}")
+        # This baseline requires uninterrupted presentation. An explicit acquire skip
+        # has a scene submission, even though there is no output submission to match.
+        if output["event"] == "window-no-output":
+            require(output["sceneSubmissionPoint"] == scene["point"] == row["scenePoint"]
+                    and output["revision"] == scene["revision"]
+                    and output["colorRevision"] == scene["colorRevision"]
+                    and not row["outputPoint"], f"incorrect skipped output: {key}")
+            raise ValueError(f"acquire skipped at {key}: {output.get('acquireSkip', 'unknown')}")
         require(not scene["animationPlaying"] and scene["animationPhaseSeconds"] == 0
                 and scene["revision"] == scenes[0]["revision"] == output["sceneRevision"]
                 and row["extent"] == scene["extent"] == surface["extent"] == [1000, 780]
@@ -57,16 +74,22 @@ def check(records, fps):
                 and row["outputPoint"] == output["outputSubmissionPoint"] and output["status"] == "presented"
                 and row["run"] == settled["run"] and row["configuration"] == 1 and not row["pending"],
                 f"lost submission at {i + 1}")
+        # In this uninterrupted run each operation submitted an output. Every reuse
+        # needs exactly one successful check after any number of unsuccessful checks.
+        busy, checks = row["frameNotReady"], row["frameChecks"]
+        require((busy == checks == 0 if i < FRAME_SLOTS else busy >= 0 and checks == busy + 1)
+                and (checks or not row["frameCheckNs"]), f"missing or extra slot check at {i + 1}")
         if not i:
             continue
         delta = row["hostStartNs"] - rows[i - 1]["hostStartNs"]
         measured = sum(row[k] for k in ("eventWaitNs", "frameCheckNs", "presentRetryNs", "pollNs"))
-        require(delta == row["hostIntervalNs"] >= period + row["frameNotReady"] * SLOT_RETRY_NS
-                and 0 <= measured <= delta and row["frameNotReady"] <= row["frameChecks"]
+        require(delta == row["hostIntervalNs"] >= period + busy * SLOT_RETRY_NS
+                and 0 <= measured <= delta
                 and (row["eventWaits"] or not row["eventWaitNs"]), f"inconsistent operation {i + 1}")
         if not row["frameNotReady"] and not row["presentRetries"]:
-            require(row["pollCalls"] == 1 and row["frameChecks"] <= 1, "extra preflight on input wake")
+            require(row["pollCalls"] == 1, "extra preflight on input wake")
             require(hz or not row["eventWaits"], "unblocked uncapped operation waited")
+    require(not outputs, "output without a matching scene")
     result = {"device": next(r for r in records if r["event"] == "device"), "conditions": surface,
               "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:])}
     for name, start in (("before", WARMUP), ("moving", MOVING), ("after", STILL)):
@@ -92,7 +115,7 @@ def run(args):
             driver.wait("Viewer", driver.window.find)
             driver.wait("first output", lambda: driver.event("window-output"))
             require(not driver.window.is_foreground(), "diagnostic window took focus")
-            deadline = time.monotonic() + 45
+            deadline = time.monotonic() + SAMPLE_TIMEOUT_SECONDS
             while True:
                 driver.collect()
                 latest = next(r["sceneSubmissionSequence"] for r in reversed(driver.records)
@@ -101,10 +124,10 @@ def run(args):
                     break
                 require(child.poll() is None and time.monotonic() < deadline, "sampling stalled")
                 if WARMUP + MEMBERS <= latest < MOVING + MEMBERS + GUARD // 2:
-                    x, y = 665 + len(moves) % 100, 264
+                    x, y = POINTER_LEFT + len(moves) % POINTER_WIDTH, POINTER_Y
                     moves.append([latest, time.perf_counter_ns(), x, y])
                     driver.window.move_pointer(x, y)
-                time.sleep(.002)
+                time.sleep(POINTER_INTERVAL_SECONDS)
             driver.finish()
         finally:
             if child.poll() is None:

@@ -1,5 +1,8 @@
 #include "WindowDiagnostics.h"
 #include "ViewerDiagnostics.h"
+#include "ViewerError.h"
+#include "ViewerScene.h"
+#include "WindowConditions.h"
 #include "WindowOutput.h"
 
 #include <algorithm>
@@ -7,9 +10,10 @@
 
 namespace origo::viewer
 {
-    nlohmann::json WindowConditions::Describe() const
+    nlohmann::json DescribeWindowConditions(const WindowConditions& conditions)
     {
         using Json = nlohmann::json;
+        const auto& [pacing, surface] = conditions;
         const bool fixed = pacing.pacing == app::FramePacing::FixedRate;
         const char* present = "unknown";
         switch (surface.presentMode)
@@ -55,6 +59,111 @@ namespace origo::viewer
             const auto high = ImGui::GetItemRectMax();
             Emit({{"event", "control"}, {"name", name}, {"rect", {low.x, low.y, high.x, high.y}}});
         }
+    }
+
+    void ReportPublication(const ViewerScene& scene, const render::SceneViewReceipt& frame,
+                           const render::SceneViewDesc& view, std::optional<CourtyardShot> shot,
+                           bool animationPlaying)
+    {
+        using Json = nlohmann::json;
+        const auto& receipt = frame.publication;
+        const auto* graph = std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+            &receipt.graphDiagnostics);
+        const bool hostRead =
+            graph && *graph &&
+            std::ranges::any_of(
+                (*graph)->run.barriers,
+                [](const rendergraph::RecordedBarrier& recorded)
+                {
+                    const auto& barrier = recorded.barrier;
+                    return !barrier.beforePass &&
+                           barrier.source ==
+                               rhi::AccessScope{rhi::PipelineStage::Copy, rhi::Access::CopyWrite} &&
+                           barrier.destination ==
+                               rhi::AccessScope{rhi::PipelineStage::Host, rhi::Access::HostRead};
+                });
+        const auto phase = scene.GetAnimationPhaseSeconds();
+        const auto& raster = frame.raster;
+        Json record{{"event", "window-publication"},
+                    {"scene", receipt.sceneId},
+                    {"preset", scene.GetName()},
+                    {"sequence", receipt.sequence},
+                    {"geometryWorkStatus", WorkStatusName(frame.geometryWorkStatus)},
+                    {"revision", receipt.revision},
+                    {"point", receipt.point.GetValue()},
+                    {"bytes", receipt.uploadBytes},
+                    {"uploads", receipt.uploadCounts},
+                    {"colorRevision", frame.color.GetContentRevision()},
+                    {"geometryUploads", raster.geometryUploads},
+                    {"geometryBytes", raster.geometryUploadBytes},
+                    {"geometryClearBytes", raster.geometryClearBytes},
+                    {"geometryDirectoryBytes", raster.geometryDirectoryBytes},
+                    {"geometrySectionBytes", raster.geometrySectionBytes},
+                    {"geometryPaddingBytes", raster.geometryPaddingBytes},
+                    {"geometryClearDispatches", raster.geometryClearDispatches},
+                    {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
+                    {"animationPlaying", animationPlaying},
+                    {"rasterDraws", raster.draws},
+                    {"triangles", raster.triangles},
+                    {"graph", graph && *graph},
+                    {"hostRead", hostRead},
+                    {"probeStatus", static_cast<int>(receipt.probeStatus)}};
+        record.update(DescribeView(view));
+        if (shot)
+        {
+            record["shot"] = GetShotName(*shot);
+            if (graph && *graph)
+            {
+                record["graphSnapshot"] = DescribeGraph((*graph)->graph, (*graph)->run);
+            }
+        }
+        Emit(record);
+    }
+
+    void ReportProbe(const ViewerScene& scene, const render::SceneProbeResult& probe)
+    {
+        const auto& receipt = probe.publication;
+        nlohmann::json record{{"event", "window-probe"},
+                              {"sequence", receipt.sequence},
+                              {"revision", receipt.revision},
+                              {"point", receipt.point.GetValue()},
+                              {"key", scene.GetInstanceName(probe.request.instance)},
+                              {"section", probe.request.sectionIndex},
+                              {"instance", ObjectId(probe.request.instance)}};
+        if (const auto* value = std::get_if<render::SceneProbeValue>(&probe.value))
+        {
+            record.update(DescribeProbeValue(*value));
+        }
+        else
+        {
+            record["error"] = FormatError(std::get<render::SceneSessionError>(probe.value));
+        }
+        Emit(record);
+    }
+
+    nlohmann::json DescribeSkippedOutput(const render::ScenePublishReceipt& scene,
+                                         uint64_t colorRevision, rhi::AcquireStatus status)
+    {
+        const char* reason = "unknown";
+        switch (status)
+        {
+        case rhi::AcquireStatus::Timeout:
+            reason = "timeout";
+            break;
+        case rhi::AcquireStatus::NotReady:
+            reason = "not-ready";
+            break;
+        case rhi::AcquireStatus::OutOfDate:
+            reason = "out-of-date";
+            break;
+        }
+        return {{"event", "window-no-output"},
+                {"scene", scene.sceneId},
+                {"revision", scene.revision},
+                {"sceneSubmissionPoint", scene.point.GetValue()},
+                {"sceneSubmissionSequence", scene.sequence},
+                {"colorRevision", colorRevision},
+                {"acquireSkip", reason}};
     }
 
     void ReportWindowOutput(const OutputSubmission& output, bool includeGraph)

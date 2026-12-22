@@ -21,6 +21,9 @@ from tools.window_checks import WindowDriver
 RED = [255, 0, 0]
 GREEN = [0, 255, 0]
 BACKGROUND = [71, 86, 99]  # Linear (16, 24, 32) / 255, encoded once to sRGB.
+# Leave half a frame between the short deadline and the next eligible start.
+START_TEST_HZ = 5
+START_DEADLINE_MS = 1000 // (2 * START_TEST_HZ)
 
 
 def project(publication, x, y, z=0):
@@ -528,6 +531,52 @@ class Driver(WindowDriver):
                     f"output={row['outputPassCount']}, workBudgetFull={row['workBudgetFull']}")
         require(rows[-1]["configuration"] == changed["version"], "Selected plan never reached history")
 
+    def edit_measurement(self, name, value, start):
+        # InputInt includes the +/- buttons and label in its outer rect.
+        field = self.event("control", start, lambda e: e["name"] == name)
+        x, y, _, bottom = field["rect"]
+        self.window.click(int(x + 20), int((y + bottom) / 2))
+        self.wait_frames(len(self.records), name + " focus")
+        self.window.type_number(value)
+        self.wait_frames(len(self.records), name + " edit")
+
+    def check_measurement_start(self, backend):
+        self.wait("Viewer window", self.window.find)
+        self.wait_frames(0, "first scene")
+        require(self.event("device")["backend"] == backend and not self.window.is_foreground(),
+                "wrong backend or diagnostic window took focus")
+        width, height = self.event("window-conditions")["extent"]
+        self.click("Profiler")
+        self.click("Measure")
+        self.edit_measurement("Warm-up", 0, 0)
+        self.edit_measurement("Members", 1, 0)
+        self.edit_measurement("Deadline ms", START_DEADLINE_MS, 0)
+        for moving in (False, True):
+            if moving:
+                self.click("New measurement")
+            start = len(self.records)
+            button = next((e for e in reversed(self.records)
+                           if e["event"] == "control" and e["name"] == "Start measurement"), None)
+            require(button, "missing Start measurement control")
+            x0, y0, x1, y1 = button["rect"]
+            # Driver.click waits several frames, which would miss the early wake.
+            self.window.click(int((x0 + x1) / 2), int((y0 + y1) / 2))
+            request = self.wait("measurement start", lambda: self.event("measurement-start", start))
+            if moving:
+                require(not self.event("window-publication", start, lambda e: e["sequence"] > request["sequence"]),
+                        "missed the input window before the first measured operation")
+                self.window.move_pointer(2 * width // 3, height // 3)
+            result = self.wait("measurement review", lambda: self.event("measurement-review", start))
+            require(result["success"] and result["members"] == result["attempts"] == 1
+                    and not result["warmed"] and result["startSequence"] == request["sequence"],
+                    f"measurement did not start on the next operation (moving={moving}): {result}")
+            self.wait_frames(len(self.records), "review")
+        self.finish()
+        rows = [e for e in self.records if e["event"] == "window-profile"]
+        starts = [e["sequence"] for e in self.records if e["event"] == "measurement-start"]
+        require([r["sequence"] for r in rows] == [s + 1 for s in starts],
+                "measurement skipped its first eligible operation")
+
     def check_measurement(self, backend, cwd, output, window_fps):
         from run_measurement import verify, window_negatives
 
@@ -550,15 +599,6 @@ class Driver(WindowDriver):
         def review(start):
             return self.wait("measurement review", lambda: self.event(
                 "measurement-review", start), timeout=40)
-
-        def edit(name, value, start):
-            # InputInt includes the +/- buttons and label in its outer rect.
-            field = self.event("control", start, lambda e: e["name"] == name)
-            x, y, _, bottom = field["rect"]
-            self.window.click(int(x + 20), int((y + bottom) / 2))
-            self.wait_frames(len(self.records), name + " focus")
-            self.window.type_number(value)
-            self.wait_frames(len(self.records), name + " edit")
 
         def export(receipt, stop, filename=None):
             start = len(self.records)
@@ -665,7 +705,7 @@ class Driver(WindowDriver):
             self.click("New measurement")
             control("Start measurement", start)
             if stop == "deadline":
-                edit("Deadline ms", 600, start)
+                self.edit_measurement("Deadline ms", 600, start)
             self.click("Start measurement")
             control("Stop measurement", start)
             if stop == "stopped":
@@ -696,9 +736,9 @@ class Driver(WindowDriver):
         start = len(self.records)
         self.click("New measurement")
         control("Start measurement", start)
-        edit("Deadline ms", 30000, start)
-        edit("Warm-up", 0, start)
-        edit("Members", 8, start)
+        self.edit_measurement("Deadline ms", 30000, start)
+        self.edit_measurement("Warm-up", 0, start)
+        self.edit_measurement("Members", 8, start)
         self.click("Scene time")
         self.click("Output time")
         self.click("CPU only")
@@ -857,7 +897,7 @@ def run(args):
     command.extend(work_options(args))
     if args.window_fps is not None:
         command.extend(("--window-fps", args.window_fps))
-    if args.courtyard or args.profiler_graphs or args.profiler_measure:
+    if args.courtyard or args.profiler_graphs or args.profiler_measure or args.profiler_start:
         command.extend(("--animation-time", "0"))
         if args.profiler_graphs:
             command.extend(("--profile-window", "all"))
@@ -871,7 +911,9 @@ def run(args):
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
             driver = Driver(child, reader, args.window_pixels)
             try:
-                if args.profiler_measure:
+                if args.profiler_start:
+                    driver.check_measurement_start(args.backend)
+                elif args.profiler_measure:
                     driver.check_measurement(args.backend, Path(cwd), output, args.window_fps)
                 elif args.profiler_graphs:
                     driver.check_profile_graphs(args.backend)
@@ -907,6 +949,8 @@ def run(args):
         checks = "graph navigation, one-shot recording, pass tracking and timing selection"
     if args.profiler_measure:
         checks = "interactive measurement, hidden collection, ranked lookup and export"
+    if args.profiler_start:
+        checks = "measurement start with and without an early pointer wake"
     print(f"{args.backend}: {checks} passed"
           + (" with window pixel checks" if args.window_pixels else ""))
 
@@ -927,7 +971,14 @@ def main():
                           help="exercise linked graph inspection on the detailed courtyard")
     scenario.add_argument("--profiler-measure", action="store_true",
                           help="exercise the Viewer measurement window and verify its frozen reports")
+    scenario.add_argument("--profiler-start", action="store_true",
+                          help=f"check the first measured operation at {START_TEST_HZ} Hz with a short deadline")
     args = parser.parse_args()
+    if args.profiler_start:
+        if (args.window_fps not in (None, str(START_TEST_HZ)) or args.window_pixels
+                or args.geometry_work is not None or args.work_budget is not None):
+            parser.error(f"--profiler-start uses {START_TEST_HZ} Hz, default workload and diagnostic events")
+        args.window_fps = str(START_TEST_HZ)
     if args.profiler_graphs or args.profiler_measure:
         if args.geometry_work not in (None, "detailed:8") or args.window_pixels or args.work_budget is not None:
             parser.error("courtyard profiler checks use detailed:8, default budgets and diagnostic events")

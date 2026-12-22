@@ -1,6 +1,7 @@
 #include "WindowProfile.h"
 #include "ViewerDiagnostics.h"
 #include "WindowOutput.h"
+#include "WindowTiming.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/Device.h>
@@ -50,8 +51,7 @@ namespace origo::viewer
         {
             core::Require(!changed, "Window changed during display measurement");
         }
-        // The prior frame drew the UI after submission. Apply its requests before the
-        // next Poll, including when the next frame slot isn't available yet.
+        // Existing measurements must observe cutoffs even when no frame can start.
         if (!m_Profile && (m_ShowMeasure || m_PendingRecording))
         {
             CreateProfile("off");
@@ -71,6 +71,14 @@ namespace origo::viewer
             }
             m_PendingRecording.reset();
         }
+    }
+
+    void WindowProfile::BeginOperation(app::FrameTime start, const WindowConditions& conditions,
+                                       WindowTiming& timing)
+    {
+        m_Measurement.StartIfRequested(*m_Profile, conditions, start);
+        timing.Enable(m_Profile->Enabled());
+        m_Profile->Begin(timing.Start(start));
     }
 
     std::optional<devtools::GraphRole> WindowProfile::BeginGraph()

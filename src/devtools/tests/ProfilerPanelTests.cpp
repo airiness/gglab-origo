@@ -473,6 +473,8 @@ namespace
         };
         frame();
         Require(!panel.Contains(900, 50), "Hidden overlay captured the camera");
+        const auto expandedHeight = panel.ExpandedHeight();
+        Require(expandedHeight == 351 && !panel.BottomHeight(), "Incorrect hidden layout estimate");
         panel.Show(ProfilerDisplay::Compact);
         frame();
         Require(panel.Contains(900, 50) && !panel.Contains(500, 700) && !panel.BottomHeight(),
@@ -499,7 +501,8 @@ namespace
                     panel.Display() == ProfilerDisplay::Expanded,
                 "Click followed a later publication");
         frame();
-        Require(panel.Contains(500, 700) && !panel.Contains(900, 50) && panel.BottomHeight() == 351,
+        Require(panel.Contains(500, 700) && !panel.Contains(900, 50) &&
+                    panel.BottomHeight() == expandedHeight,
                 "Invalid expanded bounds");
         io.AddMousePosEvent(350, 570);
         const auto hover = frame().preview;
