@@ -46,6 +46,16 @@ namespace origo::viewer
                 selected && recording.output[0]};
     }
 
+    std::optional<app::FrameTime> ViewerMeasurement::Deadline() const
+    {
+        if (!Active())
+        {
+            return {};
+        }
+        // The measurement plan stores absolute steady-clock milliseconds, just like NowMs().
+        return app::FrameTime{std::chrono::milliseconds{m_Window->Plan().deadline}};
+    }
+
     void ViewerMeasurement::Start(ViewerProfile& profile, rhi::Extent2D extent)
     {
         const auto& s = m_Command.settings;

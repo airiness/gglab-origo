@@ -27,7 +27,7 @@ add_library(origo-viewer-runtime STATIC
 target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
     origo_viewer_geometry nlohmann_json::nlohmann_json)
 set(windowSources WindowHost.cpp WindowHost.h WindowDiagnostics.cpp WindowDiagnostics.h
-    WindowOutput.cpp WindowOutput.h WindowTiming.h)
+    WindowOutput.cpp WindowOutput.h WindowSchedule.h WindowTiming.h)
 set(windowProfileSources DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp
     ViewerMeasurement.h WindowProfile.cpp WindowProfile.h WindowProfileUi.cpp)
 if(ORIGO_BUILD_VIEWER_WINDOW)

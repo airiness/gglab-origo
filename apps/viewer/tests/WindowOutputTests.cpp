@@ -5,6 +5,7 @@
 #include "../ViewerError.h"
 #include "../ViewerScene.h"
 #include "../WindowOutput.h"
+#include "../WindowSchedule.h"
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
 #include "../WindowTiming.h"
@@ -261,7 +262,9 @@ namespace origo::viewer
                     [](auto&&) { throw std::runtime_error("Unexpected probe"); }, observe);
             }
 
-            TimedView Submit(CourtyardShot shot, Status status, bool skip = false)
+            TimedView
+            Submit(CourtyardShot shot, Status status, bool skip = false,
+                   [[maybe_unused]] app::FrameTime start = std::chrono::steady_clock::now())
             {
                 auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
                 view.directionalLight = kCourtyardLight;
@@ -272,7 +275,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    profile->Begin(timingHistory.Start());
+                    profile->Begin(timingHistory.Start(start));
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
@@ -427,6 +430,72 @@ namespace origo::viewer
                     core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
             }
         };
+
+        void CheckWindowSchedule()
+        {
+            using namespace std::chrono_literals;
+            const app::FrameTime start{};
+            WindowSchedule fixed({}, 2);
+            fixed.Reset(start);
+            fixed.OnFrameStarted(start);
+            fixed.OnSceneSubmitted();
+            for (const auto elapsed : {3ms, 6ms, 9ms, 12ms})
+            {
+                const auto now = start + elapsed;
+                const auto plan = fixed.Plan(now, true, {});
+                Require(!plan.frameDue && !fixed.PollDue(now) && fixed.CanDeferPoll() &&
+                            plan.wakeDeadline == start + 16'666'667ns,
+                        "An early message consumed a deferred collection or moved the next frame");
+            }
+            const auto cutoff = start + 13ms;
+            const auto measurement = fixed.Plan(start + 12ms, true, cutoff);
+            Require(!measurement.frameDue && measurement.wakeDeadline == cutoff &&
+                        fixed.Plan(cutoff, false, cutoff).wakeDeadline == cutoff,
+                    "The frame limit or a minimized window hid a measurement deadline");
+            const auto second = start + 17ms;
+            Require(fixed.Plan(second, true, {}).frameDue && fixed.CanDeferPoll(),
+                    "The second fixed shot must still see the original outstanding budget");
+            fixed.OnFrameStarted(second);
+            fixed.OnSceneSubmitted();
+            Require(!fixed.CanDeferPoll(), "A third submission bypassed collection");
+            fixed.OnPoll();
+            fixed.OnSceneSubmitted();
+            fixed.RetryFrame(second);
+            Require(!fixed.CanDeferPoll() && !fixed.Plan(second + 2ms, true, {}).frameDue,
+                    "An acquire skip bypassed collection or discarded its actual start");
+
+            WindowSchedule free({app::FramePacing::Uncapped}, 1);
+            free.OnFrameStarted(start);
+            Require(free.Plan(start, true, {}).frameDue, "Uncapped added a frame delay");
+            free.RetryRebuild(start);
+            free.SchedulePoll(start, true);
+            const auto early = free.Plan(start + 1ms, true, {});
+            Require(!early.frameDue && early.wakeDeadline == start + 2ms &&
+                        !free.PollDue(start + 1ms) && free.PollDue(start + 2ms),
+                    "A deferred rebuild lost its earlier maintenance deadline");
+            free.SchedulePoll(start + 2ms, false);
+            Require(!free.Plan(start + 4ms, true, {}).frameDue &&
+                        free.Plan(start + 5ms, true, {}).frameDue,
+                    "Maintenance advanced or delayed the rebuild");
+            for (const auto elapsed : {5ms, 7ms})
+            {
+                free.RetryFrame(start + elapsed);
+                Require(!free.Plan(start + elapsed + 1ms, true, {}).frameDue &&
+                            free.Plan(start + elapsed + 2ms, true, {}).frameDue,
+                        "Slot backpressure spun or drifted after an early wake");
+            }
+            free.OnFrameStarted(start + 9ms);
+            free.SchedulePoll(start + 9ms, true);
+            const auto pending = free.Plan(start + 10ms, false, {});
+            Require(!pending.frameDue && pending.wakeDeadline == start + 11ms,
+                    "An unsettled presentation needs a poll without a new frame");
+            free.SchedulePoll(start + 11ms, false);
+            Require(!free.Plan(start + 11ms, false, {}).wakeDeadline && !free.Retrying(),
+                    "An idle window kept waking");
+            fixed.Reset(second + 3ms);
+            Require(fixed.Plan(second + 3ms, true, {}).frameDue,
+                    "Restore inherited the last frame limit");
+        }
 
         void CheckPresentOnClose(const render::SceneShaderArtifacts& shaders)
         {
@@ -962,6 +1031,7 @@ namespace origo::viewer
             auto& records = run.profile->Records();
             auto& timing = run.timingHistory;
             timing = WindowTiming({&clock, FakeClock::Read, 1'000'000'000});
+            const auto now = [&] { return app::FrameTime{std::chrono::nanoseconds{clock.now}}; };
             auto surface = run.swapchain.GetInfo();
             MeasurementSurface displayed{surface.generation};
             auto resized = surface.extent;
@@ -982,12 +1052,12 @@ namespace origo::viewer
                     timing.Enable(false);
                     timing.Enable(true);
                 });
-            Require(clock.reads == 1 && !timing.Start()->poll.calls,
+            Require(clock.reads == 1 && !timing.Start(now())->poll.calls,
                     "An old span leaked across a configuration change");
             timing.Enable(false);
             clock.reads = 0;
             timing.Enable(run.profile->Enabled());
-            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted, false, now());
             const auto selected = records.At(0);
             const auto& start = records.Find(selected)->host.value();
             Require(start.startNs == clock.now && !start.intervalNs && records.Hold(selected),
@@ -1032,7 +1102,8 @@ namespace origo::viewer
                             "A blocked frame slot created a submission");
                     continue;
                 }
-                const auto next = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+                const auto next =
+                    run.Submit(CourtyardShot::Reverse, Status::Submitted, false, now());
                 run.fixture.Complete(*next.output.point);
                 static_cast<void>(run.Poll());
             }
@@ -1050,6 +1121,12 @@ namespace origo::viewer
                         host.eventWait.calls == 3 && host.eventWait.nanoseconds == 33,
                     "Host time lost a retry, counted a query as a wait or moved the start");
 
+            const auto actualStart = now();
+            clock.now += 7;
+            const auto immediate = timing.Start(actualStart);
+            Require(immediate && immediate->startNs == host.startNs && immediate->intervalNs == 0 &&
+                        !immediate->eventWait.calls && !immediate->eventWait.nanoseconds,
+                    "An immediate frame re-read its start or invented a window wait");
             Require(run.session->Close().canDestroy, "Host timing left a submission outstanding");
             const auto visits = [&](const profiling::Sample& sample)
             {
@@ -1079,11 +1156,11 @@ namespace origo::viewer
             timing.RetryPresentation([&] { ++retries; });
             timing.WaitForEvents([&] { ++events; });
             const bool ready = timing.FrameReady([&] { return ++checks == 1; });
-            Require(ready && !timing.Start() && reads == clock.reads && checks == 1 && polls == 1 &&
-                        retries == 1 && events == 1,
+            Require(ready && !timing.Start(now()) && reads == clock.reads && checks == 1 &&
+                        polls == 1 && retries == 1 && events == 1,
                     "Disabled measurement read a clock or changed business calls");
             timing.Enable(true);
-            const auto resumed = timing.Start();
+            const auto resumed = timing.Start(now());
             Require(resumed && !resumed->intervalNs && !resumed->frameCheck.calls &&
                         !resumed->poll.calls && !resumed->eventWait.calls &&
                         !resumed->presentRetry.calls,
@@ -1798,6 +1875,7 @@ try
     }
     const auto shaders = origo::viewer::SceneShaders::Load(
         argv[1], true, origo::render::GeometryWorkInspection::Detailed);
+    origo::viewer::CheckWindowSchedule();
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_PROFILING

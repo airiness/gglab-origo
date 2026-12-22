@@ -22,6 +22,16 @@ and the GPU readback reports Right's transformed point at `(6, 2, 3, 1)` while L
 `(-1, 2, 3, 1)`. Use **Raster enabled** to hide the selected instance, or pick **Default**, **Red**,
 or **Green** for either section.
 
+## Window frame pacing
+
+The Viewer starts at most 60 frames per second by default. Pass `--window-fps 30` to change the
+limit or `--window-fps uncapped` to remove it. The option accepts a positive integer rate or
+`uncapped` once per windowed run, including fixed shots and the raster fixture. Presentation
+and GPU availability can still limit throughput. Offscreen actions reject this option.
+
+Input wakes the window without advancing the next frame. Minimizing pauses drawing and animation
+while outstanding submissions settle. Restoring starts a new interval without catching up.
+
 ## Inspect generated geometry work
 
 Without `--geometry-work`, the Viewer only draws the scene. Use `--geometry-work auto` or

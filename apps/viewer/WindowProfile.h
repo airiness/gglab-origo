@@ -22,6 +22,11 @@ namespace origo::viewer
         [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
         void Prepare(rhi::Extent2D extent, bool workEnabled, bool changed);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
+        [[nodiscard]] bool Collecting() const { return m_Measurement.Collecting(); }
+        [[nodiscard]] std::optional<app::FrameTime> Deadline() const
+        {
+            return m_Measurement.Deadline();
+        }
         void Advance(bool rebuild) { m_Measurement.Advance(*m_Profile, rebuild); }
         [[nodiscard]] std::optional<devtools::GraphRole> BeginGraph();
         void FinishAttempt(profiling::Presentation status);

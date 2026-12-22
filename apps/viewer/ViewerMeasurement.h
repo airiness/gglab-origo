@@ -2,6 +2,7 @@
 
 #include "ViewerProfile.h"
 
+#include <origo/app/FramePacer.h>
 #include <origo/devtools/MeasurementPanel.h>
 
 #include <nlohmann/json_fwd.hpp>
@@ -22,6 +23,11 @@ namespace origo::viewer
         void Observe(profiling::Handle handle);
         void Draw(ViewerProfile& profile, uint64_t sequence);
         [[nodiscard]] bool Active() const { return m_Window && !m_Review; }
+        [[nodiscard]] bool Collecting() const
+        {
+            return Active() && m_Window->State() == profiling::WindowState::Collecting;
+        }
+        [[nodiscard]] std::optional<app::FrameTime> Deadline() const;
 
     private:
         [[nodiscard]] devtools::MeasurementLimits Limits(ViewerProfile& profile) const;

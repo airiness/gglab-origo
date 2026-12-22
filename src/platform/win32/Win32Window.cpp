@@ -77,6 +77,10 @@ namespace origo::platform
     {
         ~Impl()
         {
+            if (eventTimer)
+            {
+                CloseHandle(eventTimer);
+            }
             if (window)
             {
                 SetWindowLongPtrW(window, GWLP_USERDATA, 0);
@@ -211,6 +215,7 @@ namespace origo::platform
 
         bool threadQuit = false;
         bool maximizeOnShow = false;
+        HANDLE eventTimer = nullptr;
         HWND window = nullptr;
         HINSTANCE instance = nullptr;
         bool showWithoutActivation = false;
@@ -269,6 +274,13 @@ namespace origo::platform
         impl->instance = instance;
         impl->showWithoutActivation = desc.showWithoutActivation;
         impl->capturePointerOnPress = desc.capturePointerOnPress;
+        if (desc.preciseEventWait)
+        {
+            // A missing high-resolution timer leaves the normal message timeout available.
+            impl->eventTimer =
+                CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                       TIMER_MODIFY_STATE | SYNCHRONIZE);
+        }
         impl->window =
             CreateWindowExW(extendedStyle, desc.className, desc.title, kWindowStyle, CW_USEDEFAULT,
                             CW_USEDEFAULT, static_cast<int>(width), static_cast<int>(height),
@@ -383,10 +395,26 @@ namespace origo::platform
             return {};
         }
         const DWORD timeout = timeoutMs ? std::min<DWORD>(*timeoutMs, INFINITE - 1) : INFINITE;
-        if (MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) ==
-            WAIT_FAILED)
+        // The message timeout alone can oversleep by a scheduler tick on a quiet desktop.
+        // Arm a one-shot relative timer without changing the system timer resolution.
+        bool armed = false;
+        if (m_Impl->eventTimer && timeout != 0 && timeout != INFINITE)
+        {
+            constexpr LONGLONG kTicksPerMs = 10'000; // Win32 relative time is in 100 ns ticks.
+            LARGE_INTEGER due{};
+            due.QuadPart = -kTicksPerMs * timeout;
+            armed = SetWaitableTimer(m_Impl->eventTimer, &due, 0, nullptr, nullptr, FALSE) != 0;
+        }
+        const auto result =
+            MsgWaitForMultipleObjectsEx(armed ? 1 : 0, armed ? &m_Impl->eventTimer : nullptr,
+                                        timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_FAILED)
         {
             return LastError("MsgWaitForMultipleObjectsEx");
+        }
+        if (armed && result != WAIT_OBJECT_0)
+        {
+            CancelWaitableTimer(m_Impl->eventTimer);
         }
         return {};
     }

@@ -841,6 +841,8 @@ def run(args):
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     command.extend(work_options(args))
+    if args.window_fps is not None:
+        command.extend(("--window-fps", args.window_fps))
     if args.courtyard or args.profiler_graphs or args.profiler_measure:
         command.extend(("--animation-time", "0"))
         if args.profiler_graphs:
@@ -901,6 +903,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
+    parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped")
     add_work_options(parser)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")

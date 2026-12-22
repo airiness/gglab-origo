@@ -42,7 +42,7 @@ namespace origo::app
     {
         m_Impl->window = TakeWindow(platform::Win32Window::Create(
             {desc.id, desc.title, desc.clientExtent, desc.showWithoutActivation,
-             desc.capturePointerOnPress}));
+             desc.capturePointerOnPress, desc.preciseEventWait}));
     }
 
     Window::~Window() = default;

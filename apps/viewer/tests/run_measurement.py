@@ -936,6 +936,8 @@ def check_window(base, env, root, args):
     path = root / "window.log"
     command = base + ["--profile-window", "all", "--window-diagnostics",
                       "--work-budget", "3248", "--work-poll-interval", "2"]
+    if args.window_fps is not None:
+        command.extend(("--window-fps", args.window_fps))
     with path.open("wb") as log, path.open("rb") as reader:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
@@ -979,12 +981,21 @@ def check_window(base, env, root, args):
             and len({r["run"] for r in rows}) == 1, "incorrect shutdown history")
     if rows[0]["operation"] == 1:
         require(rows[0]["hostIntervalNs"] is None, "invented first host interval")
+    for row in rows:
+        require((row["eventWaits"] > 0 or row["eventWaits"] == row["eventWaitNs"] == 0)
+                and row["frameNotReady"] <= row["frameChecks"], "invalid event or slot accounting")
+    hz = 0 if args.window_fps == "uncapped" else int(args.window_fps or 60)
+    period = (1_000_000_000 + hz - 1) // hz if hz else 0
     for previous, row in zip(rows, rows[1:]):
         elapsed = row["hostStartNs"] - previous["hostStartNs"]
         measured = sum(row[k] for k in ("pollNs", "presentRetryNs", "frameCheckNs", "eventWaitNs"))
-        require(elapsed == row["hostIntervalNs"] and 0 <= measured <= elapsed
-                and row["eventWaits"] >= 1 and row["frameNotReady"] <= row["frameChecks"],
+        require(elapsed == row["hostIntervalNs"] and 0 <= measured <= elapsed,
                 "host interval or pre-operation accounting mismatch")
+        # Restore resets the pacer. Compare only operations on the same swapchain generation.
+        prior = outputs.get(previous["sequence"])
+        current = outputs.get(row["sequence"])
+        if prior and current and prior["generation"] == current["generation"]:
+            require(elapsed >= period, "frame started before the configured limit")
     require(any(row["pollCalls"] for row in rows), "missing host collection")
     observed = [row for row in rows if row["sequence"]]
     require(observed and [r["sequence"] for r in observed] == sorted(publications)[-len(observed):],
@@ -1088,6 +1099,7 @@ def main():
     parser.add_argument("--limits", action="store_true", help="exercise deadline, memory and file failures")
     parser.add_argument("--window", action="store_true", help="exercise a live Win32 window with deferred work")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped for --window")
     parser.add_argument("--frames", type=int, default=8)
     parser.add_argument("--work", default="detailed:auto", help="none or a Viewer --geometry-work value")
     args = parser.parse_args()
@@ -1102,6 +1114,7 @@ def main():
         print(f"Verified {summary['members']} members; stop={summary['stop']}, success={summary['success']}")
         return 0 if summary["success"] else 1
     require(args.backend and args.frames >= 2, "expected backend and at least two measured frames")
+    require(args.window or args.window_fps is None, "--window-fps requires --window")
     require(not args.window or args.work == "detailed:auto", "window check requires detailed:auto")
     if args.output:
         args.output.mkdir(parents=True, exist_ok=False)

@@ -1,6 +1,7 @@
 #pragma once
 
 #if ORIGO_VIEWER_PROFILING
+#include <origo/app/FramePacer.h>
 #include <origo/core/Require.h>
 #include <origo/profiling/History.h>
 #include <origo/rhi/Swapchain.h>
@@ -77,13 +78,15 @@ namespace origo::viewer
             wait();
         }
 
-        [[nodiscard]] std::optional<profiling::HostTiming> Start() noexcept
+        [[nodiscard]] std::optional<profiling::HostTiming> Start(app::FrameTime start) noexcept
         {
             if (!m_Enabled)
             {
                 return {};
             }
-            m_Pending.startNs = Now();
+            m_Pending.startNs = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch())
+                    .count());
             if (m_Previous)
             {
                 m_Pending.intervalNs = m_Pending.startNs - *m_Previous;

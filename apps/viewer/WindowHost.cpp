@@ -6,6 +6,7 @@
 #include "ViewerScene.h"
 #include "WindowDiagnostics.h"
 #include "WindowOutput.h"
+#include "WindowSchedule.h"
 #if ORIGO_VIEWER_PROFILING
 #include "WindowProfile.h"
 #include "WindowTiming.h"
@@ -75,7 +76,7 @@ namespace origo::viewer
 #endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
-                  m_PollInterval(options.work.pollInterval.value_or(1)),
+                  m_Schedule(options.pacing, options.work.pollInterval.value_or(1)),
                   m_RequestProbe(!options.shot),
                   m_Inspect(options.diagnostics && options.shot.has_value()),
                   m_DirectionalLight(options.courtyard),
@@ -93,6 +94,7 @@ namespace origo::viewer
                         m_Ui->UploadFont();
                     }
                     m_Window.Show();
+                    m_Schedule.Reset(Clock::now());
                     while (Pump())
                     {
                         Tick();
@@ -102,9 +104,13 @@ namespace origo::viewer
                             break;
                         }
 #endif
-                        const auto timeout = m_Minimized && !m_Settling && !m_Output.IsPending()
-                                                 ? std::nullopt
-                                                 : std::optional{16u};
+                        const auto next = Plan(Clock::now());
+                        const auto timeout =
+                            app::EventWaitTimeoutMs(Clock::now(), next.wakeDeadline);
+                        if (timeout == 0)
+                        {
+                            continue;
+                        }
 #if ORIGO_VIEWER_PROFILING
                         m_Timing.WaitForEvents([&] { m_Window.WaitForEvents(timeout); });
 #else
@@ -142,9 +148,9 @@ namespace origo::viewer
                     }
                     if (std::holds_alternative<platform::WindowMinimized>(event))
                     {
-                        m_Output.RequestRebuild();
+                        // The same pump can also contain the restore.
+                        m_SawMinimize = true;
                         m_InputExtent = {};
-                        m_LastAnimationTick.reset();
                     }
                     if (!m_Shot && !RouteCamera(event))
                     {
@@ -240,21 +246,85 @@ namespace origo::viewer
                 return false;
             }
 
+            [[nodiscard]] bool Drawable() const
+            {
+                return !m_Minimized && !m_Cancelling && !m_Output.IsPending();
+            }
+
+            [[nodiscard]] app::FramePlan Plan(app::FrameTime now) const
+            {
+                std::optional<app::FrameTime> cutoff;
+#if ORIGO_VIEWER_PROFILING
+                cutoff = m_Profiler.Deadline();
+#endif
+                return m_Schedule.Plan(now, Drawable(), cutoff);
+            }
+
             void Tick()
             {
                 const auto extent = m_Window.GetClientExtent();
-                const bool minimized = !extent.width || !extent.height;
-                // Only consecutive fixed-shot submissions may defer collection. A blocked
-                // frame, retry, minimize or unsettled output always resumes progress.
-                const bool defer = m_MayDeferPoll && !minimized && !m_Output.IsPending();
-                m_MayDeferPoll = false;
-#if ORIGO_VIEWER_PROFILING
                 const rhi::Extent2D client{extent.width, extent.height};
+                const bool minimized = !client.width || !client.height;
+                const bool interrupted = m_SawMinimize || minimized != m_Minimized;
+                m_SawMinimize = false;
+                if (interrupted)
+                {
+                    m_Output.RequestRebuild();
+                    m_LastAnimationTick.reset();
+                    if (!minimized)
+                    {
+                        m_Schedule.Reset(Clock::now());
+                    }
+                    if (minimized != m_Minimized && m_Diagnostics)
+                    {
+                        Emit({{"event", minimized ? "minimized" : "restored"}});
+                    }
+                    m_Minimized = minimized;
+                }
+
+#if ORIGO_VIEWER_PROFILING
+                // Seal an expired measurement before a poll can deliver late results.
                 m_Profiler.Prepare(client, m_WorkEnabled,
                                    m_MeasurementSurface.Changed(client, m_Swapchain.GetInfo(),
                                                                 m_Output.NeedsRebuild()));
-                auto* profile = m_Profiler.Recorder();
+                const auto* profile = m_Profiler.Recorder();
                 m_Timing.Enable(profile && profile->Enabled());
+#endif
+                const auto now = Clock::now();
+                const auto before = Plan(now);
+                const bool pollDue = m_Schedule.PollDue(now);
+                if (!before.frameDue && !pollDue && !interrupted)
+                {
+                    return;
+                }
+
+                Maintain(!interrupted && before.frameDue && m_Schedule.CanDeferPoll(), pollDue);
+                if (before.frameDue && Plan(Clock::now()).frameDue)
+                {
+                    TryRenderFrame(client);
+                }
+
+                // A submission after Poll can add work. Continuous drawing normally collects
+                // at the next preflight, except when a measurement awaits its last deliveries.
+                bool needsPoll = !Drawable() || m_Schedule.Retrying();
+#if ORIGO_VIEWER_PROFILING
+                needsPoll |= m_Profiler.Collecting();
+                m_Settling |= m_Profiler.Pending();
+                if (m_Minimized && m_Diagnostics && profile && !m_Settling && !m_Output.IsPending())
+                {
+                    Emit({{"event", "profile-idle"},
+                          {"pending", profile->Pending()},
+                          {"workPending", m_History.PendingCount()}});
+                }
+#endif
+                m_Schedule.SchedulePoll(Clock::now(),
+                                        needsPoll && (m_Settling || m_Output.IsPending()));
+            }
+
+            void Maintain(bool defer, bool pollDue)
+            {
+#if ORIGO_VIEWER_PROFILING
+                auto* profile = m_Profiler.Recorder();
                 if (profile && !defer)
                 {
                     profile->BeforeWindowPoll();
@@ -276,18 +346,16 @@ namespace origo::viewer
 #else
                 const auto pending = defer ? render::SceneSettlement{} : Poll();
 #endif
-                m_Settling = defer || pending.cancellationPending || pending.probesPending ||
+                m_Cancelling = pending.cancellationPending;
+                m_Settling = defer || m_Cancelling || pending.probesPending ||
                              pending.geometryWorkPending || pending.pendingPoint.has_value();
-#if ORIGO_VIEWER_PROFILING
-                m_Settling |= m_Profiler.Pending();
-#endif
                 if (pending.diagnostic &&
                     pending.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
                 {
                     throw std::runtime_error("poll scene submission: " +
                                              FormatError(*pending.diagnostic));
                 }
-                if (m_Output.IsPending())
+                if (pollDue && m_Output.IsPending())
                 {
 #if ORIGO_VIEWER_PROFILING
                     m_Timing.RetryPresentation([this] { m_Output.Settle(); });
@@ -302,28 +370,10 @@ namespace origo::viewer
                     m_Timing.Enable(profile->Enabled());
                 }
 #endif
-                if (minimized != m_Minimized && m_Diagnostics)
-                {
-                    Emit({{"event", minimized ? "minimized" : "restored"}});
-                }
-                m_Minimized = minimized;
-                if (minimized)
-                {
-                    m_LastAnimationTick.reset();
-#if ORIGO_VIEWER_PROFILING
-                    if (m_Diagnostics && profile && !m_Settling && !m_Output.IsPending())
-                    {
-                        Emit({{"event", "profile-idle"},
-                              {"pending", profile->Pending()},
-                              {"workPending", m_History.PendingCount()}});
-                    }
-#endif
-                }
-                if (minimized || pending.cancellationPending || m_Output.IsPending())
-                {
-                    return;
-                }
-                const rhi::Extent2D target{extent.width, extent.height};
+            }
+
+            void TryRenderFrame(rhi::Extent2D target)
+            {
                 const auto info = m_Swapchain.GetInfo();
                 if (target != info.extent)
                 {
@@ -333,6 +383,7 @@ namespace origo::viewer
                 {
                     if (Take(m_Swapchain.Rebuild(target)) == rhi::RebuildStatus::Deferred)
                     {
+                        m_Schedule.RetryRebuild(Clock::now());
                         return;
                     }
                     m_Output.OnRebuilt();
@@ -348,6 +399,7 @@ namespace origo::viewer
                     if (!ready())
 #endif
                     {
+                        m_Schedule.RetryFrame(Clock::now());
                         return;
                     }
                 }
@@ -357,9 +409,14 @@ namespace origo::viewer
                 bool recordScene = false, recordOutput = false;
 #if ORIGO_VIEWER_PROFILING
                 m_MeasurementSurface.generation = m_Swapchain.GetInfo().generation;
+                auto* profile = m_Profiler.Recorder();
+#endif
+                const auto start = Clock::now();
+                m_Schedule.OnFrameStarted(start);
+#if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    profile->Begin(m_Timing.Start());
+                    profile->Begin(m_Timing.Start(start));
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
@@ -408,6 +465,9 @@ namespace origo::viewer
                                       << '\n';
                         }
                         m_PublishError = FormatError(*error);
+                        m_Cancelling = error->kind == Kind::CancellationPending;
+                        m_Settling |= m_Cancelling;
+                        m_Schedule.RetryFrame(Clock::now());
                         return;
                     }
                     throw std::runtime_error("publish scene submission: " + FormatError(*error));
@@ -423,7 +483,8 @@ namespace origo::viewer
                 m_Latest = frame.publication;
                 m_WorkStatus = frame.geometryWorkStatus;
                 auto* work = m_History.Track(frame, view, request);
-                m_MayDeferPoll = ++m_SubmissionsSincePoll < m_PollInterval;
+                m_Schedule.OnSceneSubmitted();
+                m_Settling = true;
                 m_Raster = frame.raster;
                 m_ColorRevision = frame.color.GetContentRevision();
                 m_RequestProbe = m_Latest->probeStatus == render::SceneProbeStatus::BudgetFull;
@@ -479,6 +540,14 @@ namespace origo::viewer
                 }
                 if (m_Output.GetSceneSequenceWithoutOutput() == m_Latest->sequence)
                 {
+                    if (m_Output.GetAcquireStatus() == rhi::AcquireStatus::OutOfDate)
+                    {
+                        m_Schedule.RetryRebuild(Clock::now());
+                    }
+                    else
+                    {
+                        m_Schedule.RetryFrame(Clock::now());
+                    }
                     m_WithoutOutput = m_Latest;
                     if (m_Diagnostics)
                     {
@@ -569,7 +638,7 @@ namespace origo::viewer
 
             render::SceneSettlement Poll()
             {
-                m_SubmissionsSincePoll = 0;
+                m_Schedule.OnPoll();
                 const auto receive = [this](auto&& probe)
                 {
                     if (m_Diagnostics)
@@ -1339,6 +1408,10 @@ namespace origo::viewer
 
             void ReportOutput(const OutputSubmission& output)
             {
+                if (output.presentation == rhi::PresentStatus::OutOfDate)
+                {
+                    m_Schedule.RetryRebuild(Clock::now());
+                }
 #if ORIGO_VIEWER_PROFILING
                 if (auto* recorder = m_Profiler.Recorder())
                 {
@@ -1381,9 +1454,7 @@ namespace origo::viewer
             render::GeometryWorkObservationStatus m_WorkStatus =
                 render::GeometryWorkObservationStatus::None;
             WorkHistory m_History;
-            uint32_t m_PollInterval;
-            uint32_t m_SubmissionsSincePoll = 0;
-            bool m_MayDeferPoll = false;
+            WindowSchedule m_Schedule;
             int m_ItemIndex = 0;
             std::optional<FollowedItem> m_Followed;
             std::optional<std::pair<render::InstanceId, Edit>> m_Edit;
@@ -1414,7 +1485,9 @@ namespace origo::viewer
             bool m_Inspect = false;
             bool m_DirectionalLight = false;
             bool m_PlayAnimation = false;
+            bool m_SawMinimize = false;
             bool m_Minimized = false;
+            bool m_Cancelling = false;
             bool m_Settling = false;
             std::optional<Clock::time_point> m_LastAnimationTick;
         };
@@ -1425,8 +1498,11 @@ namespace origo::viewer
         const auto extent = options.shot ? platform::ClientExtent{kCourtyardShotExtent.width,
                                                                   kCourtyardShotExtent.height}
                                          : kInitialExtent;
-        return {L"OrigoViewerWindow", L"Origo Viewer", extent,
-                options.diagnostics || !options.displayMeasurement.empty()};
+        return {.id = L"OrigoViewerWindow",
+                .title = L"Origo Viewer",
+                .clientExtent = extent,
+                .showWithoutActivation = options.diagnostics || !options.displayMeasurement.empty(),
+                .preciseEventWait = true};
     }
 
     void RunWindow(app::Window& window, rhi::Surface& surface, rhi::Device& device,

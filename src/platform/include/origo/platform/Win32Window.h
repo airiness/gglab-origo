@@ -23,6 +23,8 @@ namespace origo::platform
         ClientExtent clientExtent;
         bool showWithoutActivation = false;
         bool capturePointerOnPress = true;
+        // Prefer a per-window timer for finite waits when supported by the platform.
+        bool preciseEventWait = false;
     };
 
     struct NativeWindowHandle

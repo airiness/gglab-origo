@@ -3,6 +3,10 @@
 #include "CourtyardShot.h"
 #include "ViewerWork.h"
 
+#if ORIGO_VIEWER_WINDOW
+#include <origo/app/FramePacer.h>
+#endif
+
 #include <optional>
 #include <string_view>
 
@@ -10,6 +14,9 @@ namespace origo::viewer
 {
     struct ViewOptions
     {
+#if ORIGO_VIEWER_WINDOW
+        app::FramePacerDesc pacing;
+#endif
         bool diagnostics = false;
         bool courtyard = true;
         std::optional<double> animationTime;

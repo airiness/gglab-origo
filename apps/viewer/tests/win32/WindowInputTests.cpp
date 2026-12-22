@@ -18,7 +18,8 @@ try
 {
     using namespace origo;
     const auto id = L"OrigoWindowInputTest" + std::to_wstring(GetCurrentProcessId());
-    app::Window window({id.c_str(), L"Input", {64, 64}});
+    app::Window window(
+        {.id = id.c_str(), .title = L"Input", .clientExtent = {64, 64}, .preciseEventWait = true});
     // Only the test needs a native handle for injecting messages.
     const auto handle = FindWindowW(id.c_str(), nullptr);
     core::Require(handle && GetWindowThreadProcessId(handle, nullptr) == GetCurrentThreadId(),
@@ -97,6 +98,8 @@ try
                       PostMessageW(handle, WM_KEYUP, VK_ESCAPE, 1) &&
                       PostMessageW(handle, WM_CLOSE, 0, 0),
                   "could not post key and close messages");
+    // A queued close must interrupt even a long frame wait. The test timeout is 15 s.
+    window.WaitForEvents(60'000);
     size_t keyCount = 0;
     bool closed = false;
     for (const auto& event : window.PumpEvents())
