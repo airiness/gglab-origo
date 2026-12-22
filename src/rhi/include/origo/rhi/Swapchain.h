@@ -18,13 +18,15 @@ namespace origo::rhi
     struct ReleasedImage;
     struct CancelNotEnqueued;
 
+    // The requested mode must be supported. Creation and rebuild never substitute another mode.
     enum class PresentMode
     {
         Fifo,
-        // Requires present completion fences on Vulkan. Without them creation reports it
-        // unsupported, because releasing old generations relies on FIFO order. DXGI supports
-        // FIFO only.
-        Mailbox
+        // Still synchronized to vertical blank. Requires present fences on Vulkan.
+        // DXGI does not support this mode.
+        Mailbox,
+        // Allows tearing without vertical synchronization. Does not promise a nonblocking Present.
+        Immediate
     };
 
     struct SwapchainDesc

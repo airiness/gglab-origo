@@ -10,6 +10,10 @@ for the build, Core and Extended selections and acceptance recipes.
 
 - **Shared contracts, no GPU.** `origo-rhi-contract-*` drive the shared queue,
   retirement and swapchain fault contracts through a fake backend.
+  On Windows, `ctest -R '^origo-rhi-contract-window-present-modes$'` checks
+  that unknown modes never reach the backend, a rejected request is not
+  retried, and FIFO (the default), MAILBOX and IMMEDIATE survive a rebuild.
+  This checks mode propagation, not native support for those modes.
   `ctest -R 'origo-rhi-contract-(.*bindless|dispatch-|pipeline-)'` selects
   the descriptor, dispatch and pipeline contracts. Bindless batches use public
   `Dispatch` calls. `bindless-close-failure` checks failed command close and

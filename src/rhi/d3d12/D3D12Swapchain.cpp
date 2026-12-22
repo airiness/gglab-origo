@@ -280,9 +280,16 @@ namespace origo::rhi::d3d12
     Device::CreateSwapchain(detail::SurfaceBackend& surface, const SwapchainDesc& desc)
     {
         constexpr const char* operation = "create swapchain";
-        if (desc.presentMode != PresentMode::Fifo)
+        switch (desc.presentMode)
         {
+        case PresentMode::Fifo:
+            break;
+        case PresentMode::Mailbox:
             return detail::UsageError(operation, "DXGI swapchains support FIFO only");
+        case PresentMode::Immediate:
+            return RhiError{operation, "the D3D12 backend does not implement IMMEDIATE"};
+        default:
+            return detail::UsageError(operation, "unknown present mode");
         }
         if (!desc.extent.width || !desc.extent.height || !FitsBackBuffer(desc.extent))
         {

@@ -22,7 +22,7 @@ _PRESENTATION_FIELDS = (r"image (?P<index>\d+), graphics timeline (?P<timeline_v
 PRESENTED = r"Presented (?P<batch>red|cyan|triangle): " + _PRESENTATION_FIELDS
 OUT_OF_DATE = r"Present out of date \((?P<batch>red|cyan|triangle)\): " + _PRESENTATION_FIELDS
 SWAPCHAIN = (r"Swapchain generation (?P<generation>\d+): (?P<width>\d+)x(?P<height>\d+), "
-             r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX)")
+             r"(?P<format>[^,]+), (?P<image_count>\d+) images, (?P<mode>FIFO|MAILBOX|IMMEDIATE)")
 RELEASED = (r"Released swapchain generation (?P<generation>\d+): "
             r"(?P<reason>present fences|reacquire proof|no queued present|DXGI queue tail|shutdown)")
 

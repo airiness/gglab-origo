@@ -213,6 +213,20 @@ class SwapchainChecksTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected confirmed point"):
             runner.check_shutdown_fault(NATIVE_IDLE.replace("confirmed timeline 2", "confirmed timeline 1"))
 
+    def test_rebuild_chain_requires_exact_present_mode_on_every_generation(self):
+        fenced = REBUILD_CHAIN.replace("reacquire proof", "present fences")
+        for mode in ("FIFO", "MAILBOX", "IMMEDIATE"):
+            with self.subTest(mode=mode):
+                text = fenced.replace("FIFO", mode)
+                self.assertTrue(runner.check_rebuild_chain(text, mode.lower(), PRESENT_FENCES)["frames"])
+                for wrong in ("FIFO", "MAILBOX", "IMMEDIATE", "UNKNOWN", mode + "_EXTRA"):
+                    if wrong == mode:
+                        continue
+                    changed = text.replace(f"generation 2: 640x360, BGRA8_SRGB, 2 images, {mode}",
+                                           f"generation 2: 640x360, BGRA8_SRGB, 2 images, {wrong}")
+                    with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "requested present mode"):
+                        runner.check_rebuild_chain(changed, mode.lower(), PRESENT_FENCES)
+
     def test_rebuild_chain_releases_both_old_generations_from_the_third(self):
         evidence = runner.check_rebuild_chain(REBUILD_CHAIN, "fifo", BASE_WSI)
         self.assertEqual([release["release"] for release in evidence["generationReleases"]],

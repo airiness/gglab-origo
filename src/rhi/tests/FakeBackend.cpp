@@ -1177,6 +1177,11 @@ namespace origo::rhi::fake
             std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
             CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc& desc) override
             {
+                if (auto planned = gpu.Record(Operation::CreateSwapchain,
+                                              static_cast<uint64_t>(desc.presentMode)))
+                {
+                    return TakeError(std::move(*planned));
+                }
                 return std::make_unique<WindowSwapchain>(gpu, desc);
             }
 

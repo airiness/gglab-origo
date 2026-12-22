@@ -34,6 +34,7 @@ namespace origo::rhi::tests
     ExitCode PrintWindowError(const RhiError& error);
     void PrintAdapter(const Instance& instance, const AdapterInfo& adapter);
     const char* GetFormatName(TextureFormat format);
+    const char* GetPresentModeName(PresentMode mode);
     void PrintAcquired(const AcquiredImage& image);
     void PrintSwapchain(const SwapchainInfo& info);
     ImageRecord DescribeImage(const PresentableImage& image, SyncPoint point);

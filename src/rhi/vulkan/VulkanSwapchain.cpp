@@ -52,10 +52,8 @@ namespace origo::rhi::vulkan
         }
     }
 
-    WindowSwapchain::WindowSwapchain(Device& device, Surface& target, PresentMode mode)
-        : owner(device), surface(target), presentMode(mode),
-          nativeMode(mode == PresentMode::Mailbox ? VK_PRESENT_MODE_MAILBOX_KHR
-                                                  : VK_PRESENT_MODE_FIFO_KHR),
+    WindowSwapchain::WindowSwapchain(Device& device, Surface& target, PresentConfig config)
+        : owner(device), surface(target), present(config),
           presentFences(device.presentFenceExtension != nullptr)
     {
     }
@@ -85,9 +83,9 @@ namespace origo::rhi::vulkan
                                                            Extent2D extent)
     {
         const auto* previous = currentUsable ? Current().native.get() : nullptr;
-        auto created = vulkan::SwapchainGeneration::Create(owner.device, surface.surface, support,
-                                                           {extent.width, extent.height},
-                                                           nativeMode, presentFences, previous);
+        auto created = vulkan::SwapchainGeneration::Create(
+            owner.device, surface.surface, support, {extent.width, extent.height},
+            present.nativeMode, presentFences, previous);
         // vkCreateSwapchainKHR retires the predecessor even when it fails.
         RetireCurrent();
         if (auto* error = std::get_if<RhiError>(&created))
@@ -108,7 +106,7 @@ namespace origo::rhi::vulkan
         info = {{desc.width, desc.height},
                 native.GetImageCount(),
                 desc.format,
-                presentMode,
+                present.mode,
                 nextGeneration};
         ++nextGeneration;
         generations.push_back(std::move(generation));
@@ -411,7 +409,7 @@ namespace origo::rhi::vulkan
         {
             return RebuildStatus::Deferred;
         }
-        if (presentMode == PresentMode::Mailbox && !support.mailbox)
+        if (present.mode == PresentMode::Mailbox && !support.mailbox)
         {
             return RhiError{operation, "the surface no longer supports MAILBOX", {}};
         }
@@ -454,12 +452,26 @@ namespace origo::rhi::vulkan
             return detail::UsageError(operation,
                                       "the present queue cannot present to this surface");
         }
-        if (desc.presentMode == PresentMode::Mailbox && !presentFenceExtension)
+        WindowSwapchain::PresentConfig present;
+        switch (desc.presentMode)
         {
-            return RhiError{
-                operation,
-                "MAILBOX needs present fences to release old generations, and this device has none",
-                {}};
+        case PresentMode::Fifo:
+            present = {PresentMode::Fifo, VK_PRESENT_MODE_FIFO_KHR};
+            break;
+        case PresentMode::Mailbox:
+            if (!presentFenceExtension)
+            {
+                return RhiError{operation,
+                                "MAILBOX needs present fences to release old generations, and this "
+                                "device has none",
+                                {}};
+            }
+            present = {PresentMode::Mailbox, VK_PRESENT_MODE_MAILBOX_KHR};
+            break;
+        case PresentMode::Immediate:
+            return RhiError{operation, "the Vulkan backend does not implement IMMEDIATE"};
+        default:
+            return detail::UsageError(operation, "unknown present mode");
         }
         auto probed = vulkan::ProbeSwapchain(gpu, target.surface, adapterName);
         if (auto* error = std::get_if<RhiError>(&probed))
@@ -467,7 +479,7 @@ namespace origo::rhi::vulkan
             return std::move(*error);
         }
         const auto& support = std::get<vulkan::SwapchainSupport>(probed);
-        if (desc.presentMode == PresentMode::Mailbox && !support.mailbox)
+        if (present.mode == PresentMode::Mailbox && !support.mailbox)
         {
             return RhiError{operation, "the surface does not support MAILBOX", {}};
         }
@@ -475,7 +487,7 @@ namespace origo::rhi::vulkan
         {
             return RhiError{operation, "the window has no drawable extent", {}};
         }
-        auto state = std::make_unique<WindowSwapchain>(*this, target, desc.presentMode);
+        auto state = std::make_unique<WindowSwapchain>(*this, target, present);
         if (auto error = state->AddGeneration(support, desc.extent))
         {
             return std::move(*error);

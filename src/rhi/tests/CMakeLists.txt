@@ -220,7 +220,7 @@ if(BUILD_TESTING)
     endforeach()
     if(WIN32)
         foreach(scenario IN ITEMS
-                host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+                present-modes host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
                 present-not-enqueued cleanup-present-not-enqueued present-error-returned
                 present-execution-unknown wait-timeout wait-exhausted
                 shutdown-timeout shutdown-unconfirmed device-lost execution-unknown

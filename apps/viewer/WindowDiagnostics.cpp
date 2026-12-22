@@ -24,6 +24,9 @@ namespace origo::viewer
         case rhi::PresentMode::Mailbox:
             present = "mailbox";
             break;
+        case rhi::PresentMode::Immediate:
+            present = "immediate";
+            break;
         }
         return {{"framePacing", fixed ? "fixed-rate" : "uncapped"},
                 {"targetHz", fixed ? Json(pacing.targetHz) : Json(nullptr)},
