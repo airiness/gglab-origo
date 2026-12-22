@@ -81,4 +81,22 @@ namespace origo::capture
         std::vector<Evidence> evidence;
         std::vector<Artifact> artifacts;
     };
+
+    // All operations throw on invalid input or I/O failure. Staging claims a new directory.
+    // Abandon it to cancel. Only Publish makes the checked snapshot visible to ReadPackage.
+    class StagedPackage
+    {
+    public:
+        [[nodiscard]] static StagedPackage StageClear(const std::filesystem::path& source,
+                                                      const std::filesystem::path& recipe,
+                                                      const std::filesystem::path& destination);
+        void Publish() const;
+
+    private:
+        std::filesystem::path m_Directory;
+        std::string m_Manifest;
+        StagedPackage() = default;
+    };
+
+    [[nodiscard]] Package ReadPackage(const std::filesystem::path& directory);
 }

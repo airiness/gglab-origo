@@ -25,4 +25,7 @@ namespace origo::capture::detail
     [[nodiscard]] std::string Sha256(std::string_view bytes);
     [[nodiscard]] Json Parse(std::string_view bytes);
     [[nodiscard]] std::string ReadFileBytes(const std::filesystem::path& path);
+    [[nodiscard]] std::vector<Artifact> LoadClear(const std::filesystem::path& source,
+                                                  const std::filesystem::path& recipe);
+    [[nodiscard]] Json DescribeClear(Package& package);
 }

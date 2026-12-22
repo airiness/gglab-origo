@@ -1,4 +1,4 @@
-set(captureSources Package.cpp Archive.h)
+set(captureSources Package.cpp Clear.cpp Archive.h)
 set(captureHeader include/origo/capture/Package.h)
 if(WIN32)
     list(APPEND captureSources Win32Digest.cpp)
