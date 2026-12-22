@@ -72,5 +72,4 @@ cmake --build --preset vs2026-develop --target origo-hub
 For VS 2022, use `windows-x64` to configure, `develop` to build, and
 `build/windows-x64` in the launch path.
 
-Sandbox has been removed. Use a fresh build directory to avoid stale executables
-and shaders. See [replacements for Sandbox commands](TESTING.md#replacing-sandbox-commands).
+See [TESTING.md](TESTING.md) for CTest scopes, verification guides and acceptance checks.

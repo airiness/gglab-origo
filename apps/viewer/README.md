@@ -79,6 +79,17 @@ check in addition to the frame period. Wait counts alone cannot identify which
 message woke the host. Run the separate input and measurement checks below with validation
 enabled.
 
+Check the request and the actual mode on every generation; a diagnosed lack of support is not a
+successful Immediate run. Record the revision, build, driver and desktop refresh rate, and compare
+host intervals, slot checks and event waits rather than inferred display FPS. Use the
+[RHI swapchain checks](../../src/rhi/tests/README.md#swapchain-checks) for native parameters and
+retirement, separate from pacing runs.
+
+Separately run the [Hub profiler handoff](../hub/README.md#verification) with `--cross-backend`
+and the [continuous measurement check](#measure-a-window) with
+`--strict-validation --frames 300 --limits` **without** `--window`. Keep the handoff receipts,
+reports and native logs; offscreen results have no window pacing or presentation mode.
+
 ## Inspect generated geometry work
 
 Without `--geometry-work`, the Viewer only draws the scene. Use `--geometry-work auto` or
@@ -133,8 +144,8 @@ and the selected backend. It omits the window host, ImGui and Graph Inspector.
 
 ## Verification
 
-See [Running Origo checks](../../TESTING.md) for Core and Extended selections and a
-device-specific acceptance run. Use the recipes below for the individual checks.
+See [Running Origo checks](../../TESTING.md) for Core, Extended and full-regression Acceptance
+runs. Use the recipes below for Viewer checks and [device acceptance](#device-acceptance).
 
 The window checker uses the two-instance fixture to drive the camera and property controls, compare
 GPU probes with their scene and output submissions, and exercise two resizes, minimize, restore,
@@ -234,6 +245,34 @@ The window/offscreen comparison allows differences from window composition.
 
 Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 `--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.
+
+### Device acceptance
+
+CTest can auto-select devices. To qualify a specific backend and adapter against an existing
+[window and offscreen baseline](#courtyard-image-baseline), use an active Windows desktop,
+Khronos synchronization validation for Vulkan and the deployed Debug Layer for D3D12. Set
+`$adapter` to the listed UUID or `luid:<16 hex digits>`, `$reference` to the corresponding
+same-driver manifest and `$out` to a fresh directory:
+
+```powershell
+$viewer = "$build/$config/origo-viewer.exe"
+$backend = "vulkan"  # or d3d12
+& $viewer --backend $backend --list-adapters
+```
+
+```powershell
+if (!$adapter -or !$out -or !$reference -or (Test-Path $out) -or
+    !(Test-Path -LiteralPath $reference -PathType Leaf)) {
+    throw "Check adapter, output directory and reference manifest"
+}
+$device = @("--viewer", $viewer, "--backend", $backend, "--adapter", $adapter, "--strict-validation")
+python -B apps/viewer/tests/run_offscreen_check.py @device --output "$out/publication"
+if ($LASTEXITCODE) { throw "Publication failed" }
+python -B apps/viewer/tests/run_offscreen_check.py @device --world --output "$out/world"
+if ($LASTEXITCODE) { throw "World failed" }
+python -B apps/viewer/tests/run_courtyard_capture.py @device --reference $reference --output "$out/courtyard"
+if ($LASTEXITCODE) { throw "Image comparison failed" }
+```
 
 ### Offscreen CPU profiling
 
@@ -511,6 +550,18 @@ Later resizes leave the saved conditions intact. The Profiler's Observation tab 
 request and mode next to frame pacing. `run_measurement.py --report` preserves a recorded
 FIFO mode without inventing a VSync request for older reports. Earlier reports without
 pacing show unknown conditions. Offscreen measurements omit window conditions.
+
+The Core test `origo-viewer-measurement-reports` also checks an unmodified, single-member
+Viewer export. To verify it without a build, GPU or window:
+
+```powershell
+python -I -S apps/viewer/tests/run_measurement.py --report apps/viewer/tests/viewer-window-fifo-v3.json
+```
+
+The archived window was uncapped with FIFO presentation; expect `vsyncRequested=unknown`
+and `presentMode=fifo`. For fresh exports use `run_window_check.py --profiler-measure` with
+the selected `--vsync` setting to check the saved conditions against the launch and the
+generation at measurement start, including exports after a resize.
 
 With recording and diagnostics enabled, inspect retained submissions and the pending count
 on close. The window reserves space for 300 measurement members and one independent

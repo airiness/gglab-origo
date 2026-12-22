@@ -64,7 +64,7 @@ read-only for the session. A retired selection cannot run or copy a replacement
 command. Explicitly select a Viewer or Console task to continue. Other favorites
 and adapter choices remain available. To resume saving, back up the file and
 remove the retired entries or move the file aside before restarting Hub.
-See [replacement checks](../../TESTING.md#replacing-sandbox-commands).
+See [Running Origo checks](../../TESTING.md) for standalone graphics checks.
 
 Breakpoints in Hub and Viewer work in one process on one thread. Each window owns
 its graphics device and finishes teardown before the next window starts. The log numbers
