@@ -62,7 +62,7 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
 | Shader toolchain or compute readback | [Shader tests](src/shader/tests/README.md) (offline containers, shared layout, incremental recovery, `WriteBuffer` GPU readback) |
 | RHI, queues, bindings, swapchains or Win32 lifecycle | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) (offscreen recipes, DrawTriangle and graph timing, timestamps, Bindless probes, swapchain and window checks) |
 | App frame pacing, independent graphs or composition | [App tests](src/app/tests/README.md) (standalone `origo::app_pacing`, independent graph submissions, private and desktop ImGui composition) |
-| Viewer scenes, pacing, profiling, measurements or capture | [Viewer verification](apps/viewer/README.md#verification), [Window frame pacing](apps/viewer/README.md#window-frame-pacing), [Interactive profiler](apps/viewer/README.md#interactive-profiler), [Offscreen courtyard regression](apps/viewer/README.md#offscreen-courtyard-regression) |
+| Viewer scenes, pacing, profiling, measurements or capture | [Viewer tests](apps/viewer/tests/README.md) (window and offscreen checks, courtyard baselines and matrix, frame pacing, CPU/GPU profiling, measurement reports and display comparison) |
 | Hub handoff, console or VS workspaces | [Hub verification](apps/hub/README.md#verification) (`tools/check_vs_workspaces.py`, Viewer re-entry, profiler handoff, console checks) |
 
 ## Exit codes
@@ -105,7 +105,7 @@ if ($suite.tests -ne $inventory.tests.Count -or $suite.skipped -ne 0 -or $suite.
 Collect device evidence separately for each required backend and adapter on the same candidate,
 since CTest can auto-select devices. Enable Khronos synchronization validation for Vulkan and
 the deployed Debug Layer for D3D12. Follow the module recipes for per-adapter qualification,
-including [Viewer device acceptance](apps/viewer/README.md#device-acceptance),
+including [Viewer device acceptance](apps/viewer/tests/README.md#device-acceptance),
 [RHI validation evidence](src/rhi/tests/README.md#validation-evidence) and
 [Hub verification](apps/hub/README.md#verification).
 
