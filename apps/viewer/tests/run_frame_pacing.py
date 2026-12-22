@@ -8,7 +8,7 @@ import statistics
 import subprocess
 import time
 
-from run_measurement import COURTYARD_SECTIONS, COURTYARD_TRIANGLES, frame_period_ns
+from run_measurement import COURTYARD_SECTIONS, COURTYARD_TRIANGLES, frame_period_ns, uint
 from run_window_check import Driver
 from viewer_test_support import (
     artifact_hashes, measurement_environment, outputs_by_scene, require, verify_conditions, verify_device,
@@ -60,6 +60,7 @@ def check(records, fps, vsync=None):
             and workload["triangles"] == COURTYARD_TRIANGLES, "expected the paused courtyard")
     hz = surface["targetHz"]
     period = frame_period_ns(hz)
+    previous_output = 0
     for i, (row, scene) in enumerate(zip(rows, scenes)):
         key = scene["scene"], scene["sequence"]
         output = outputs.pop(key, None)
@@ -80,13 +81,19 @@ def check(records, fps, vsync=None):
                 f"changed workload at {i + 1}")
         require(row["scopes"] > 0 and row["counters"] > 0 and not row["sceneTimed"] and not row["outputTimed"],
                 f"expected CPU-only recording at {i + 1}")
-        require(row["sequence"] == scene["sequence"] == output["sceneSubmissionSequence"] == i + 1
-                and row["scenePoint"] == scene["point"] == row["producerPoint"] == output["sceneSubmissionPoint"]
+        # Scene and output share one graphics timeline. Other work may leave gaps.
+        scene_point, output_point = uint(row["scenePoint"]), uint(row["outputPoint"])
+        require(previous_output < scene_point < output_point,
+                f"invalid submission order at {i + 1}: {previous_output}, {scene_point}, {output_point}")
+        require(output["event"] == "window-output"
+                and row["sequence"] == scene["sequence"] == output["sceneSubmissionSequence"] == i + 1
+                and scene_point == uint(scene["point"]) == uint(row["producerPoint"]) == uint(output["sceneSubmissionPoint"])
                 and row["colorRevision"] == scene["colorRevision"] == output["colorRevision"]
-                and row["outputPoint"] == output["outputSubmissionPoint"]
+                and output_point == uint(output["outputSubmissionPoint"])
                 and output["presentExport"] and output["status"] == "presented"
                 and row["run"] == settled["run"] and row["configuration"] == 1 and not row["pending"],
                 f"lost submission at {i + 1}")
+        previous_output = output_point
         # In this uninterrupted run each operation submitted an output. Every reuse
         # needs exactly one successful check after any number of unsuccessful checks.
         busy, checks = row["frameNotReady"], row["frameChecks"]
@@ -108,7 +115,10 @@ def check(records, fps, vsync=None):
               "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:]),
               "allIntervals": summarize(rows[1:])}
     for name, start in (("before", WARMUP), ("moving", MOVING), ("after", STILL)):
-        result[name] = summarize(rows[start:start + MEMBERS])
+        sample = summarize(rows[start:start + MEMBERS])
+        require(sample["count"] == sample["scenes"] == sample["outputs"] == MEMBERS,
+                f"incomplete submission coverage in {name}")
+        result[name] = sample
     return result
 
 

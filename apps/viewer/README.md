@@ -71,7 +71,8 @@ ranges, median and P95 host intervals, event waits, busy slots and submissions. 
 includes warmup and transitions, excluding only the first operation with no predecessor.
 `busyIntervals` counts intervals affected by a busy slot; `frameNotReady` counts the individual
 failed checks, possibly several per interval. This baseline requires a matching output for
-every scene. A `window-no-output` event identifies the scene and reports
+every scene. Each scene submission point must follow the previous output, and each output
+must follow its scene. A `window-no-output` event identifies the scene and reports
 `acquireSkip` (`timeout`, `not-ready` or `out-of-date`). The first two submissions use
 empty slots. Each reuse requires one successful check, plus a retry delay for every busy
 check in addition to the frame period. Wait counts alone cannot identify which
@@ -136,8 +137,9 @@ See [Running Origo checks](../../TESTING.md) for Core and Extended selections an
 device-specific acceptance run. Use the recipes below for the individual checks.
 
 The window checker uses the two-instance fixture to drive the camera and property controls, compare
-GPU probes with their scene and output submissions, and exercise resize, minimize, restore, and
-close. It saves a native validation log and a JSON manifest with shader and executable hashes.
+GPU probes with their scene and output submissions, and exercise two resizes, minimize, restore,
+and close. It waits for a new generation to present at each requested size and again after restore.
+It saves a native validation log and a JSON manifest with shader and executable hashes.
 Pass `--window-pixels` to also sample the Win32 window's composed client image. Each backend needs
 a new output directory.
 

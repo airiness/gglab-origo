@@ -48,22 +48,27 @@ namespace
     {
         const bool dxgi = window.backend == rhi::BackendKind::D3D12;
         const bool resize = dxgi || mode == rhi::PresentMode::Immediate;
+        // Both resizes must request distinct, nonzero client extents.
+        constexpr rhi::Extent2D kResizeStep{32, 16};
         for (uint32_t generation = 1; generation <= 2; ++generation)
         {
             if (!PresentClear(window, false, true, dxgi ? generation : 0))
             {
                 return false;
             }
-            const auto extent = resize ? rhi::Extent2D{kClientExtent.width + 32 * generation,
-                                                       kClientExtent.height + 16 * generation}
-                                       : kClientExtent;
-            // Keep the hidden client area and the requested back buffers in sync.
-            if (resize && !SetWindowPos(handle, nullptr, 0, 0, static_cast<int>(extent.width),
-                                        static_cast<int>(extent.height),
-                                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+            auto extent = kClientExtent;
+            if (resize)
             {
-                std::cerr << "SetWindowPos: Win32 error " << GetLastError() << '\n';
-                return false;
+                extent.width += kResizeStep.width * generation;
+                extent.height += kResizeStep.height * generation;
+                // Keep the hidden client area and the requested back buffers in sync.
+                if (!SetWindowPos(handle, nullptr, 0, 0, static_cast<int>(extent.width),
+                                  static_cast<int>(extent.height),
+                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+                {
+                    std::cerr << "SetWindowPos: Win32 error " << GetLastError() << '\n';
+                    return false;
+                }
             }
             const auto result = window.swapchain.Rebuild(extent);
             if (const auto* error = std::get_if<rhi::RhiError>(&result))

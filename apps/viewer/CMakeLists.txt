@@ -238,8 +238,11 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARG
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer origo::render_session
         origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
-        target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py)
+        target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py)
         target_link_libraries(origo-viewer-window-tests PRIVATE origo::profile_inspection origo::graph_profile)
+        add_test(NAME origo-viewer-frame-pacing-logs COMMAND "${Python3_EXECUTABLE}" -B -E -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_pacing.py")
+        set_tests_properties(origo-viewer-frame-pacing-logs PROPERTIES LABELS "core;viewer")
     endif()
     origo_set_msvc_options(origo-viewer-window-tests)
     set_property(TARGET origo-viewer-window-tests PROPERTY FOLDER "Tests/Viewer")

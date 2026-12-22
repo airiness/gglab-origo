@@ -15,11 +15,11 @@ if not __package__:  # Allow direct execution as well as python -m.
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, D3D12_PREFIX, D3D12_VALIDATION, d3d12_evidence
 from tools.rhi_diagnostics import check_teardown
 from tools.vulkan_layers import check_diagnostics, check_layers, layer_environment
-from tools.window_checks import (ACQUIRED, CLEANUP, PRESENTED, SWAPCHAIN,
+from tools.window_checks import (ACQUIRED, CLEANUP, PRESENTED, SWAPCHAIN, VK_ACCEPTED, VK_SUCCESS,
                                  api_calls, check_api_dump, check_releases, frame_record,
                                  lines, read_completed_frames, read_identity,
-                                 read_image, read_log, read_presentations, read_releases, record_identity,
-                                 require, run_suite)
+                                 read_image, read_log, read_presentations, read_releases,
+                                 read_swapchains, record_identity, require, run_suite)
 
 DEFAULT_TEST_PROGRAM = ROOT / "build/windows-vs2026-x64/Develop/origo-rhi-swapchain-tests.exe"
 # These scenarios confirm each frame before the next submit, or render just one unconfirmed frame.
@@ -32,7 +32,6 @@ NATIVE_WAIT_FAULTS = {NATIVE_REBUILD: ("vkWaitForFences", -1),
                       NATIVE_SHUTDOWN: ("vkDeviceWaitIdle", -4)}
 NATIVE_REBUILD_REQUIRES_FENCES = "Native rebuild collection requires present fences."
 NATIVE_WAIT_FAULT = r"Vulkan wait fault: (vk\w+) completed; returning VkResult (-?\d+)"
-VK_SUCCESS = "VkResult VK_SUCCESS (0)"
 VK_TIMEOUT = "VkResult VK_TIMEOUT (2)"
 
 IMMEDIATE = "rebuild-chain-immediate"
@@ -73,8 +72,8 @@ ACQUIRE_RETURN = "Cancel test after acquire: no command list recorded"
 
 def check_cancellation(text, point, after, retirement):
     presentations = read_completed_frames(text)
-    generations = lines(text, SWAPCHAIN)
-    require(generations and int(generations[0]["generation"]) == 1 and int(generations[0]["image_count"]) > 0,
+    generations = read_swapchains(text, "FIFO")
+    require(int(generations[0]["generation"]) == 1 and int(generations[0]["image_count"]) > 0,
             "Missing initial swapchain geometry")
     expected = 2 * int(generations[0]["image_count"]) + 2 if after == "continue" else 1
     passed = lines(text, CANCELLATION_PASSED)
@@ -133,8 +132,8 @@ def read_frames_after(text, start):
 
 def check_dxgi_cancellation(text, point, after):
     """DXGI releases a cancelled image without a submission, so Acquire returns the same buffer."""
-    generations = lines(text, SWAPCHAIN)
-    require(generations and int(generations[0]["generation"]) == 1 and int(generations[0]["image_count"]) > 0,
+    generations = read_swapchains(text, "FIFO")
+    require(int(generations[0]["generation"]) == 1 and int(generations[0]["image_count"]) > 0,
             "Missing initial swapchain geometry")
     expected = 2 * int(generations[0]["image_count"]) + 2 if after == "continue" else 1
     passed = lines(text, CANCELLATION_PASSED)
@@ -189,6 +188,7 @@ def read_native_wait_fault(text, case):
 
 
 def check_shutdown_fault(text):
+    read_swapchains(text, "FIFO")
     events = read_completed_frames(text)
     colors = [event.batch for event in events]
     require(colors and colors[0] == "red" and colors[-1] == "cyan" and
@@ -257,7 +257,6 @@ def check_dxgi_rebuild(text, mode):
     require(len(records) == 3 and all(m["format"] == "RGBA8_UNORM" and m["image_count"] == "2" for m in records),
             "Expected three two-buffer DXGI generations")
     require(len(calls) == int(immediate) + len(records) + len(frames), "Unexpected DXGI call count")
-    require(len(lines(text, r"Swapchain generation .*")) == len(records), "Malformed DXGI generation record")
     # Match the forwarded calls to their RHI events, not just to the requested mode.
     chain_flags = DXGI_CHAIN_TEARING if immediate else 0
     interval, flags = (0, DXGI_PRESENT_TEARING) if immediate else (1, 0)
@@ -321,16 +320,15 @@ def check_immediate(text, retirement):
 
 
 def check_rebuild_chain(text, mode, retirement):
-    records = lines(text, SWAPCHAIN)
     base_wsi = retirement.startswith("base WSI (")
     rejection = expected_mailbox_rejection(text, retirement) if mode == "mailbox" else None
     if rejection is not None:
-        require(len(lines(text, re.escape(rejection))) == 1 and not records and not lines(text, ACQUIRED),
-                "Unsupported MAILBOX was not rejected at swapchain creation")
+        require(len(lines(text, re.escape(rejection))) == 1 and not lines(text, r"Swapchain generation .*")
+                and not lines(text, ACQUIRED), "Unsupported MAILBOX was not rejected at swapchain creation")
         return {"mailboxRejected": True, "frames": []}
-    require(len(records) >= 3 and [int(record["generation"]) for record in records] == list(range(1, len(records) + 1)) and
-            all(record["mode"] == mode.upper() for record in records),
-            "The chain did not create consecutive generations with the requested present mode")
+    records = read_swapchains(text, mode.upper())
+    require(len(records) >= 3 and [int(record["generation"]) for record in records] == list(range(1, len(records) + 1)),
+            "The chain did not create consecutive generations")
     dxgi = retirement == DXGI_RETIREMENT
     extents = [(int(record["width"]), int(record["height"])) for record in records]
     if dxgi or mode == "immediate":
@@ -351,6 +349,8 @@ def check_rebuild_chain(text, mode, retirement):
     third = [match for match in lines(text, PRESENTED) if int(match["generation"]) == 3]
     require(third and all(generation in released for generation in (1, 2)),
             "Generation 3 did not present or an old generation was never released")
+    require(all(event.image.generation in released and event.position < released[event.image.generation].start()
+                for event in frames), "A generation was released before its last presentation")
     if base_wsi:
         # Neither old generation was acquired again, so only generation 3 can prove their presents done.
         require(all(released[generation]["reason"] == "reacquire proof" and
@@ -371,7 +371,7 @@ def check_rebuild_chain(text, mode, retirement):
 
 
 def check_foreign_objects(text):
-    records = lines(text, SWAPCHAIN)
+    records = read_swapchains(text, "FIFO")
     rejected = lines(text, re.escape(FOREIGN_REJECTED))
     require(len(rejected) == 1 and len(records) == 1 and rejected[0].start() < records[0].start(),
             "Foreign objects were not all rejected before the swapchain was created")
@@ -386,7 +386,7 @@ def check_rebuild_fault(text, retirement):
     operation, code = NATIVE_WAIT_FAULTS[NATIVE_REBUILD]
     context = "retired swapchain presents"
     fault = read_native_wait_fault(text, NATIVE_REBUILD)
-    records = lines(text, SWAPCHAIN)
+    records = read_swapchains(text, "FIFO")
     require([int(record["generation"]) for record in records] == [1, 2], "The rebuild did not create generation 2")
     frames = read_completed_frames(text)
     error = lines(text, rf"{operation}: {context} \(VkResult {code}\)")
@@ -463,6 +463,11 @@ def check_native_shutdown_api_dump(text, fault):
     return {"fallbackDrain": "vkDeviceWaitIdle"}
 
 
+def waits_for_present(wait, fence):
+    return (wait.fields("pFences[0]") == [fence] and wait.field("fenceCount") == "1"
+            and not wait.fields("pFences[1]") and wait.field("waitAll") in ("1", "VK_TRUE"))
+
+
 def check_native_rebuild_api_dump(text, fault):
     presents = api_calls(text, "vkQueuePresentKHR")
     created = api_calls(text, "vkCreateSwapchainKHR")
@@ -474,7 +479,7 @@ def check_native_rebuild_api_dump(text, fault):
             created[1].field("oldSwapchain") == predecessor and
             all(call.field("pSwapchains[0]") != predecessor for call in presents[1:]),
             "The failure did not follow replacement of the presented native swapchain")
-    waits = [call for call in api_calls(text, "vkWaitForFences") if call.fields("pFences[0]") == [fence]]
+    waits = [call for call in api_calls(text, "vkWaitForFences") if waits_for_present(call, fence)]
     initial = [call for call in waits if created[1].position < call.position < fault]
     require(initial and initial[0].field("timeout") == "0" and initial[0].result in (VK_SUCCESS, VK_TIMEOUT)
             and initial[-1].result == VK_SUCCESS, "The retired present fence was not settled before the override")
@@ -487,22 +492,26 @@ def check_native_rebuild_api_dump(text, fault):
     return {"retiredSwapchain": predecessor, "retiredPresentFence": fence}
 
 
-def check_rebuild_api_dump(text, mode, frames):
+def check_rebuild_api_dump(text, mode, frames, retirement):
     creates = api_calls(text, "vkCreateSwapchainKHR")
     destroys = api_calls(text, "vkDestroySwapchainKHR")
-    records = lines(text, SWAPCHAIN)
     if not frames:
         require(not creates and not destroys and not api_calls(text, "vkAcquireNextImageKHR") and
                 not api_calls(text, "vkQueuePresentKHR"),
                 "Rejected present mode reached native swapchain creation or acquisition")
         return {"swapchainCreates": 0}
-    require(len(creates) == len(records) == len(destroys) >= 3,
+    base_wsi = retirement.startswith("base WSI (")
+    require(mode == "fifo" if base_wsi else retirement.endswith(" present fences"),
+            "Only FIFO can use base WSI retirement")
+    records = read_swapchains(text, mode.upper())
+    released = read_releases(text)
+    require(len(creates) == len(records) == len(destroys) == len(released) >= 3,
             "Native swapchain lifetimes do not match the rebuild chain")
     ends = []
     for i, (create, record) in enumerate(zip(creates, records)):
         require(create.result == VK_SUCCESS and create.position < record.start() and
-                create.field("presentMode") == f"VK_PRESENT_MODE_{mode.upper()}_KHR" and
-                record["mode"] == mode.upper(), "Native swapchain present mode differs from the requested mode")
+                create.field("presentMode") == f"VK_PRESENT_MODE_{mode.upper()}_KHR",
+                "Native swapchain present mode differs from the requested mode")
         require((create.field("width"), create.field("height")) == (record["width"], record["height"]) and
                 create.field("surface") == creates[0].field("surface") and
                 create.field("device") == creates[0].field("device"), "Native extent, surface or device changed")
@@ -514,22 +523,33 @@ def check_rebuild_api_dump(text, mode, frames):
         end = next((d.position for d in destroys if d.position > create.position and
                     d.field("swapchain") == create.field("pSwapchain")), None)
         require(end is not None and end not in ends, "Missing or shared swapchain destruction")
+        # The backend emits the release record after destroying the native generation.
+        require(i + 1 in released and end < released[i + 1].start(),
+                f"Generation {i + 1} reported release before native destruction")
         ends.append(end)
 
     presents = api_calls(text, "vkQueuePresentKHR")
-    require(len(presents) == len(frames), "Missing native presentation records")
+    reports = lines(text, PRESENTED)
+    require(len(presents) == len(frames) == len(reports), "Missing native or host presentation records")
     waits = api_calls(text, "vkWaitForFences")
     resets = api_calls(text, "vkResetFences")
     retired = api_calls(text, "vkDestroyFence")
     fences = []
-    for i, (present, frame) in enumerate(zip(presents, frames)):
+    for i, (present, frame, report) in enumerate(zip(presents, frames, reports)):
         index = frame["generation"] - 1
-        require(0 <= index < len(records) and records[index].end() < present.position < ends[index] and
-                (index + 1 == len(creates) or present.position < creates[index + 1].position) and
-                present.field("pSwapchains[0]") == creates[index].field("pSwapchain"),
+        require(present.result in VK_ACCEPTED and (not i or reports[i - 1].end() < present.position)
+                and present.position < report.start() and int(report["generation"]) == frame["generation"],
+                "Native presentation does not match the successful host report")
+        require(0 <= index < len(records) and records[index].end() < present.position and
+                report.end() < ends[index] and (index + 1 == len(creates) or report.end() < creates[index + 1].position)
+                and present.field("pSwapchains[0]") == creates[index].field("pSwapchain"),
                 "Native presentation used the wrong generation")
-        if mode == "fifo" and not present.fields("pFences[0]"):
-            continue  # Base WSI.
+        # VkPresentInfoKHR and its optional fence extension each name one swapchain.
+        require(present.fields("swapchainCount") == (["1"] if base_wsi else ["1", "1"]),
+                "Unexpected swapchain or present fence count")
+        if base_wsi:
+            require(not present.fields("pFences[0]"), "Base WSI unexpectedly used a present fence")
+            continue
         fence = present.field("pFences[0]")
         require(not re.fullmatch(r"(?:0x)?0+|NULL", fence), "Missing present fence")
         destroy = next((d.position for d in retired if d.position > present.position and d.field("fence") == fence), None)
@@ -538,19 +558,26 @@ def check_rebuild_api_dump(text, mode, frames):
                       p.fields("pFences[0]") == [fence]), None)
         reset = next((r for r in resets if present.position < r.position < destroy and
                       r.fields("pFences[0]") == [fence]), None)
-        require(reuse is None or (reset and reset.result == VK_SUCCESS and reset.position < reuse),
-                "Present fence was reused without a successful reset")
+        if reset:
+            require(reset.result == VK_SUCCESS and reset.field("fenceCount") == "1",
+                    "Expected a successful single-fence reset")
+        require(reuse is None or (reset and reset.position < reuse), "Present fence was reused without a reset")
         deadline = reset.position if reset else destroy
-        require(any(present.position < w.position < deadline and w.fields("pFences[0]") == [fence] and
+        require(any(report.end() < w.position < deadline and waits_for_present(w, fence) and
                     w.result == VK_SUCCESS for w in waits), "Present fence not confirmed before reset or destruction")
         fences.append(fence)
     return {"swapchainCreates": len(creates), "presentMode": mode, "presentFences": fences}
 
 
-def check_case_api_dump(text, case, frames):
+def check_case_api_dump(text, case, frames, retirement):
     calls = check_api_dump(text, frames, max_command_pools=MAX_COMMAND_POOLS)
     if case in REBUILD_CHAIN_CASES:
-        calls.update(check_rebuild_api_dump(text, REBUILD_CHAIN_CASES[case], frames))
+        calls.update(check_rebuild_api_dump(text, REBUILD_CHAIN_CASES[case], frames, retirement))
+    else:
+        creates = api_calls(text, "vkCreateSwapchainKHR")
+        require(len(creates) == len(lines(text, SWAPCHAIN)) and
+                all(call.field("presentMode") == "VK_PRESENT_MODE_FIFO_KHR" for call in creates),
+                "Expected native FIFO presentation on every generation")
     if case in NATIVE_WAIT_FAULTS:
         marker = read_native_wait_fault(text, case).start()
         check = check_native_rebuild_api_dump if case == NATIVE_REBUILD else check_native_shutdown_api_dump
@@ -591,7 +618,7 @@ def run_case(args, report, run):
     evidence = check_case(text, case, result.returncode, retirement)
     run.update(evidence)
     if run["mode"] == "api-dump":
-        run["realVulkanCalls"] = check_case_api_dump(text, case, evidence["frames"])
+        run["realVulkanCalls"] = check_case_api_dump(text, case, evidence["frames"], retirement)
 
 
 def list_cases(program, timeout):

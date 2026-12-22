@@ -32,22 +32,6 @@
 
 namespace origo::viewer
 {
-    rhi::PresentMode WindowConditions::RequestedMode() const
-    {
-        return vsyncRequested ? rhi::PresentMode::Fifo : rhi::PresentMode::Immediate;
-    }
-
-    bool WindowConditions::AcceptSurface(const rhi::SwapchainInfo& next)
-    {
-        if (next.presentMode != RequestedMode() || next.generation <= surface.generation ||
-            !next.extent.width || !next.extent.height)
-        {
-            return false;
-        }
-        surface = next;
-        return true;
-    }
-
     namespace
     {
         using Clock = std::chrono::steady_clock;

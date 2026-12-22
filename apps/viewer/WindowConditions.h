@@ -13,7 +13,21 @@ namespace origo::viewer
         rhi::SwapchainInfo surface{};
 
         [[nodiscard]] const char* VsyncName() const { return vsyncRequested ? "on" : "off"; }
-        [[nodiscard]] rhi::PresentMode RequestedMode() const;
-        [[nodiscard]] bool AcceptSurface(const rhi::SwapchainInfo& next);
+
+        [[nodiscard]] rhi::PresentMode RequestedMode() const
+        {
+            return vsyncRequested ? rhi::PresentMode::Fifo : rhi::PresentMode::Immediate;
+        }
+
+        [[nodiscard]] bool AcceptSurface(const rhi::SwapchainInfo& next)
+        {
+            if (next.presentMode != RequestedMode() || next.generation <= surface.generation ||
+                !next.extent.width || !next.extent.height)
+            {
+                return false;
+            }
+            surface = next;
+            return true;
+        }
     };
 }

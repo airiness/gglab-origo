@@ -352,24 +352,34 @@ class Driver(WindowDriver):
         self.check_pair(hidden, expect_graph=True)
         self.check_pixels("hidden", hidden, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
 
-        self.window.resize(880, 670)
-        self.window.resize(1080, 720)
-        resized = self.presented(extent=[1080, 720])
-        require(resized["generation"] > first["generation"], "resize did not rebuild the swapchain")
+        # Do not let Win32 coalesce the two resizes into one rebuild.
+        previous = first
+        for extent in ([880, 670], [1080, 720]):
+            start = len(self.records)
+            self.window.resize(*extent)
+            resized = self.presented(start, extent=extent)
+            require(resized["generation"] > previous["generation"], f"no new generation at {extent}")
+            scene = self.event("window-publication", start,
+                               lambda entry: entry["sequence"] == resized["sceneSubmissionSequence"])
+            require(scene is not None, f"missing scene for resized output at {extent}")
+            self.check_pair(scene, expect_graph=True)
+            self.check_pixels(f"resize-{extent[0]}", scene, right_x=5, right_colors=(BACKGROUND, BACKGROUND))
+            previous = resized
 
+        start = len(self.records)
         self.window.minimize()
-        self.wait("minimized", lambda: self.event("minimized"))
-        minimized_at = next(i for i, entry in enumerate(self.records)
-                            if entry["event"] == "minimized")
+        minimized = self.wait("minimized", lambda: self.event("minimized", start))
+        minimized_at = self.records.index(minimized, start)
         time.sleep(0.20)
         self.collect()
         require(not self.event("window-publication", minimized_at)
                 and not self.event("window-output", minimized_at),
                 "Viewer submitted a new frame while minimized")
+        start = len(self.records)
         self.window.restore()
-        self.wait("restored", lambda: self.event("restored"))
-        restored = self.presented(minimized_at, extent=[1080, 720])
-        require(restored["generation"] > resized["generation"],
+        resumed = self.wait("restored", lambda: self.event("restored", start))
+        restored = self.presented(self.records.index(resumed, start) + 1, extent=previous["extent"])
+        require(restored["generation"] > previous["generation"],
                 "restore did not resume at a new swapchain generation")
         start = len(self.records)
         self.click("Read GPU")
