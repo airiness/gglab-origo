@@ -561,10 +561,6 @@ def settings_inputs(backend):
         return json.dumps(settings, indent=3).encode() + b"\r\n"
 
     viewer, console = "raster-fixture", "console-list"
-    retired = ("clear", "triangle", "menu")
-    for mode in retired:
-        yield mode, encode(mode, (viewer, console))
-    yield "mixed", encode(console, (viewer, *retired, console))
     yield "broken", b'{"version":1,'
     yield "unknown", encode(viewer, (console,), version=2)
     yield "valid", encode(console, (viewer,))
@@ -573,21 +569,11 @@ def settings_inputs(backend):
 
 def check_settings(session, case, original):
     writable = case in ("valid", "reopen")
-    retired = not writable and case not in ("broken", "unknown")
 
     def check_file():
         require((" settings-warning=" in session.frame()) != writable, "Wrong settings warning")
         if not writable:
             require(session.settings.read_bytes() == original, "Read-only settings changed")
-
-    def blocked():
-        frame = session.frame()
-        require(" retired=" in frame and " preview=" not in frame, "Retired request was remapped")
-        session.enter()
-        session.choose("run")
-        require(" retired=" in session.frame(),
-                "Retired request launched or changed selection")
-        check_file()
 
     def console(trigger):
         session.launch("Console", session.backend,
@@ -596,36 +582,24 @@ def check_settings(session, case, original):
         check_file()
 
     check_file()
-    require(("retired" in read_tail(session.log, 0).partition("Hub run 1 begin")[0].lower()) == retired,
-            "Wrong retirement diagnostic")
     if case in ("broken", "unknown"):
         session.choose("console", session.backend, "list", "favorite")
         console("run")
     else:
-        if case == "mixed":
-            require(" preview=" in session.frame(), "Legal last request was suppressed")
-            for index in (1, 2, 3):
-                session.choose(f"favorite.{index}", double=True)
-                blocked()
-        elif retired:
-            blocked()
-        elif case == "valid":
+        if case == "valid":
             session.choose("favorite")
             console("enter")
         app = session.viewer("raster-fixture", session.backend,
                              "enter" if case == "reopen" else "favorite.0")
         session.finish(app)
         check_file()
-        if case == "mixed":
-            console("favorite.4")
-        elif case == "reopen":
+        if case == "reopen":
             console("favorite.1")
-        if writable:
-            saved = json.loads(session.settings.read_bytes())
-            require([r["mode"] for r in saved["favorites"]] == ["raster-fixture", "console-list"]
-                    and saved["last"] == saved["favorites"][int(case == "reopen")]
-                    and saved["otherAdapter"] == "luid:0123456789abcdef",
-                    "Viewer/Console settings did not persist")
+        saved = json.loads(session.settings.read_bytes())
+        require([r["mode"] for r in saved["favorites"]] == ["raster-fixture", "console-list"]
+                and saved["last"] == saved["favorites"][int(case == "reopen")]
+                and saved["otherAdapter"] == "luid:0123456789abcdef",
+                "Viewer/Console settings did not persist")
     session.hub.close()
 
 

@@ -129,18 +129,10 @@ def write_filter(output, content):
             temporary.unlink(missing_ok=True)
 
 
-def workspace_name(value):
-    if value.casefold() == "sandbox":
-        raise argparse.ArgumentTypeError(
-            "the Sandbox workspace is retired. Use open-vs.bat all for graphics checks."
-        )
-    return value
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("solution", type=Path, help="path to Origo.sln or Origo.slnx")
-    parser.add_argument("workspace", type=workspace_name, choices=("viewer",))
+    parser.add_argument("workspace", choices=("viewer",))
     args = parser.parse_args()
     solution = args.solution
     readers = {".sln": read_sln, ".slnx": read_slnx}

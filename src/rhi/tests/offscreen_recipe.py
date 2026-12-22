@@ -183,10 +183,7 @@ def verify(directory, recipe_path, *, execution=None, strict=False):
             or device.get("executionPath", "manual") != path
             or (path == "graph" and recipe["fixture"] != TRIANGLE)):
         raise ValueError("Unexpected execution path")
-    exit_fields = [key for key in ("readbackExitCode", "sandboxExitCode") if key in report]
-    if len(exit_fields) != 1:
-        raise ValueError("Expected one capture process exit code")
-    exit_code = report[exit_fields[0]]
+    exit_code = report["readbackExitCode"]
     if type(exit_code) is not int or exit_code != 0:
         raise ValueError(f"Unsuccessful capture process: {exit_code}")
     if report["loader"]["log"] != LOGS[backend]:
@@ -197,16 +194,14 @@ def verify(directory, recipe_path, *, execution=None, strict=False):
         if validation["mode"] != MODES[backend] or validation["status"] != "passed":
             raise ValueError(f"Expected passing {MODES[backend]} validation")
         strict = True
-    # Ordinary historical exports can consist of just the manifest and arrays.
-    if strict or "readbackExitCode" in report or log.exists():
-        text = log.read_text(encoding="utf-8", errors="replace")
-        check_teardown(text)
-        if strict:
-            observed = validation_evidence(backend, text)
-            if observed != validation:
-                raise ValueError(observed.get("error", "Recorded validation differs from the native log"))
-        elif backend == "vulkan":
-            check_diagnostics(text)
+    text = log.read_text(encoding="utf-8", errors="replace")
+    check_teardown(text)
+    if strict:
+        observed = validation_evidence(backend, text)
+        if observed != validation:
+            raise ValueError(observed.get("error", "Recorded validation differs from the native log"))
+    elif backend == "vulkan":
+        check_diagnostics(text)
 
     previous = 0
     for frame, step in zip(report["frames"], recipe["steps"]):

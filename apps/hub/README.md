@@ -59,13 +59,6 @@ still leaves the setup available. Startup never launches the saved application a
 An unreadable or incompatible settings file is preserved. Move it aside to start fresh.
 Window placement lasts only for the current session.
 
-A version 1 file containing a retired `clear`, `triangle` or `menu` launch is
-read-only for the session. A retired selection cannot run or copy a replacement
-command. Explicitly select a Viewer or Console task to continue. Other favorites
-and adapter choices remain available. To resume saving, back up the file and
-remove the retired entries or move the file aside before restarting Hub.
-See [Running Origo checks](../../TESTING.md) for standalone graphics checks.
-
 Breakpoints in Hub and Viewer work in one process on one thread. Each window owns
 its graphics device and finishes teardown before the next window starts. The log numbers
 each run. A target startup failure returns to the Hub after successful cleanup. A failed

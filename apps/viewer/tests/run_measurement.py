@@ -54,12 +54,8 @@ MISSING = {"not-built", "unsupported", "rejected", "budget-full", "pending-at-cu
 CLOCK_FIELDS = {"stage", "validBits", "ticksPerSecond", "nanosecondsPerTick", "upperBoundNs"}
 
 
-def native_definitions(host, version):
-    """Independent catalog of the two hosts. Lookup by key, never by registration order."""
-    if host == "sandbox":
-        return {key: ("sandbox", 1, "scope" if scope else "count", "tick" if scope else "draws")
-                for scope, names in ((True, "operation record submit ui"), (False, "draws output.draws"))
-                for key in names.split()}
+def native_definitions(version):
+    """Independent catalog of Viewer definitions. Lookup by key, never by registration order."""
     scopes = {"viewer": "operation scene output edit wait poll ui", "render": "freeze build compile",
               "rendergraph": "record submit"}
     catalog = {key: (owner, 1, "scope", "tick") for owner, names in scopes.items() for key in names.split()}
@@ -121,7 +117,7 @@ def verify_source(header, rows, version):
             and ("host" in header) == (version > 1) and ("requireGpu" in header) == (version == 1),
             "inconsistent schema or integer encoding")
     require((host, event) in {("viewer", "courtyard-benchmark"), ("viewer", "viewer-window"),
-                              ("sandbox", "sandbox-window"), ("fixture", "controlled")}
+                              ("fixture", "controlled")}
             and (version != 1 or event == "courtyard-benchmark"), "unknown measurement source")
     if host == "fixture":
         require(device == {"backend": "controlled"} and workload == {"event": "controlled"},
@@ -132,11 +128,9 @@ def verify_source(header, rows, version):
     require(backend in ("vulkan", "d3d12") and text(adapter["name"]) and text(device["configuration"])
             and device["binding"] == ("VulkanMutableV1" if vulkan else "D3d12DirectV1"),
             "incomplete device description")
-    if host == "viewer":
-        require(device["event"] == "device" and text(device["profile"])
-                and (text(adapter.get("uuid")) or text(adapter.get("luid"))), "missing adapter identity")
-    driver = ("driverVersionRaw" if vulkan else "driverVersion") if host == "viewer" else (
-        "Driver version (raw)" if vulkan else "Driver version")
+    require(device["event"] == "device" and text(device["profile"])
+            and (text(adapter.get("uuid")) or text(adapter.get("luid"))), "missing adapter identity")
+    driver = "driverVersionRaw" if vulkan else "driverVersion"
     require(text(adapter["details"][driver]), "missing driver version")
     if event == "courtyard-benchmark":
         require("firstMember" not in workload and not WINDOW_CONDITIONS.intersection(workload)
@@ -149,37 +143,32 @@ def verify_source(header, rows, version):
             and bool(number(workload["firstWarmup"])) == bool(header["warmed"])
             and (not rows or number(workload["firstWarmup"]) < number(workload["firstMember"])),
             "incorrect window boundary")
-    if host == "sandbox":
-        require("vsyncRequested" not in workload and workload["case"] in ("Clear", "Triangle", "Graph diagnostics")
-                and header["anchor"] != "scene-submission" and not header["requireWork"],
-                "wrong sandbox plan")
-    else:
-        window_conditions(workload)
-        if "framePacing" in workload:
-            period = frame_period_ns(workload["targetHz"])
-            for i, row in enumerate(rows):
-                require("hostStartNs" in row, "missing window operation origin")
-                interval = row["hostIntervalNs"]
-                if interval is None:
-                    # Warm-up is recorded in the same uninterrupted measurement.
-                    require(not i and not header["warmed"], "missing interval after a recorded operation")
-                else:
-                    require(number(interval) >= period, "early window operation")
-        require(workload["scene"] in ("courtyard", "raster-fixture")
-                and header["anchor"] != "independent-graph"
-                and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
-                and workload["inspection"] in ("None", "Statistics", "Detailed")
-                and (workload["inspection"] != "None" or workload["capacity"] is None)
-                and (not header["requireWork"] or (workload["inspection"] != "None"
-                                                  and number(workload["workBudgetBytes"]))),
-                "wrong viewer window plan")
-        number(workload["startSequence"])
+    window_conditions(workload)
+    if "framePacing" in workload:
+        period = frame_period_ns(workload["targetHz"])
+        for i, row in enumerate(rows):
+            require("hostStartNs" in row, "missing window operation origin")
+            interval = row["hostIntervalNs"]
+            if interval is None:
+                # Warm-up is recorded in the same uninterrupted measurement.
+                require(not i and not header["warmed"], "missing interval after a recorded operation")
+            else:
+                require(number(interval) >= period, "early window operation")
+    require(workload["scene"] in ("courtyard", "raster-fixture")
+            and header["anchor"] != "independent-graph"
+            and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
+            and workload["inspection"] in ("None", "Statistics", "Detailed")
+            and (workload["inspection"] != "None" or workload["capacity"] is None)
+            and (not header["requireWork"] or (workload["inspection"] != "None"
+                                              and number(workload["workBudgetBytes"]))),
+            "wrong viewer window plan")
+    number(workload["startSequence"])
     return host
 
 
 def verify_dictionary(entries, host, version):
     require(isinstance(entries, list) and (entries or host == "fixture"), "missing dictionary")
-    catalog = None if host == "fixture" else native_definitions(host, version)
+    catalog = None if host == "fixture" else native_definitions(version)
     seen = set()
     types = []
     for entry in entries:
@@ -195,7 +184,7 @@ def verify_dictionary(entries, host, version):
                     "incompatible definition")
             types.append(entry["type"])
         else:
-            # The two original hosts only wrote unsigned counters and CPU tick scopes.
+            # Earlier schemas only wrote unsigned counters and CPU tick scopes.
             require(not {"type", "kind", "aggregation"}.intersection(entry), "mixed dictionary schemas")
             types.append("ticks" if entry["unit"] == "tick" else "uint64")
         if catalog is not None:
@@ -634,7 +623,7 @@ def verify_identity(row, header, ids, points, version, host):
     return operation
 
 
-def verify_native_member(row, header, host, version):
+def verify_native_member(row, header, version):
     definitions = header["definitions"]
     workload = header["workload"]
     scene, output = row["sceneGraph"], row["outputGraph"]
@@ -653,40 +642,33 @@ def verify_native_member(row, header, host, version):
             require("barriers" in graph, "missing command counts")
     if version == 3:
         require(row["sampling"] == {"scopes": True, "counters": True}, "wrong host sampling")
-    if host == "sandbox":
-        require(row["scene"] == row["sequence"] == "0" and row["work"]["state"] == "not-selected"
-                and row["workload"].startswith(workload["case"] + " / ")
-                and (not row["valid"] or (counters["draws"] == row["draws"]
-                                          and ("output.draws" in counters) == bool(number(output["point"])))),
-                "wrong independent graph or workload")
-    else:
-        if number(scene["point"]):
-            require(number(row["scene"]) and number(row["sequence"]) and number(row["color"]),
-                    "missing viewer publication")
-            if row["valid"]:
-                require(counters["raster.draws"] == row["draws"] and counters["raster.triangles"] == row["triangles"]
-                        and counters["publication.uploadBytes"] == row["tableBytes"], "wrong viewer totals")
-            if version == 3:
-                work = row["work"]
-                require(work["detailed"] == (workload["inspection"] == "Detailed")
-                        and work["frustumCulling"] == (workload["inspection"] != "None")
-                        and (work["state"] == "not-selected") == (workload["inspection"] == "None"),
-                        "work selection disagrees with the measurement")
-                if work["capacity"] is not None or (workload["event"] == "viewer-window"
-                                                    and workload["inspection"] != "None"):
-                    require(work["capacity"] == workload["capacity"], "wrong work capacity")
-        for graph, channel in ((scene, "graph"), (output, "output")):
-            if not number(graph["point"]) or not row["valid"]:
-                continue
-            if version == 3:
-                require(graph["barriers"]["recorded"] == counters[channel + ".barriers"],
-                        "wrong recorded barrier count")
-                if channel == "graph":
-                    require(graph["barriers"]["base"] == counters["graph.baseBarriers"]
-                            and graph["barriers"]["resolved"] == counters["graph.resolvedBarriers"],
-                            "wrong barrier plan")
-            if graph["state"] == "available" and graph.get("actual", header["mode"]) == "all":
-                require(len(graph["passes"]) == number(counters[channel + ".passes"]), "missing pass")
+    if number(scene["point"]):
+        require(number(row["scene"]) and number(row["sequence"]) and number(row["color"]),
+                "missing viewer publication")
+        if row["valid"]:
+            require(counters["raster.draws"] == row["draws"] and counters["raster.triangles"] == row["triangles"]
+                    and counters["publication.uploadBytes"] == row["tableBytes"], "wrong viewer totals")
+        if version == 3:
+            work = row["work"]
+            require(work["detailed"] == (workload["inspection"] == "Detailed")
+                    and work["frustumCulling"] == (workload["inspection"] != "None")
+                    and (work["state"] == "not-selected") == (workload["inspection"] == "None"),
+                    "work selection disagrees with the measurement")
+            if work["capacity"] is not None or (workload["event"] == "viewer-window"
+                                                and workload["inspection"] != "None"):
+                require(work["capacity"] == workload["capacity"], "wrong work capacity")
+    for graph, channel in ((scene, "graph"), (output, "output")):
+        if not number(graph["point"]) or not row["valid"]:
+            continue
+        if version == 3:
+            require(graph["barriers"]["recorded"] == counters[channel + ".barriers"],
+                    "wrong recorded barrier count")
+            if channel == "graph":
+                require(graph["barriers"]["base"] == counters["graph.baseBarriers"]
+                        and graph["barriers"]["resolved"] == counters["graph.resolvedBarriers"],
+                        "wrong barrier plan")
+        if graph["state"] == "available" and graph.get("actual", header["mode"]) == "all":
+            require(len(graph["passes"]) == number(counters[channel + ".passes"]), "missing pass")
     if workload["event"] != "courtyard-benchmark":
         require("hostStartNs" in row and row["presentation"] != "offscreen"
                 and (version < 3 or row["reuseWaitPoint"] == "0")
@@ -821,7 +803,7 @@ def verify_report(document):
         ns, out = (graph_time(g, header, step, pages, version) for g in (scene, output))
         has_work = verify_work_record(work, step, version)
         if host != "fixture":
-            verify_native_member(row, header, host, version)
+            verify_native_member(row, header, version)
         pending += (row["presentation"] == "pending" or
                     any(g["state"] == "pending-at-cutoff" for g in (scene, output, work)))
         missing += ((require_scene and ns is None) or (require_output and out is None)

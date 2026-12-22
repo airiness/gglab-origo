@@ -395,8 +395,7 @@ export error produces a nonzero exit code. A `.partial` file is never a publishe
 The Viewer writes `origo.measurement/3`. The standalone reader also accepts v2
 reports and v1 courtyard reports with the final v1 dictionary. Earlier v1 exports
 without the `ui` scope are rejected as `incomplete host dictionary`.
-For archived `sandbox-window` reports (v2 or v3), use the same `--report` command;
-no Sandbox installation is needed. A verified report prints its member count, stop
+A verified report prints its member count, stop
 reason and success flag. Only success returns 0. A valid partial report returns 1;
 an invalid file returns 1 with a diagnostic on stderr instead of a verified summary.
 

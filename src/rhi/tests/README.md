@@ -126,7 +126,7 @@ teardown and child failures fail the run. Success returns 0, run or file
 errors return 1, and invalid CLI arguments return 2.
 
 `--verify` reads manifest versions 1–3 without an executable, GPU, SDK or
-NumPy. It accepts historical Sandbox captures. Keep the exact recipe bytes
+NumPy. Keep the exact recipe bytes
 that produced the digest; supply `--recipe` for an early `step0-clear/v1`
 file or for DrawTriangle. For example:
 

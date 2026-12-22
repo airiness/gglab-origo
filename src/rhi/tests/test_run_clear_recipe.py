@@ -106,7 +106,6 @@ class RecipeTests(unittest.TestCase):
     def test_legacy_vulkan_schemas_without_backend_or_execution_path(self):
         self.launch(records() + SYNC, "--strict-validation", "--adapter", UUID)
         report = self.report()
-        report["sandboxExitCode"] = report.pop("readbackExitCode")
         del report["executionPath"], report["device"]["executionPath"], report["device"]["backendKind"]
         for version in (1, 2):
             report["schemaVersion"] = version

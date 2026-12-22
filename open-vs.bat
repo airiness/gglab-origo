@@ -38,10 +38,6 @@ if not errorlevel 1 exit /b 0
 if errorlevel 2 set "workspace=viewer"
 
 :selectStudio
-if /i "%workspace%"=="sandbox" (
-    echo The Sandbox workspace is retired. Use all for graphics checks. 1>&2
-    exit /b 2
-)
 if not "%workspace%"=="all" if not "%workspace%"=="viewer" goto usage
 if defined requestedPreset (
     if not "%requestedPreset%"=="windows-vs2026-x64" if not "%requestedPreset%"=="windows-x64" goto usage

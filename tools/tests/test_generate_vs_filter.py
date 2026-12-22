@@ -137,20 +137,17 @@ class TestGenerateVsFilter(unittest.TestCase):
     def test_only_viewer_generates_a_filter(self):
         for suffix in FORMATS:
             solution = self.write_solution(suffix, ALL_PROJECTS)
-            for args in (("all",), ("sandbox",), ("Sandbox",), ("rhi",), ("rendergraph",), ()):
+            for args in (("all",), ("rhi",), ("rendergraph",), ("unknown",), ()):
                 with self.subTest(suffix=suffix, args=args):
                     result = self.run_tool(GENERATOR, solution, *args)
                     self.assertEqual(result.returncode, 2, result.stderr)
-                    if args and args[0].casefold() == "sandbox":
-                        self.assertIn("Sandbox workspace is retired", result.stderr)
-                    else:
-                        self.assertIn("workspace", result.stderr)
+                    self.assertIn("workspace", result.stderr)
                     self.assertFalse(list(solution.parent.glob("*.slnf")))
 
     @unittest.skipUnless(os.name == "nt", "Windows batch launcher")
     def test_launcher_rejects_retired_workspace_before_studio_detection(self):
-        for args in (["sandbox"], ["Sandbox", "--preset", "windows-x64"],
-                     ["rhi"], ["rendergraph", "--preset", "windows-vs2026-x64"]):
+        for args in (["rhi"], ["rendergraph", "--preset", "windows-vs2026-x64"],
+                     ["unknown", "--preset", "windows-x64"]):
             with self.subTest(args=args):
                 result = subprocess.run(
                     ["cmd.exe", "/d", "/c", "open-vs.bat", *args],
@@ -163,8 +160,6 @@ class TestGenerateVsFilter(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("Use all", result.stderr)
-                if args[0].casefold() == "sandbox":
-                    self.assertIn("Sandbox workspace is retired", result.stderr)
 
     @unittest.skipUnless(os.name == "nt", "Windows batch launcher")
     def test_launcher_offers_only_all_and_viewer(self):
@@ -189,7 +184,7 @@ class TestGenerateVsFilter(unittest.TestCase):
                  "Header Verification"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub",)}, "expected app folders"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub", VIEWER, OUTPUT)}, "unexpected test dependency"),
-                ({**ALL_PROJECTS, "apps/sandbox/origo-sandbox.vcxproj": ("Apps/Sandbox",)},
+                ({**ALL_PROJECTS, "apps/extra/origo-extra.vcxproj": ("Apps/Extra",)},
                  "expected app folders"),
             ):
                 with self.subTest(suffix=suffix, diagnostic=diagnostic):
@@ -206,7 +201,7 @@ class TestGenerateVsFilter(unittest.TestCase):
     def test_checker_rejects_incomplete_or_retired_filters(self):
         for suffix in FORMATS:
             solution, viewer = self.generate_workspaces(suffix)
-            for name in ("Sandbox", "RHI", "RenderGraph"):
+            for name in ("RHI", "RenderGraph"):
                 with self.subTest(suffix=suffix, name=name):
                     retired = solution.with_suffix(f".{name}.slnf")
                     retired.write_text("{}", encoding="utf-8")

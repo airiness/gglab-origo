@@ -193,18 +193,8 @@ namespace origo::hub
         }
     }
 
-    void HubUi::Select(const SavedRequest& selection)
+    void HubUi::Select(const Request& request)
     {
-        if (const auto* retired = std::get_if<Retired>(&selection))
-        {
-            ChangeBackend(retired->backend);
-            m_Draft.adapter = retired->adapter;
-            m_RetiredMode = retired->mode;
-            m_NoticeUntil = 0;
-            return;
-        }
-        m_RetiredMode.clear();
-        const auto& request = std::get<Request>(selection);
         ChangeBackend(request.backend);
         m_Draft.choice = request.choice;
         m_Draft.adapter = request.adapter;
@@ -232,12 +222,8 @@ namespace origo::hub
         }
     }
 
-    SavedRequest HubUi::Current() const
+    Request HubUi::Current() const
     {
-        if (!m_RetiredMode.empty())
-        {
-            return Retired{m_RetiredMode, m_Draft.backend, m_Draft.adapter};
-        }
         auto request = m_Draft;
         if (request.choice == Choice::Courtyard && m_Paused)
         {
@@ -273,10 +259,9 @@ namespace origo::hub
             const auto reason = ModeError({choice, m_Draft.backend});
             const bool disabled = !reason.empty() && Available(m_Draft.backend);
             ImGui::BeginDisabled(disabled);
-            if (ImGui::Selectable(title, m_RetiredMode.empty() && m_Draft.choice == choice,
+            if (ImGui::Selectable(title, m_Draft.choice == choice,
                                   ImGuiSelectableFlags_AllowDoubleClick, {width, 26}))
             {
-                m_RetiredMode.clear();
                 m_Draft.choice = choice;
                 launch = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
             }
@@ -311,19 +296,16 @@ namespace origo::hub
             for (size_t i = 0; i < favorites.size(); ++i)
             {
                 const auto& favorite = favorites[i];
-                const auto* request = std::get_if<Request>(&favorite);
-                const auto reason = request ? ModeError(*request) : "This mode is retired.";
+                const auto reason = ModeError(favorite);
                 ImGui::PushID(static_cast<int>(i));
                 const auto label =
-                    request ? std::format("{}{} / {}", reason.empty() ? "" : "! ",
-                                          FavoriteTitle(*request), BackendName(request->backend))
-                            : std::format("Retired: {} / {}", std::get<Retired>(favorite).mode,
-                                          BackendName(std::get<Retired>(favorite).backend));
+                    std::format("{}{} / {}", reason.empty() ? "" : "! ", FavoriteTitle(favorite),
+                                BackendName(favorite.backend));
                 if (ImGui::Selectable(label.c_str(), favorite == current,
                                       ImGuiSelectableFlags_AllowDoubleClick, {0, 26}))
                 {
                     Select(favorite);
-                    launch = request && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                    launch = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                 }
                 if (m_Background)
                 {
@@ -331,7 +313,7 @@ namespace origo::hub
                 }
                 if (ImGui::IsItemHovered())
                 {
-                    Hint(reason.empty() ? MakeCommand(*request, m_Background).Preview() : reason);
+                    Hint(reason.empty() ? MakeCommand(favorite, m_Background).Preview() : reason);
                 }
                 ImGui::PopID();
             }
@@ -364,14 +346,14 @@ namespace origo::hub
             }
         }
 
-        const bool console = m_RetiredMode.empty() && IsConsole(m_Draft.choice);
+        const bool console = IsConsole(m_Draft.choice);
         const float adapterTop = ItemBottom() + 2 * kFieldGap;
         Label(x, adapterTop + 8, console ? "Filter" : "Adapter");
         ImGui::BeginDisabled(!Available(m_Draft.backend));
         constexpr float kRefreshWidth = 78;
         ImGui::SetCursorPos({x + width - kRefreshWidth, adapterTop});
         if (ImGui::Button("Refresh", {kRefreshWidth, 29}) ||
-            (m_RetiredMode.empty() && Available(m_Draft.backend) && m_Draft.adapter && !m_Adapters))
+            (Available(m_Draft.backend) && m_Draft.adapter && !m_Adapters))
         {
             m_Adapters = QueryAdapters(m_Draft.backend);
         }
@@ -486,9 +468,7 @@ namespace origo::hub
 
     void HubUi::ShowStatus(const std::optional<LastRun>& last, float width)
     {
-        std::string text = m_RetiredMode.empty()
-                               ? "Enter to run   /   Double-click a mode or favorite to launch"
-                               : "Choose a Viewer or Console mode to continue.";
+        std::string text = "Enter to run   /   Double-click a mode or favorite to launch";
         ImU32 color = kMuted;
         if (last)
         {
@@ -598,29 +578,25 @@ namespace origo::hub
         const float right = x + span;
         draw.AddRectFilled(At(x - 24, 76), At(right + 24, height - kPaneBottomInset),
                            IM_COL32(30, 36, 47, 255), 10);
-        const bool retired = !m_RetiredMode.empty();
-        const bool viewer = !retired && !IsConsole(m_Draft.choice);
-        const bool console = !retired && IsConsole(m_Draft.choice);
+        const bool console = IsConsole(m_Draft.choice);
+        const bool viewer = !console;
         const auto art = At(right - 60, 118);
         if (viewer)
         {
             DrawCourtyard(draw, art.x, art.y);
         }
-        else if (console)
+        else
         {
             DrawTerminal(draw, art.x, art.y);
         }
-        Label(x, 94, retired ? "RETIRED" : console ? "CONSOLE" : "VIEWER", kGold);
+        Label(x, 94, console ? "CONSOLE" : "VIEWER", kGold);
         Label(x, 113,
-              retired                  ? m_RetiredMode.c_str()
-              : console                ? "GPU adapters"
+              console                  ? "GPU adapters"
               : IsShot(m_Draft.choice) ? "Fixed shot"
                                        : Title(m_Draft.choice),
               kInk, 25);
 
-        ImGui::BeginDisabled(retired);
         const float optionsTop = DeviceFields(x, span) + 2 * kFieldGap;
-        ImGui::EndDisabled();
         float nextRow = optionsTop;
         ImGui::SetCursorPos({x, optionsTop});
         if (viewer && m_Draft.choice == Choice::Courtyard)
@@ -694,12 +670,9 @@ namespace origo::hub
                       : "In the console, type back or exit to return. Ctrl+C cancels.");
         }
 
-        const auto selection = Current();
-        const auto* request = std::get_if<Request>(&selection);
-        const auto command =
-            request ? std::optional{MakeCommand(*request, m_Background)} : std::nullopt;
-        const auto error = command ? ValidateLaunch(*command, m_Adapters)
-                                   : "This mode is retired. Select a Viewer or Console mode.";
+        const auto request = Current();
+        const auto command = MakeCommand(request, m_Background);
+        const auto error = ValidateLaunch(command, m_Adapters);
         const float divider = bottom + 2 * kRowGap;
         const float heading = divider + kRowGap;
         const float previewTop = heading + ImGui::GetTextLineHeightWithSpacing();
@@ -707,7 +680,7 @@ namespace origo::hub
         Label(x, heading, error.empty() ? "COMMAND" : "UNAVAILABLE",
               error.empty() ? kMuted : kGold);
         ImGui::SetCursorPos({x, previewTop});
-        const auto description = error.empty() ? command->Preview() : error;
+        const auto description = error.empty() ? command.Preview() : error;
         const float actionTop = height - kPaneBottomInset - 23 - kActionHeight;
         const float previewBottom = actionTop - kFieldGap;
         draw.PushClipRect(At(x, previewTop), At(right, previewBottom), true);
@@ -715,18 +688,17 @@ namespace origo::hub
                      description.c_str(), nullptr, span);
         draw.PopClipRect();
         ImGui::Dummy({span, std::max(1.0f, previewBottom - previewTop)});
-        RecordControl(retired ? "retired" : error.empty() ? "preview" : "unavailable");
+        RecordControl(error.empty() ? "preview" : "unavailable");
         Hint(description);
 
         auto& favorites = m_Preferences.saved.favorites;
-        const auto favorite =
-            request ? std::find(favorites.begin(), favorites.end(), selection) : favorites.end();
+        const auto favorite = std::find(favorites.begin(), favorites.end(), request);
         const bool selected = favorite != favorites.end();
         ImGui::SetCursorPos({x, actionTop});
         ImGui::BeginDisabled(!error.empty());
         if (ImGui::Button("Copy Command", {122, kActionHeight}))
         {
-            const auto line = command->CopyText(m_Preferences.directory);
+            const auto line = command.CopyText(m_Preferences.directory);
             ImGui::SetClipboardText(line.c_str());
             const auto* copied = ImGui::GetClipboardText();
             m_Notice = copied && line == copied ? "Command copied" : "Clipboard unavailable";
@@ -744,7 +716,7 @@ namespace origo::hub
             }
             else
             {
-                favorites.push_back(selection);
+                favorites.push_back(request);
             }
             m_Preferences.Save();
         }
@@ -765,10 +737,10 @@ namespace origo::hub
         ShowStatus(last, width - 48);
         ImGui::End();
 
-        if (launch && request && error.empty())
+        if (launch && error.empty())
         {
             m_Preferences.saved.otherAdapter = m_OtherAdapter;
-            return *request;
+            return request;
         }
         return {};
     }

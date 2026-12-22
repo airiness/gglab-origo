@@ -24,7 +24,7 @@ def check_applications(source, paths, expected):
 
 
 def check_solution(solution, startup):
-    for name in ("Sandbox", "RHI", "RenderGraph"):
+    for name in ("RHI", "RenderGraph"):
         retired = solution.with_suffix(f".{name}.slnf")
         require(not retired.exists(), f"{retired}: retired filter. Use a clean build directory.")
     if solution.suffix == ".slnx":
