@@ -86,12 +86,19 @@ cannot be saved or the adapter preview fails. Hover a notice for details.
 Run `open-vs.bat all` and `open-vs.bat viewer` with the same VS preset.
 From the repository root, run the matching command below to check both solutions'
 startup projects, header verification folders, Hub dependencies and the Viewer
-filter. Visual Studio can remember a different startup project for each workspace.
+filter. The check also confirms that the [offline capture tools](../../src/devtools/capture/README.md)
+share the **Tools** folder with `origo-shaderc` in the full solutions, that the
+capture library and tests have their own folders, and that building Hub or the
+filtered Viewer keeps the offline tools out. Visual Studio can remember a different
+startup project for each workspace.
 
 ```powershell
 python -B tools/check_vs_workspaces.py build/windows-vs2026-x64/Origo.slnx
 python -B tools/check_vs_workspaces.py build/windows-x64/Origo.sln
 ```
+
+Run `python -B -m unittest tools.tests.test_generate_vs_filter` for the preset,
+launcher and solution fixtures covering both file formats.
 
 The `origo-hub-frame` CTest requires the SPIR-V shader profile and covers keyboard focus,
 copying, concurrent notices, font upload, color versions, presentation, cancellation

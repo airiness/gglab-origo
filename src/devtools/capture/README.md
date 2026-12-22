@@ -7,6 +7,14 @@ subprocesses and needs no checkout, original build, driver, UI or network.
 
 ## Build and test
 
+`ORIGO_BUILD_CAPTURE_IO` defaults to OFF outside the Windows development presets.
+Both `windows-x64` and `windows-vs2026-x64` enable it. In `open-vs.bat all`, find
+`origo-capture` and `origo-capture-reader` next to `origo-shaderc` under **Tools**.
+Building `origo-capture` builds the library under **Engine/DevTools** and generates
+`capture-reader.pyz` alongside the build cache. The test project is under **Tests/DevTools**. The Viewer
+filter follows [Viewer and test dependencies](../../../apps/hub/README.md#verification)
+and leaves the offline tools out.
+
 The C++ library exposes [Package.h](include/origo/capture/Package.h) through
 `origo::capture_io`. It uses the project's pinned nlohmann JSON dependency privately
 and Windows CNG or OpenSSL Crypto for SHA-256. The top-level reader bundle and tests
