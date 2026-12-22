@@ -20,6 +20,7 @@ namespace origo::viewer
     struct WindowConditions;
     class ViewerScene;
 
+    [[nodiscard]] const char* PresentModeName(rhi::PresentMode mode);
     [[nodiscard]] nlohmann::json DescribeWindowConditions(const WindowConditions& conditions);
     [[nodiscard]] const char* PresentName(const OutputSubmission& output);
     void ReportControl(bool diagnostics, const char* name);

@@ -6,7 +6,9 @@ import subprocess
 import sys
 import tempfile
 
-from run_measurement import reject, require, verify
+from run_display_comparison import compare
+from run_measurement import reject, require, verify, window_conditions
+from viewer_test_support import verify_conditions
 
 
 def check_offline(root):
@@ -25,11 +27,29 @@ def check_offline(root):
     fifo = Path(__file__).with_name("viewer-window-fifo-v3.json").resolve()
     window = review(fifo)
     require(window.returncode == 0 and "stop=complete, success=True" in window.stdout
-            and all(field in window.stdout for field in ("framePacing=uncapped", "targetHz=none", "presentMode=fifo")),
+            and all(field in window.stdout for field in ("framePacing=uncapped", "targetHz=none",
+                                                         "vsyncRequested=unknown", "presentMode=fifo")),
             f"lost archived Viewer conditions: {window.stdout} {window.stderr}")
     report = json.loads(fifo.read_bytes())
     reject(report, lambda d: d["header"]["workload"].pop("presentMode"))
     reject(report, lambda d: d["header"]["workload"].update(targetHz=60))
+    reject(report, lambda d: d["header"]["workload"].update(presentMode="immediate"))
+    workload = report["header"]["workload"]
+    for request, mode in (("on", "fifo"), ("off", "immediate")):
+        workload.update(vsyncRequested=request, presentMode=mode)
+        verify(report)
+        require(f"vsyncRequested={request}" in window_conditions(workload), "lost VSync request")
+        for wrong in (None, True, 0, "auto", "ON", "on" if request == "off" else "off"):
+            reject(report, lambda d: d["header"]["workload"].update(vsyncRequested=wrong))
+        for wrong in ("mailbox", "unknown", "fifo" if mode == "immediate" else "immediate"):
+            reject(report, lambda d: d["header"]["workload"].update(presentMode=wrong))
+    for key in ("framePacing", "targetHz", "presentMode", "generation"):
+        workload.pop(key)
+    workload.pop("vsyncRequested")
+    verify(report)
+    reject(report, lambda d: d["header"]["workload"].update(vsyncRequested="on"))
+    require(all(f"{key}=unknown" in window_conditions(workload) for key in
+                ("framePacing", "targetHz", "vsyncRequested", "presentMode")), "invented window defaults")
 
     partial = review(root / "changed.json")
     require(partial.returncode == 1 and "stop=configuration-changed, success=False" in partial.stdout
@@ -50,6 +70,42 @@ def check_offline(root):
     corrupted(lambda d: d["summary"]["sceneNs"].update(p95Operation="0"), "wrong ranked member")
     corrupted(lambda d: d["summary"].update(missingRequired=1), "incorrect coverage or success")
     corrupted(lambda d: d["header"].update(schema="origo.measurement/3"), "kind")
+
+
+def check_live_conditions():
+    # Offline compatibility must not let a new export or a display pair lose its launch conditions.
+    def must_fail(action):
+        try:
+            action()
+        except ValueError:
+            return
+        raise AssertionError("accepted mismatched live window conditions")
+
+    device = {"event": "device", "backend": "d3d12", "adapter": {"luid": "test"}}
+    first = {"generation": 1, "extent": [640, 360], "framePacing": "fixed-rate", "targetHz": 60,
+             "vsyncRequested": "on", "presentMode": "fifo"}
+    second = dict(first, generation=2, extent=[800, 450])
+    off = dict(first, vsyncRequested="off", presentMode="immediate")
+    start = {"event": "measurement-start"}
+    records = [device, dict(device, **first, event="window-conditions"), start,
+               dict(device, **second, event="window-conditions")]
+    verify_conditions(records, None, first)
+    verify_conditions([*records, start], "60", second, vsync="on")
+    must_fail(lambda: verify_conditions(records, None, second))
+    missing = dict(first)
+    missing.pop("vsyncRequested")
+    for bad in (missing, off, dict(first, extent=second["extent"])):
+        must_fail(lambda: verify_conditions(records, None, bad))
+    for change in (off, {"adapter": {}}, {"vsyncRequested": "off"}, {"presentMode": "immediate"}):
+        altered = records[:-1] + [{**records[-1], **change, "generation": 2}]
+        must_fail(lambda: verify_conditions(altered, None))
+    must_fail(lambda: verify_conditions(records, "60", first, vsync="off"))
+    stale = [device, dict(device, **missing, event="window-conditions")]
+    must_fail(lambda: verify_conditions(stale, None))
+    must_fail(lambda: verify_conditions([*records, {"event": "window-presentation-error"}], None))
+    for other in (off, missing, second):
+        pair = [{"header": h, "mode": "H", "metrics": {"uiNs": {"p50": 1}}} for h in (first, other)]
+        must_fail(lambda: compare([pair], "H", "H"))
 
 
 def check(root):
@@ -205,3 +261,4 @@ if __name__ == "__main__":
         subprocess.run([sys.argv[1], directory], check=True)
         check(Path(directory))
         check_offline(Path(directory).resolve())
+        check_live_conditions()

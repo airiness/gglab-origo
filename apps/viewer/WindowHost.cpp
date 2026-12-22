@@ -22,14 +22,32 @@
 #include <algorithm>
 #include <chrono>
 #include <cfloat>
-#include <iostream>
 #include <cstdlib>
+#include <format>
+#include <iostream>
+#include <stdexcept>
 #include <thread>
 
 #include <imgui.h>
 
 namespace origo::viewer
 {
+    rhi::PresentMode WindowConditions::RequestedMode() const
+    {
+        return vsyncRequested ? rhi::PresentMode::Fifo : rhi::PresentMode::Immediate;
+    }
+
+    bool WindowConditions::AcceptSurface(const rhi::SwapchainInfo& next)
+    {
+        if (next.presentMode != RequestedMode() || next.generation <= surface.generation ||
+            !next.extent.width || !next.extent.height)
+        {
+            return false;
+        }
+        surface = next;
+        return true;
+    }
+
     namespace
     {
         using Clock = std::chrono::steady_clock;
@@ -55,17 +73,68 @@ namespace origo::viewer
                                 : ViewerScene::CreateCourtyard(options.animationTime.value_or(0));
         }
 
+        // A failed creation has no actual mode. A failed rebuild must not publish a new one.
+        struct WindowPresentation
+        {
+            WindowConditions conditions;
+            const Json& deviceInfo;
+            app::RunResult& result;
+            bool diagnostics;
+
+            [[noreturn]] void Fail(const std::string& reason) const
+            {
+                result.stage = conditions.surface.generation ? "swapchain rebuild" : "swapchain";
+                if (diagnostics)
+                {
+                    Json record{{"event", "window-presentation-error"},
+                                {"stage", result.stage},
+                                {"backend", deviceInfo.at("backend")},
+                                {"adapter", deviceInfo.at("adapter")},
+                                {"vsyncRequested", conditions.VsyncName()},
+                                {"error", reason}};
+                    if (conditions.surface.generation)
+                    {
+                        record["lastAccepted"] = DescribeWindowConditions(conditions);
+                    }
+                    Emit(record);
+                }
+                throw std::runtime_error(std::format(
+                    "{}: {} on {}, VSync {} (requested {}, last accepted generation {}): {}",
+                    result.stage, result.backend, result.adapter, conditions.VsyncName(),
+                    PresentModeName(conditions.RequestedMode()), conditions.surface.generation,
+                    reason));
+            }
+
+            void Publish(const rhi::SwapchainInfo& info)
+            {
+                if (!conditions.AcceptSurface(info))
+                {
+                    Fail(std::format("unexpected swapchain generation {}: {}x{}, present mode {}",
+                                     info.generation, info.extent.width, info.extent.height,
+                                     PresentModeName(info.presentMode)));
+                }
+                if (diagnostics)
+                {
+                    auto record = DescribeWindowConditions(conditions);
+                    record["event"] = "window-conditions";
+                    record["backend"] = deviceInfo.at("backend");
+                    record["adapter"] = deviceInfo.at("adapter");
+                    Emit(record);
+                }
+            }
+        };
+
         class Host
         {
         public:
             Host(app::Window& window, rhi::Device& device, rhi::Swapchain& swapchain,
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
-                 const ViewOptions& options, [[maybe_unused]] const Json& deviceInfo)
+                 const ViewOptions& options, WindowPresentation& presentation)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
                   m_Output(device, swapchain,
                            [this](const auto& output) { OnOutputSettled(output); }),
-                  m_Diagnostics(options.diagnostics),
-                  m_Conditions{options.pacing, swapchain.GetInfo()}, m_Shot(options.shot),
+                  m_Diagnostics(options.diagnostics), m_Presentation(presentation),
+                  m_Shot(options.shot),
                   m_Ui(m_Shot ? nullptr : std::make_unique<app::ImGuiSession>(device, imgui)),
                   m_Scene(CreateWindowScene(options)),
                   m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
@@ -76,11 +145,12 @@ namespace origo::viewer
                                                               kViewerGeometryStorageBytes,
                                                               options.work.Budget()))),
 #if ORIGO_VIEWER_PROFILING
-                  m_Profiler(device, m_Scene.GetScene(), options, deviceInfo, m_Conditions),
+                  m_Profiler(device, m_Scene.GetScene(), options, presentation.deviceInfo,
+                             presentation.conditions),
 #endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
-                  m_Schedule(m_Conditions.pacing, options.work.pollInterval.value_or(1)),
+                  m_Schedule(presentation.conditions.pacing, options.work.pollInterval.value_or(1)),
                   m_RequestProbe(!options.shot),
                   m_Inspect(options.diagnostics && options.shot.has_value()),
                   m_DirectionalLight(options.courtyard),
@@ -97,7 +167,6 @@ namespace origo::viewer
                     {
                         m_Ui->UploadFont();
                     }
-                    ReportConditions();
                     m_Window.Show();
                     m_Schedule.Reset(Clock::now());
                     while (Pump())
@@ -265,16 +334,6 @@ namespace origo::viewer
                 return m_Schedule.Plan(now, Drawable(), cutoff);
             }
 
-            void ReportConditions() const
-            {
-                if (m_Diagnostics)
-                {
-                    auto record = DescribeWindowConditions(m_Conditions);
-                    record["event"] = "window-conditions";
-                    Emit(record);
-                }
-            }
-
             void Tick()
             {
                 const auto extent = m_Window.GetClientExtent();
@@ -299,8 +358,9 @@ namespace origo::viewer
 
 #if ORIGO_VIEWER_PROFILING
                 // Seal an expired measurement before a poll can deliver late results.
-                m_Profiler.Prepare(m_Conditions, m_WorkEnabled,
-                                   m_MeasurementSurface.Changed(client, m_Conditions.surface,
+                const auto& conditions = m_Presentation.conditions;
+                m_Profiler.Prepare(conditions, m_WorkEnabled,
+                                   m_MeasurementSurface.Changed(client, conditions.surface,
                                                                 m_Output.NeedsRebuild()));
                 const auto* profile = m_Profiler.Recorder();
                 m_Timing.Enable(profile && profile->Enabled());
@@ -411,21 +471,24 @@ namespace origo::viewer
 
             void TryRenderFrame(rhi::Extent2D target)
             {
-                const auto info = m_Swapchain.GetInfo();
-                if (target != info.extent)
+                if (target != m_Presentation.conditions.surface.extent)
                 {
                     m_Output.RequestRebuild();
                 }
                 if (m_Output.NeedsRebuild())
                 {
-                    if (Take(m_Swapchain.Rebuild(target)) == rhi::RebuildStatus::Deferred)
+                    const auto rebuilt = m_Swapchain.Rebuild(target);
+                    if (const auto* error = std::get_if<rhi::RhiError>(&rebuilt))
+                    {
+                        m_Presentation.Fail(rhi::FormatError(*error));
+                    }
+                    if (std::get<rhi::RebuildStatus>(rebuilt) == rhi::RebuildStatus::Deferred)
                     {
                         m_Schedule.RetryRebuild(Clock::now());
                         return;
                     }
+                    m_Presentation.Publish(m_Swapchain.GetInfo());
                     m_Output.OnRebuilt();
-                    m_Conditions.surface = m_Swapchain.GetInfo();
-                    ReportConditions();
                 }
                 auto& queue = m_Device.GetGraphicsQueue();
                 render::SceneExecution* execution = nullptr;
@@ -433,7 +496,7 @@ namespace origo::viewer
                 rendergraph::TimingRequest* timing = nullptr;
                 bool recordScene = false, recordOutput = false;
 #if ORIGO_VIEWER_PROFILING
-                m_MeasurementSurface.generation = m_Swapchain.GetInfo().generation;
+                m_MeasurementSurface.generation = m_Presentation.conditions.surface.generation;
                 auto* profile = m_Profiler.Recorder();
 #endif
                 const auto start = Clock::now();
@@ -441,7 +504,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    m_Profiler.BeginOperation(start, m_Conditions, m_Timing);
+                    m_Profiler.BeginOperation(start, m_Presentation.conditions, m_Timing);
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
@@ -457,7 +520,7 @@ namespace origo::viewer
                 UpdateAnimation();
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
-                auto view = m_Camera.GetView(m_Swapchain.GetInfo().extent);
+                auto view = m_Camera.GetView(m_Presentation.conditions.surface.extent);
                 if (m_DirectionalLight)
                 {
                     view.directionalLight = kCourtyardLight;
@@ -1216,7 +1279,7 @@ namespace origo::viewer
             rhi::Swapchain& m_Swapchain;
             WindowOutput m_Output;
             bool m_Diagnostics;
-            WindowConditions m_Conditions;
+            WindowPresentation& m_Presentation;
             std::optional<CourtyardShot> m_Shot;
             std::unique_ptr<app::ImGuiSession> m_Ui;
             ViewerScene m_Scene;
@@ -1290,14 +1353,25 @@ namespace origo::viewer
     {
         result.stage = "swapchain";
         const auto extent = window.GetClientExtent();
-        auto swapchain = Take(rhi::Swapchain::Create(device, device.GetGraphicsQueue(), surface,
-                                                     {{extent.width, extent.height}}));
+        WindowPresentation presentation{{options.pacing, options.vsync.value_or(true)},
+                                        deviceInfo,
+                                        result,
+                                        options.diagnostics};
+        auto created = rhi::Swapchain::Create(
+            device, device.GetGraphicsQueue(), surface,
+            {{extent.width, extent.height}, presentation.conditions.RequestedMode()});
+        if (const auto* error = std::get_if<rhi::RhiError>(&created))
+        {
+            presentation.Fail(rhi::FormatError(*error));
+        }
+        auto& swapchain = std::get<rhi::Swapchain>(created);
         try
         {
+            presentation.Publish(swapchain.GetInfo());
             result.stage = "window";
             const auto imgui = options.shot ? std::vector<std::byte>{}
                                             : app::ReadImGuiShader(imguiShader, "Viewer");
-            Host(window, device, swapchain, sceneShaders, imgui, options, deviceInfo).Run();
+            Host(window, device, swapchain, sceneShaders, imgui, options, presentation).Run();
         }
         catch (...)
         {

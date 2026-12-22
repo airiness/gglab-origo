@@ -10,27 +10,30 @@
 
 namespace origo::viewer
 {
+    const char* PresentModeName(rhi::PresentMode mode)
+    {
+        switch (mode)
+        {
+        case rhi::PresentMode::Fifo:
+            return "fifo";
+        case rhi::PresentMode::Mailbox:
+            return "mailbox";
+        case rhi::PresentMode::Immediate:
+            return "immediate";
+        }
+        return "unknown";
+    }
+
     nlohmann::json DescribeWindowConditions(const WindowConditions& conditions)
     {
         using Json = nlohmann::json;
-        const auto& [pacing, surface] = conditions;
+        const auto& pacing = conditions.pacing;
+        const auto& surface = conditions.surface;
         const bool fixed = pacing.pacing == app::FramePacing::FixedRate;
-        const char* present = "unknown";
-        switch (surface.presentMode)
-        {
-        case rhi::PresentMode::Fifo:
-            present = "fifo";
-            break;
-        case rhi::PresentMode::Mailbox:
-            present = "mailbox";
-            break;
-        case rhi::PresentMode::Immediate:
-            present = "immediate";
-            break;
-        }
         return {{"framePacing", fixed ? "fixed-rate" : "uncapped"},
                 {"targetHz", fixed ? Json(pacing.targetHz) : Json(nullptr)},
-                {"presentMode", present},
+                {"vsyncRequested", conditions.VsyncName()},
+                {"presentMode", PresentModeName(surface.presentMode)},
                 {"generation", surface.generation},
                 {"extent", {surface.extent.width, surface.extent.height}}};
     }

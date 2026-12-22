@@ -25,30 +25,39 @@ def verify_device(device, backend, adapter):
         "window ran on a different backend or adapter")
 
 
-def expected_conditions(window_fps):
+def expected_conditions(window_fps, vsync=None):
     hz = None if window_fps == "uncapped" else int(window_fps or 60)
-    return {"framePacing": "uncapped" if hz is None else "fixed-rate",
-            "targetHz": hz, "presentMode": "fifo"}
+    request = "on" if vsync is None else vsync
+    require(request in ("on", "off"), "invalid VSync request")
+    return {"framePacing": "uncapped" if hz is None else "fixed-rate", "targetHz": hz,
+            "vsyncRequested": request, "presentMode": "fifo" if request == "on" else "immediate"}
 
 
-def verify_conditions(records, window_fps, workload=None):
-    expected = expected_conditions(window_fps)
-    surfaces = {}
-    generation = 0
+def verify_conditions(records, window_fps, workload=None, *, vsync=None):
+    # Fresh diagnostics and exports cannot use the offline reader's legacy exceptions.
+    expected = expected_conditions(window_fps, vsync)
+    device, = [row for row in records if row["event"] == "device"]
+    active = None
+    at_start = None
     for row in records:
+        if row["event"] == "window-presentation-error":
+            raise ValueError(f"failed window presentation: {row}")
         if row["event"] == "window-conditions":
-            require(row["generation"] > generation and expected.items() <= row.items(),
+            generation = active[0] + 1 if active else 1
+            require(type(row["generation"]) is int and row["generation"] == generation
+                    and expected.items() <= row.items()
+                    and row.get("adapter") == device["adapter"] and row.get("backend") == device["backend"],
                     f"incorrect window conditions: {row}")
-            generation = row["generation"]
-            surfaces[generation] = row["extent"]
+            active = generation, row["extent"]
         elif row["event"] == "window-output":
-            require(row["generation"] == generation and surfaces.get(generation) == row["extent"],
-                    "output does not match the active surface")
-    require(surfaces, "missing window conditions")
+            require(active == (row["generation"], row["extent"]), "output does not match the active surface")
+        elif row["event"] == "measurement-start":
+            # A resize may already have published a new surface by the time the report is exported.
+            at_start = active
+    require(active, "missing window conditions")
     if workload is not None:
-        require(expected.items() <= workload.items()
-                and surfaces.get(workload["generation"]) == workload["extent"],
-                "window report differs from launch or diagnostics")
+        require(expected.items() <= workload.items() and at_start == (workload["generation"], workload["extent"]),
+                "window report differs from launch or the surface at measurement start")
 
 
 def add_work_options(parser, fixed_shots=False):

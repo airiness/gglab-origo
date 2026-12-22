@@ -40,8 +40,8 @@ def summarize(rows):
                ("eventWaits", "eventWaitNs", "frameChecks", "frameNotReady", "presentRetries", "pollCalls")}}
 
 
-def check(records, fps):
-    verify_conditions(records, fps)
+def check(records, fps, vsync=None):
+    verify_conditions(records, fps, vsync=vsync)
     device, = [r for r in records if r["event"] == "device"]
     surface, = [r for r in records if r["event"] == "window-conditions"]
     require(surface["generation"] == 1, "expected an uninterrupted first-generation window")
@@ -129,6 +129,8 @@ def run(args):
                "--courtyard", "--animation-time", "0", "--profile-window", "cpu"]
     if args.window_fps:
         command.extend(("--window-fps", args.window_fps))
+    if args.vsync is not None:
+        command.extend(("--vsync", args.vsync))
     log = output / "native.log"
     moves = []
     with log.open("wb") as writer, log.open("rb") as stream:
@@ -159,13 +161,14 @@ def run(args):
                 child.wait()
     require(moves and moves[0][0] < MOVING and moves[-1][0] >= MOVING + MEMBERS,
             "pointer traffic did not span the moving sample")
-    result = check(driver.records, args.window_fps)
+    result = check(driver.records, args.window_fps, args.vsync)
     verify_device(result["device"], args.backend, args.adapter)
     result.update(command=command, sha256=artifact_hashes(viewer, overlay=True), moves=moves)
     if args.reference:
         verify_reference(result, json.loads(args.reference.read_bytes()))
     (output / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    print(args.backend, args.window_fps or "default", result["checked"], "intervals verified,",
+    print(args.backend, args.window_fps or "default", result["conditions"]["presentMode"],
+          result["checked"], "intervals verified,",
           len(moves), "pointer messages posted")
 
 
@@ -177,4 +180,5 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--reference", type=Path, help="match the deployment and workload of a pacing summary.json")
     parser.add_argument("--window-fps", choices=("30", "60", "uncapped"))
+    parser.add_argument("--vsync", choices=("on", "off"))
     run(parser.parse_args())

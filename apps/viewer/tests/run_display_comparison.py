@@ -10,7 +10,7 @@ import statistics
 import subprocess
 import time
 
-from run_measurement import frame_period_ns
+from run_measurement import WINDOW_CONDITIONS, frame_period_ns
 from viewer_test_support import (
     PREFIX, artifact_hashes, expected_conditions, measurement_environment, require, verify_device,
 )
@@ -46,8 +46,13 @@ def compare(blocks, a, b):
         return {"ns": right - left, "percent": 100 * (right - left) / left if left else None}
 
     pairs = []
+    reference = blocks[0][0]["header"]
+    fields = WINDOW_CONDITIONS | {"extent"}
     for block in blocks:
         pair = [r for r in block if r["mode"] in (a, b)]
+        require(all(key in reference and key in run["header"] and run["header"][key] == reference[key]
+                    for run in pair for key in fields),
+                "cannot pair different window conditions")
         for x, y in zip(pair[::2], pair[1::2]):
             first = x["mode"] == a
             left, right = (x, y) if first else (y, x)
@@ -125,7 +130,7 @@ def run(args):
     root.mkdir(parents=True, exist_ok=False)
     viewer = args.viewer.resolve()
     env = measurement_environment()
-    conditions = expected_conditions(args.window_fps)
+    conditions = expected_conditions(args.window_fps, args.vsync)
     plan = {**conditions, "backend": args.backend, "adapter": args.adapter,
             "viewer": artifact_hashes(viewer, overlay=True),
             "validation": "off", "seed": SEED, "pilot": CALIBRATION, "blocks": BLOCKS,
@@ -146,6 +151,8 @@ def run(args):
                        "--measure-display", MODES[mode]]
             if args.window_fps is not None:
                 command.extend(("--window-fps", args.window_fps))
+            if args.vsync is not None:
+                command.extend(("--vsync", args.vsync))
             start = time.monotonic()
             with path.open("wb") as log:
                 subprocess.run(command, env=env, cwd=root, stdout=log, stderr=subprocess.STDOUT,
@@ -174,5 +181,6 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--window-fps", help="Viewer limit in Hz or uncapped for every run")
+    parser.add_argument("--vsync", choices=("on", "off"), help="Viewer presentation for every run")
     parser.add_argument("--output", type=Path, required=True)
     run(parser.parse_args())

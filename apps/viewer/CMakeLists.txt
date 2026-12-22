@@ -271,6 +271,7 @@ endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-arguments-tests tests/WindowArgumentsTests.cpp)
+    target_compile_definitions(origo-viewer-window-arguments-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-window-arguments-tests PRIVATE origo::viewer)
     if(ORIGO_ENABLE_D3D12)
         origo_deploy_agility_sdk(origo-viewer-window-arguments-tests)

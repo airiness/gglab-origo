@@ -9,6 +9,11 @@ namespace origo::viewer
     struct WindowConditions
     {
         app::FramePacerDesc pacing;
-        rhi::SwapchainInfo surface;
+        bool vsyncRequested = true;
+        rhi::SwapchainInfo surface{};
+
+        [[nodiscard]] const char* VsyncName() const { return vsyncRequested ? "on" : "off"; }
+        [[nodiscard]] rhi::PresentMode RequestedMode() const;
+        [[nodiscard]] bool AcceptSurface(const rhi::SwapchainInfo& next);
     };
 }

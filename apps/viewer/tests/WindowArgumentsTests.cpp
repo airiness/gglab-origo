@@ -31,6 +31,43 @@ try
     Check({"viewer"}, true);
     Check({"viewer", "--window-fps", "30", "--raster-fixture"}, true);
     Check({"viewer", "--courtyard-shot", "overview", "--window-fps", "uncapped"}, true);
+    for (const auto* vsync : {"on", "off"})
+    {
+        Check({"viewer", "--vsync", vsync}, true);
+        Check({"viewer", "--window-fps", "60", "--vsync", vsync, "--courtyard"}, true);
+        Check({"viewer", "--vsync", vsync, "--window-fps", "uncapped", "--raster-fixture"}, true);
+        Check({"viewer", "--courtyard-shot", "overview", "--vsync", vsync}, true);
+        Check({"viewer", "--vsync", vsync, "--vsync", vsync}, false);
+        Check({"viewer", "--measure-display", "hidden", "--vsync", vsync}, ORIGO_VIEWER_PROFILING);
+        Check({"viewer", "--vsync", vsync, "--measure-display", "compact", "--raster-fixture"},
+              false);
+        for (const auto* action :
+             {"--help", "--list-adapters", "--offscreen-check", "--world-check"})
+        {
+            Check({"viewer", action, "--vsync", vsync}, false);
+            Check({"viewer", "--vsync", vsync, action}, false);
+        }
+        Check({"viewer", "--vsync", vsync, "--profile-offscreen", "off"}, false);
+        Check({"viewer", "--courtyard-shot", "overview", "--capture-offscreen", "out.ppm",
+               "--vsync", vsync},
+              false);
+        Check({"viewer", "--vsync", vsync, "--benchmark-offscreen", "2", "1", "1080",
+               "--courtyard-shot", "overview"},
+              false);
+        Check({"viewer", "--courtyard-shot", "overview", "--benchmark-profile", "graph", "2", "1",
+               "1080", "--vsync", vsync},
+              false);
+        Check({"viewer", "--vsync", vsync, "--courtyard-shot", "overview", "--measure-offscreen",
+               "cpu", "2", "1", "1080", "out.json"},
+              false);
+    }
+    Check({"viewer", "--vsync"}, false);
+    Check({"viewer", "--vsync", "on", "--vsync", "off"}, false);
+    Check({"viewer", "--vsync", "off", "--vsync", "on"}, false);
+    for (const auto* value : {"", "0", "1", "auto", "ON", "Off", "false", "--courtyard"})
+    {
+        Check({"viewer", "--vsync", value}, false);
+    }
     Check({"viewer", "--window-fps"}, false);
     Check({"viewer", "--window-fps", "60", "--window-fps", "uncapped"}, false);
     Check({"viewer", "--window-fps", "60", "--window-fps", "60"}, false);

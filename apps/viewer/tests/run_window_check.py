@@ -12,7 +12,7 @@ import time
 from courtyard_reference import AMBER, FIXED, INSTANCES, verify_pose
 from viewer_test_support import (
     PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
-    verify_conditions, verify_work, work_options, work_request,
+    verify_conditions, verify_device, verify_work, work_options, work_request,
 )
 from tools.win32_window import MK_LBUTTON, Win32Window
 from tools.window_checks import WindowDriver
@@ -577,7 +577,7 @@ class Driver(WindowDriver):
         require([r["sequence"] for r in rows] == [s + 1 for s in starts],
                 "measurement skipped its first eligible operation")
 
-    def check_measurement(self, backend, cwd, output, window_fps):
+    def check_measurement(self, backend, cwd, output, window_fps, vsync):
         from run_measurement import verify, window_negatives
 
         self.wait("Viewer window", self.window.find)
@@ -613,15 +613,10 @@ class Driver(WindowDriver):
             doc["members"].reverse()
             verify(doc)
             workload = header["workload"]
-            verify_conditions(self.records, window_fps, workload)
-            # A resize can already have rebuilt the swapchain by the time we export.
-            index = max(i for i, e in enumerate(self.records) if e["event"] == "measurement-start")
-            surface = next(e for e in reversed(self.records[:index]) if e["event"] == "window-conditions")
-            require(workload["generation"] == surface["generation"] and workload["extent"] == surface["extent"],
-                    "export used the window at review time")
+            verify_conditions(self.records, window_fps, workload, vsync=vsync)
             require(header["schema"] == "origo.measurement/3" and summary["stop"] == stop and header["host"] == "viewer"
                     and header["workload"]["event"] == "viewer-window"
-                    and header["device"]["backend"] == backend
+                    and header["device"] == self.event("device")
                     and int(header["run"]) == receipt["run"]
                     and int(header["cutoff"]) == receipt["cutoff"]
                     and header["attempts"] == receipt["attempts"]
@@ -897,6 +892,8 @@ def run(args):
     command.extend(work_options(args))
     if args.window_fps is not None:
         command.extend(("--window-fps", args.window_fps))
+    if args.vsync is not None:
+        command.extend(("--vsync", args.vsync))
     if args.courtyard or args.profiler_graphs or args.profiler_measure or args.profiler_start:
         command.extend(("--animation-time", "0"))
         if args.profiler_graphs:
@@ -914,14 +911,16 @@ def run(args):
                 if args.profiler_start:
                     driver.check_measurement_start(args.backend)
                 elif args.profiler_measure:
-                    driver.check_measurement(args.backend, Path(cwd), output, args.window_fps)
+                    driver.check_measurement(args.backend, Path(cwd), output, args.window_fps, args.vsync)
                 elif args.profiler_graphs:
                     driver.check_profile_graphs(args.backend)
                 elif args.profiler:
                     driver.check_profiler(args.backend)
                 else:
                     driver.drive(args.backend, args.courtyard, args.geometry_work)
-                verify_conditions(driver.records, args.window_fps)
+                if args.adapter:
+                    verify_device(driver.event("device"), args.backend, args.adapter)
+                verify_conditions(driver.records, args.window_fps, vsync=args.vsync)
                 delivered = verify_work(driver.records, args.geometry_work)
                 if args.courtyard:
                     verify_interactive_work(driver.records, delivered)
@@ -963,6 +962,7 @@ def main():
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
     parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped")
+    parser.add_argument("--vsync", choices=("on", "off"))
     add_work_options(parser)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--courtyard", action="store_true", help="verify the default First World courtyard")

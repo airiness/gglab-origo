@@ -16,6 +16,7 @@ namespace origo::viewer
     {
 #if ORIGO_VIEWER_WINDOW
         app::FramePacerDesc pacing;
+        std::optional<bool> vsync;
 #endif
         bool diagnostics = false;
         bool courtyard = true;

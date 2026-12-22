@@ -1,5 +1,6 @@
 #include "WindowProfile.h"
 #include "ViewerDiagnostics.h"
+#include "WindowDiagnostics.h"
 #include "WindowOutput.h"
 #include "WindowTiming.h"
 
@@ -24,6 +25,9 @@ namespace origo::viewer
                             : "Uncapped"),
           m_Measurement(deviceInfo, options.work, options.courtyard, options.diagnostics)
     {
+        // The host rejects replacements with a different mode before recording resumes.
+        m_PacingLabel += std::format("   VSync {}   Present {}", conditions.VsyncName(),
+                                     PresentModeName(conditions.surface.presentMode));
         if (!options.profile.empty())
         {
             CreateProfile(options.profile);
