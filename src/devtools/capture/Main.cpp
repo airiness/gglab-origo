@@ -53,6 +53,17 @@ int main(int argc, char** argv)
                               << " " << item.artifact << " offset=" << frame->offsetBytes
                               << " pitch=" << frame->rowPitchBytes << " pixels=" << pixels << '\n';
                 }
+                else if (const auto* frozen = std::get_if<ArchivedExecution>(&item.description))
+                {
+                    const auto& row = frozen->row.submission;
+                    std::cout << item.id << " operation=" << row.primary.id.operation
+                              << " submission=" << row.primary.id.submission
+                              << " point=" << row.primary.id.point << " output="
+                              << (row.output ? std::to_string(row.output->id.submission) : "none")
+                              << " work=" << (row.counts ? "available" : "unavailable")
+                              << " items=" << frozen->items.size()
+                              << " profile=" << (frozen->row.profile ? "summary" : "none") << '\n';
+                }
                 else if (const auto* work = std::get_if<DetailedWork>(&item.description))
                 {
                     std::cout << item.id << " " << item.artifact << " shot=" << work->shot

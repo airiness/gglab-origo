@@ -40,4 +40,7 @@ namespace origo::capture::detail
     [[nodiscard]] Json DescribeMeasurement(Package& package);
     [[nodiscard]] std::vector<Artifact> LoadDetailed(const std::filesystem::path& source);
     [[nodiscard]] Json DescribeDetailed(Package& package);
+    [[nodiscard]] Artifact EncodeSnapshot(const ExecutionSnapshot& snapshot);
+    [[nodiscard]] Artifact LoadSnapshot(const std::filesystem::path& source);
+    [[nodiscard]] Json DescribeSnapshot(Package& package);
 }

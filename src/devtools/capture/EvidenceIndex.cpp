@@ -1,4 +1,5 @@
 #include <origo/capture/EvidenceIndex.h>
+#include "RetentionStore.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -76,7 +77,7 @@ namespace origo::capture
         }
     }
 
-    EvidenceIndex::EvidenceIndex(uint64_t run, IndexBudget budget)
+    EvidenceIndex::EvidenceIndex(uint64_t run, IndexBudget budget, RetentionBudget retention)
         : m_Run(run), m_RecordCapacity(budget.records), m_ChangeCapacity(budget.changes),
           m_PayloadSlots(budget.payloadSlots), m_ItemsPerSlot(budget.itemsPerSlot)
     {
@@ -107,6 +108,11 @@ namespace origo::capture
         m_Usage.reservedPayloadBytes = budget.payloadSlots * m_ItemsPerSlot * sizeof(WorkItem);
         // Fixed arrays avoid container growth and alignment padding charged by
         // some vector implementations for larger allocations.
+        if (retention.holds || retention.versions || retention.readers || retention.itemsPerHold ||
+            retention.bytes)
+        {
+            m_Retention.reset(new detail::Retention(m_Run, retention));
+        }
         m_Entries = std::make_unique<Entry[]>(m_RecordCapacity);
         m_Changes = std::make_unique<IndexChange[]>(m_ChangeCapacity);
         if (m_PayloadSlots)
@@ -150,7 +156,7 @@ namespace origo::capture
         return const_cast<Entry*>(std::as_const(*this).Locate(id));
     }
 
-    const Evidence* EvidenceIndex::Find(GraphId primary) const noexcept
+    const IndexedEvidence* EvidenceIndex::Find(GraphId primary) const noexcept
     {
         const auto* entry = Locate(primary);
         return entry ? &entry->evidence : nullptr;
@@ -168,7 +174,7 @@ namespace origo::capture
         change = {++m_Position, operation, kind};
     }
 
-    void EvidenceIndex::Release(Entry& entry) noexcept
+    void EvidenceIndex::ReleasePayload(Entry& entry) noexcept
     {
         if (entry.slot != SIZE_MAX)
         {
@@ -194,13 +200,13 @@ namespace origo::capture
             auto& expired = m_Entries[m_First];
             m_Usage.evictedThrough = expired.evidence.submission.primary.id.operation;
             Notify(m_Usage.evictedThrough, ChangeKind::Evicted);
-            Release(expired);
+            ReleasePayload(expired);
             m_First = (m_First + 1) % m_RecordCapacity;
             --m_Usage.records;
             ++m_Usage.evicted;
         }
         auto& entry = m_Entries[(m_First + m_Usage.records) % m_RecordCapacity];
-        entry = {Evidence{row}};
+        entry = {IndexedEvidence{row}};
         ++m_Usage.records;
         m_Usage.peakRecords = std::max(m_Usage.peakRecords, m_Usage.records);
         Notify(id.operation, ChangeKind::Published);
@@ -237,7 +243,7 @@ namespace origo::capture
                 return;
             }
             const auto old = operation(*slot);
-            Release(**slot);
+            ReleasePayload(**slot);
             Notify(old, ChangeKind::Updated);
         }
         entry.slot = static_cast<size_t>(slot - owners.begin());
@@ -251,12 +257,24 @@ namespace origo::capture
                                std::optional<std::span<const WorkItem>> prefix) noexcept
     {
         auto* entry = Locate(row.primary.id);
-        if (!entry || !Consistent(row) || !Advances(entry->evidence.submission, row) ||
-            (prefix && (!row.counts || entry->evidence.submission.work != Delivery::Pending ||
+        const auto* original = entry         ? &entry->evidence.submission
+                               : m_Retention ? m_Retention->Find(row.primary.id)
+                                             : nullptr;
+        if (!original || !Consistent(row) || !Advances(*original, row) ||
+            (prefix && (!row.counts || original->work != Delivery::Pending ||
                         (row.counts->effective <= m_ItemsPerSlot &&
                          row.counts->effective != prefix->size()))))
         {
             return Reject();
+        }
+        if (m_Retention)
+        {
+            m_Retention->Update(row, prefix);
+        }
+        if (!entry)
+        {
+            Notify(row.primary.id.operation, ChangeKind::HeldUpdate);
+            return true;
         }
         entry->evidence.submission = row;
         if (prefix)
@@ -270,9 +288,23 @@ namespace origo::capture
     bool EvidenceIndex::SetProfile(GraphId primary, std::optional<ProfileSummary> summary) noexcept
     {
         auto* entry = Locate(primary);
-        if (!entry || (summary && (!summary->generation || !summary->position)))
+        if (summary && (!summary->generation || !summary->position))
         {
             return Reject();
+        }
+        if (!entry)
+        {
+            if (!summary || !m_Retention || !m_Retention->Find(primary))
+            {
+                return Reject();
+            }
+            // A source can publish the immutable summary after live eviction.
+            // Never replace the original projection kept by an older Hold.
+            if (m_Retention->Link(primary, *summary))
+            {
+                Notify(primary.operation, ChangeKind::HeldUpdate);
+            }
+            return true;
         }
         auto& link = entry->evidence.profile;
         if (link == summary)
@@ -285,6 +317,10 @@ namespace origo::capture
             return Reject();
         }
         link = summary;
+        if (m_Retention && summary)
+        {
+            m_Retention->Link(primary, *summary);
+        }
         Notify(primary.operation, ChangeKind::Updated);
         return true;
     }
@@ -299,7 +335,8 @@ namespace origo::capture
         Notify(0, ChangeKind::ProfileGap);
     }
 
-    BrowsePage EvidenceIndex::Browse(BrowseCursor cursor, std::span<Evidence> rows) const noexcept
+    BrowsePage EvidenceIndex::Browse(BrowseCursor cursor,
+                                     std::span<IndexedEvidence> rows) const noexcept
     {
         const auto cutoff = cursor.cutoff;
         BrowsePage page{{}, cursor, m_Usage.evictedThrough};

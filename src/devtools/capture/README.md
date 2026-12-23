@@ -14,8 +14,8 @@ For the CPU checks alone, run from the repository root in a fresh build director
 
 ```powershell
 cmake -S . -B build/submissions -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_CAPTURE_IO=OFF -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/submissions --config Release --target origo-submission-tests origo-evidence-index-tests all_verify_interface_header_sets
-ctest --test-dir build/submissions -C Release -R '^origo-capture-(submission|history)$' --output-on-failure --no-tests=error
+cmake --build build/submissions --config Release --target origo-submission-tests origo-evidence-index-tests origo-retention-tests all_verify_interface_header_sets
+ctest --test-dir build/submissions -C Release -R '^origo-capture-(submission|history|retention)$' --output-on-failure --no-tests=error
 ```
 
 ## Live evidence index
@@ -45,10 +45,36 @@ visible Profiler summaries at a publication boundary. Source generation and posi
 identify a publication or a marked recovery cutoff. The host forwards the original
 Work, presentation and timing results once. Queries never poll, submit or request data.
 
+## Hold and Freeze
+
+Configure a separate `RetentionBudget` when constructing the live index. The default
+leaves retention disabled. `Hold(primary, {first, count})` selects one visible execution
+and at most that many Detailed keys starting at a zero-based offset. The default
+selection retains only the summary. A Hold accepts the original deliveries after
+live eviction. It never restores the live row or starts another observation.
+
+At a host boundary, finish projecting the available source changes before calling
+`Freeze(key)`. Each successful call returns a move-only [reader](include/origo/capture/Retention.h)
+with its own immutable version. Later deliveries change only the Hold. Call `Share()`
+to give another reader the same version. Each reader costs one credit. Versions
+share the selected payload. Keep a reader alive while borrowing its fields or
+item span. Call `Release(key)` when done receiving deliveries, including on errors.
+Readers remain valid after the Hold and index are gone.
+
+- The preallocated pool limits Hold slots, immutable versions, reader credits,
+  items per Hold and total storage. Active bytes count a reserved selection once
+  and each occupied version once. The last reader of a shared range returns the
+  slot. Releasing credits makes storage reusable inside the pool.
+- Inspect `HoldResult::failure` or `SnapshotReader::Failure()` for a disabled pool,
+  an invalid or expired identity, an oversized range or temporarily busy storage.
+- Link the exporting host to `origo::capture_io` separately. Pass a live reader's
+  `*reader` to `StagedPackage::StageSnapshot` and publish with `Publish()`. Staging
+  copies all selected data. The caller can then release the reader before publishing.
+
 ## Offline capture packages
 
 Use `origo-capture` to archive a published measurement window, Viewer Detailed delivery
-or two-clear RHI run.
+or two-clear RHI run. Use the C++ staging API for a frozen execution.
 Take the directory and `capture-reader.pyz` to a machine with Python 3.8 or newer.
 The reader uses the standard
 library and the bundled measurement, courtyard, Vulkan, D3D12 and teardown checks. It launches no
@@ -79,6 +105,12 @@ ctest --test-dir build/archive -C Release -L capture --output-on-failure --no-te
 Core exercises the production exporter with controlled native records, cancellation,
 an altered staged file, an existing destination, two independent readers, wrong references,
 malformed and rehashed data, the maximum 64-bit completion point and a genuine pixel failure.
+
+To test frozen executions, enable both Capture options and build `origo-snapshot-tests`
+and `origo-retention-tests` along with the CPU test targets above. With a windowed Viewer,
+also build `origo-viewer-window-tests`. Run `ctest -R '^origo-capture-(retention|snapshot.*)$'`
+with the build directory and configuration. The tests exit the producer, relocate
+each package and check both readers, including altered links with updated digests.
 
 `origo-capture-relocation` runs without a backend. It moves passing and failing packages of
 all three profiles out of the producer tree, removes their sources and checks both readers.
@@ -217,6 +249,25 @@ native diagnostics. Omit `--strict-validation` to allow an explicitly unchecked 
 
 `origo.capture/1` uses `manifest.json` as its only entry. Each import receives a
 fresh 128-bit package ID. The profile fixes the inventory and the cutoff domain.
+
+### `execution-snapshot/1`
+
+One `origo.execution/1` artifact in `execution.json` records a native Run, an
+`evidence-position` cutoff, primary graph identity, optional publication, optional
+output with the original producer and color, acquisition skip, presentation, timing
+origins and Work. IDs and cursor positions are decimal strings. The embedded field
+dictionary specifies nanoseconds and the four unsigned 32-bit Work key components.
+A linked profile contains summary values, generation, publication or recovery
+position and the source cutoff. No raw measurement samples or replay inputs are
+implied. Different packages may describe the same operation at different cutoffs.
+
+`first` and `limit` select the intersection with the original effective prefix.
+The archive accepts up to 1,024 selected items and 256 KiB of snapshot metadata.
+An available empty list is `[]`. Missing items are `null` with a separate payload
+state. Pending Work has no counts. A successful standalone read verifies structure
+and relationships even if some deliveries were pending at the cutoff. Use
+`origo-capture inspect PACKAGE` for a summary or
+`python -I -B -S capture-reader.pyz PACKAGE` for all selected fields.
 
 ### `measurement-window/1`
 

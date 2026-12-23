@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/capture/Submission.h>
+#include <origo/capture/Retention.h>
 
 #include <cstddef>
 #include <memory>
@@ -8,38 +8,6 @@
 
 namespace origo::capture
 {
-    // A copy of one key in the original compact list. No GPU ABI or native handles.
-    struct WorkItem
-    {
-        uint32_t instanceSlot, sectionIndex, instanceGeneration, geometryGeneration;
-        bool operator==(const WorkItem&) const = default;
-    };
-
-    enum class PayloadState
-    {
-        Absent,
-        Available,
-        Expired,
-        TooLarge
-    };
-
-    // The source position identifies the publication (or a recovery cutoff), never
-    // a location in the investigation's change stream.
-    struct ProfileSummary
-    {
-        uint64_t generation, position, step, draws, triangles;
-        bool valid;
-        bool recovered = false;
-        bool operator==(const ProfileSummary&) const = default;
-    };
-
-    struct Evidence
-    {
-        Submission submission;
-        std::optional<ProfileSummary> profile{};
-        PayloadState payload = PayloadState::Absent;
-    };
-
     struct IndexBudget
     {
         size_t records, changes, summaryBytes;
@@ -59,7 +27,8 @@ namespace origo::capture
         Published,
         Updated,
         Evicted,
-        ProfileGap
+        ProfileGap,
+        HeldUpdate
     };
 
     // A notification invalidates the previous live view. Resolve the current row by
@@ -121,7 +90,14 @@ namespace origo::capture
     class EvidenceIndex
     {
     public:
-        EvidenceIndex(uint64_t run, IndexBudget budget);
+        EvidenceIndex(uint64_t run, IndexBudget budget, RetentionBudget retention = {});
+        [[nodiscard]] HoldResult Hold(GraphId primary, WorkRange selection = {}) noexcept;
+        [[nodiscard]] bool Release(HoldKey key) noexcept;
+        [[nodiscard]] SnapshotReader Freeze(HoldKey key) const noexcept;
+        [[nodiscard]] RetentionUsage Retained() const noexcept;
+        // Delivery adapters also match a retained operation outside the live ring.
+        [[nodiscard]] const Submission* Tracked(GraphId primary) const noexcept;
+        void ProfileThrough(uint64_t generation, uint64_t position) noexcept;
         EvidenceIndex(const EvidenceIndex&) = delete;
         EvidenceIndex& operator=(const EvidenceIndex&) = delete;
         [[nodiscard]] const IndexUsage& Usage() const noexcept { return m_Usage; }
@@ -138,9 +114,9 @@ namespace origo::capture
                                       std::optional<ProfileSummary> summary) noexcept;
         void ProfileGap() noexcept;
 
-        [[nodiscard]] const Evidence* Find(GraphId primary) const noexcept;
+        [[nodiscard]] const IndexedEvidence* Find(GraphId primary) const noexcept;
         [[nodiscard]] BrowsePage Browse(BrowseCursor cursor,
-                                        std::span<Evidence> rows) const noexcept;
+                                        std::span<IndexedEvidence> rows) const noexcept;
         [[nodiscard]] ChangePage Changes(IndexCursor after, std::span<IndexChange> changes,
                                          std::optional<IndexCursor> cutoff = {}) const noexcept;
         // An available empty list returns zero. A missing list or invalid offset returns nullopt.
@@ -150,7 +126,7 @@ namespace origo::capture
     private:
         struct Entry
         {
-            Evidence evidence;
+            IndexedEvidence evidence;
             size_t slot = SIZE_MAX;
         };
         [[nodiscard]] const Entry& At(size_t ordinal) const noexcept;
@@ -158,7 +134,7 @@ namespace origo::capture
         [[nodiscard]] const Entry* Locate(GraphId id) const noexcept;
         bool Reject() noexcept;
         void Notify(uint64_t operation, ChangeKind kind) noexcept;
-        void Release(Entry& entry) noexcept;
+        void ReleasePayload(Entry& entry) noexcept;
         void Store(Entry& entry, std::span<const WorkItem> items) noexcept;
         uint64_t m_Run, m_Position = 0;
         size_t m_First = 0, m_RecordCapacity, m_ChangeCapacity, m_PayloadSlots, m_ItemsPerSlot;
@@ -167,5 +143,6 @@ namespace origo::capture
         std::unique_ptr<IndexChange[]> m_Changes;
         std::unique_ptr<Entry*[]> m_Owners;
         std::unique_ptr<WorkItem[]> m_Work;
+        detail::RetentionOwner m_Retention;
     };
 }

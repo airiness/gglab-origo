@@ -17,7 +17,17 @@ namespace origo::viewer
     class WindowCapture
     {
     public:
-        explicit WindowCapture(const rhi::Queue& queue);
+        explicit WindowCapture(const rhi::Queue& queue, size_t records = 64);
+        [[nodiscard]] capture::HoldResult Hold(capture::GraphId id,
+                                               capture::WorkRange range = {}) noexcept
+        {
+            return m_Index.Hold(id, range);
+        }
+        [[nodiscard]] capture::SnapshotReader Freeze(capture::HoldKey key) const noexcept
+        {
+            return m_Index.Freeze(key);
+        }
+        [[nodiscard]] bool Release(capture::HoldKey key) noexcept { return m_Index.Release(key); }
         using Record = capture::Submission;
 
         [[nodiscard]] const capture::EvidenceIndex& History() const noexcept { return m_Index; }

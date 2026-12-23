@@ -15,6 +15,7 @@ from courtyard_reference import FIXED, INSTANCES, SHOTS, verify_courtyard_data
 from d3d12_diagnostics import d3d12_evidence
 from rhi_diagnostics import check_teardown
 import run_measurement
+import verify_snapshot
 from vulkan_layers import check_diagnostics, check_layers
 from work_reference import (
     ARRAYS, CHECK_FIELDS, ITEM_FIELDS, POSITIONS, verify_details, verify_projection,
@@ -512,6 +513,15 @@ def main():
             stage = "measurement"
             result = verify_measurement(args.directory, manifest)
             passed = result["success"]
+        elif manifest["profile"] == "execution-snapshot/1":
+            if args.strict_validation:
+                parser.error("--strict-validation applies to offscreen-clear/1 only")
+            stage = "snapshot"
+            roles = (("execution", "execution.json", verify_snapshot.SCHEMA, MAX_METADATA_BYTES),)
+            snapshot = decode(inventory(args.directory, manifest, roles)["execution"])
+            result = verify_snapshot.verify(snapshot, manifest, same)
+            # Missing deliveries at a valid cutoff are facts, not corrupted evidence.
+            passed = True
         elif manifest["profile"] == "viewer-detailed/1":
             if args.strict_validation:
                 parser.error("--strict-validation applies to offscreen-clear/1 only")

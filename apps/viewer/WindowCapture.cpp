@@ -18,9 +18,10 @@ namespace origo::viewer
         // Diagnostic history keeps a short execution window and a smaller cache of prefixes.
         constexpr size_t kPrefixItems = 64;
         constexpr size_t kPrefixSlots = 8;
-        constexpr capture::IndexBudget kIndexBudget{
-            64,           256,          64 * 1024,
-            kPrefixSlots, kPrefixItems, kPrefixSlots * kPrefixItems * sizeof(capture::WorkItem)};
+        constexpr capture::RetentionBudget kRetention{4, 8, 16, kPrefixItems, 16 * 1024};
+        constexpr size_t kChanges = 256;
+        constexpr size_t kSummaryBytes = 64 * 1024;
+        constexpr size_t kPrefixBytes = kPrefixSlots * kPrefixItems * sizeof(capture::WorkItem);
 
         capture::Publication Origin(const render::ScenePublishReceipt& receipt) noexcept
         {
@@ -77,8 +78,11 @@ namespace origo::viewer
         }
     }
 
-    WindowCapture::WindowCapture(const rhi::Queue& queue)
-        : m_Queue(queue), m_Ids(app::NewExecutionRun()), m_Index(m_Ids.Run(), kIndexBudget)
+    WindowCapture::WindowCapture(const rhi::Queue& queue, size_t records)
+        : m_Queue(queue), m_Ids(app::NewExecutionRun()),
+          m_Index(m_Ids.Run(),
+                  {records, kChanges, kSummaryBytes, kPrefixSlots, kPrefixItems, kPrefixBytes},
+                  kRetention)
     {
     }
 
@@ -121,7 +125,7 @@ namespace origo::viewer
                                std::optional<std::span<const capture::WorkItem>> prefix) noexcept
     {
         // An older, evicted operation can still settle once via Drain.
-        if (m_Index.Find(row.primary.id) && !m_Index.Update(row, prefix))
+        if (m_Index.Tracked(row.primary.id) && !m_Index.Update(row, prefix))
         {
             ++m_Rejected;
         }
@@ -290,7 +294,7 @@ namespace origo::viewer
             const auto head = history.Head();
             const auto& use = history.Usage();
             Json rows = Json::array();
-            std::array<capture::Evidence, 8> batch{};
+            std::array<capture::IndexedEvidence, 8> batch{};
             capture::BrowseCursor cursor{head};
             for (;;)
             {

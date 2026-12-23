@@ -10,6 +10,9 @@
 #include "../WindowSchedule.h"
 #if ORIGO_VIEWER_CAPTURE
 #include "../WindowCapture.h"
+#ifdef ORIGO_TEST_SNAPSHOT_IO
+#include <origo/capture/Package.h>
+#endif
 #endif
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
@@ -946,6 +949,152 @@ namespace origo::viewer
         }
 
 #if ORIGO_VIEWER_CAPTURE
+        enum class SnapshotOrder
+        {
+            TimingFirst,
+            WorkFirst,
+            WorkBeforeEviction
+        };
+
+        using SnapshotPair = std::array<capture::SnapshotReader, 2>;
+
+        SnapshotPair CheckSnapshotOrder(const render::SceneShaderArtifacts& shaders,
+                                        SnapshotOrder order)
+        {
+            ObservationSequence run(shaders);
+            constexpr uint32_t kOneVisible = 1;
+            WindowCapture capture(run.queue, kOneVisible);
+            run.capture = &capture;
+            run.history.SetCapture(&capture);
+            run.output.SetCapture(&capture);
+#if ORIGO_VIEWER_PROFILING
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph",
+                                                          0, ViewerProfile::kDefaultBudget,
+                                                          kOneVisible, &capture);
+#endif
+            const auto sync = [&]
+            {
+#if ORIGO_VIEWER_PROFILING
+                capture.SyncProfile(run.profile->Records());
+#endif
+            };
+            const auto gpu = [&]
+            {
+#if ORIGO_VIEWER_PROFILING
+                run.profile->CollectGpu();
+#endif
+                sync();
+            };
+            const auto work = [&]
+            {
+                run.session->PollInto(run.observations);
+                Require(run.observations.geometryWork.size() == 1,
+                        "expected one ready Work result");
+#if ORIGO_VIEWER_PROFILING
+                run.profile->Receive(run.observations);
+#endif
+                DispatchObservations(std::move(run.observations), &run.history,
+                                     [](auto&&) { throw std::runtime_error("unexpected probe"); });
+                sync();
+            };
+            const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted, true);
+            sync();
+            const auto& history = capture.History();
+            std::array<capture::IndexedEvidence, 1> rows{};
+            Require(history.Browse({history.Head()}, rows).written == 1,
+                    "missing skipped execution");
+            const auto id = rows[0].submission.primary.id;
+            const auto held = capture.Hold(id, {0, 8});
+            Require(held && id.point == a.receipt.point.GetValue(), "wrong retained submission");
+            run.fixture.Complete(a.receipt.point);
+            if (order == SnapshotOrder::WorkFirst)
+            {
+                work();
+            }
+            else
+            {
+                gpu();
+            }
+            auto first = capture.Freeze(held.key);
+            Require(first && first->row.submission.skipped == capture::AcquireSkip::NotReady &&
+                        !first->row.submission.output,
+                    "first snapshot invented an output");
+            const auto initial = first->row.submission;
+            if (order == SnapshotOrder::WorkBeforeEviction)
+            {
+                work();
+            }
+            const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+            sync();
+            Require(!history.Find(id) && history.Tracked(id), "Hold pinned the live slot");
+            if (order == SnapshotOrder::TimingFirst)
+            {
+                work();
+            }
+            if (order == SnapshotOrder::WorkFirst)
+            {
+                gpu();
+            }
+            auto second = capture.Freeze(held.key);
+            Require(second && first->cutoff < second->cutoff && initial == first->row.submission &&
+                        initial.counts.has_value() == (order == SnapshotOrder::WorkFirst) &&
+                        second->row.submission.primary.id == id && !second->row.submission.output &&
+                        second->row.submission.skipped == capture::AcquireSkip::NotReady &&
+                        second->row.submission.counts == capture::WorkCounts{25, 0} &&
+                        second->row.payload == capture::PayloadState::Available &&
+                        second->items.empty() && capture.Release(held.key) && !history.Tracked(id),
+                    "late delivery crossed versions");
+#if ORIGO_VIEWER_PROFILING
+            Require(initial.primary.nanoseconds.has_value() ==
+                            (order != SnapshotOrder::WorkFirst) &&
+                        second->row.submission.primary.nanoseconds && first->row.profile &&
+                        second->row.profile == first->row.profile &&
+                        second->profileCutoff >= first->profileCutoff,
+                    "missing held timing or summary");
+#else
+            Require(!initial.primary.nanoseconds && !second->row.submission.primary.nanoseconds &&
+                        !first->row.profile && !second->row.profile,
+                    "invented a profile");
+#endif
+            run.fixture.Complete(*b.output.point);
+            run.Poll();
+            sync();
+            size_t settled = 0;
+            capture.Drain([&](const auto&) { ++settled; });
+            Require(settled == 2 && !capture.Rejected() && run.session->Close().canDestroy &&
+                        !run.fixture.HasBackendViolations(),
+                    "snapshot changed settlement");
+            return {std::move(first), std::move(second)};
+        }
+
+        void CheckSnapshots(const render::SceneShaderArtifacts& shaders,
+                            [[maybe_unused]] const char* destination)
+        {
+            for (auto order : {SnapshotOrder::TimingFirst, SnapshotOrder::WorkFirst,
+                               SnapshotOrder::WorkBeforeEviction})
+            {
+                auto pair = CheckSnapshotOrder(shaders, order);
+                Require(pair[0]->row.submission.primary.id == pair[1]->row.submission.primary.id,
+                        "snapshot depended on a closed host");
+#ifdef ORIGO_TEST_SNAPSHOT_IO
+                if (destination)
+                {
+                    const std::filesystem::path root(destination);
+                    const auto scenario = order == SnapshotOrder::TimingFirst ? "timing"
+                                          : order == SnapshotOrder::WorkFirst ? "work"
+                                                                              : "early";
+                    for (size_t i = 0; i < pair.size(); ++i)
+                    {
+                        const auto directory = root / (std::string(scenario) + (i ? "-b" : "-a"));
+                        const auto staged =
+                            capture::StagedPackage::StageSnapshot(*pair[i], directory);
+                        staged.Publish();
+                    }
+                }
+#endif
+            }
+        }
+
         void CheckSubmissionEvidence(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
@@ -1032,7 +1181,7 @@ namespace origo::viewer
             Require(rows.size() == 3 && !evidence.Rejected() && run.session->Close().canDestroy &&
                         !run.history.PendingCount() && !run.fixture.HasBackendViolations(),
                     "lost or duplicated submission evidence");
-            std::array<capture::Evidence, 3> indexed{};
+            std::array<capture::IndexedEvidence, 3> indexed{};
             const auto& index = evidence.History();
 #if ORIGO_VIEWER_PROFILING
             const auto delivered = index.Head();
@@ -2241,6 +2390,15 @@ namespace origo::viewer
 int main(int argc, char** argv)
 try
 {
+#ifdef ORIGO_TEST_SNAPSHOT_IO
+    if (argc == 4 && std::string_view(argv[2]) == "--snapshots")
+    {
+        const auto fixtures = origo::viewer::SceneShaders::Load(
+            argv[1], true, origo::render::GeometryWorkInspection::Detailed);
+        origo::viewer::CheckSnapshots(fixtures.GetArtifacts(), argv[3]);
+        return 0;
+    }
+#endif
     origo::core::Require(argc == 2, "expected the scene shader directory");
     if (std::string_view(argv[1]) == "--instance-identity")
     {
@@ -2265,6 +2423,7 @@ try
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_CAPTURE
     origo::viewer::CheckSubmissionEvidence(shaders.GetArtifacts());
+    origo::viewer::CheckSnapshots(shaders.GetArtifacts(), nullptr);
 #endif
 #if ORIGO_VIEWER_PROFILING
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());

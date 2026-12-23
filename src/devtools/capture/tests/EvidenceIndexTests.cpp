@@ -31,7 +31,7 @@ namespace
         Require(page.next.position == 1 && page.cutoff == cutoff && page.more &&
                     change.front().operation == 436,
                 "missing first page");
-        std::array<Evidence, 2> rows{};
+        std::array<IndexedEvidence, 2> rows{};
         auto scan = index.Browse({cutoff}, std::span{rows}.first(1));
         Require(scan.written == 1 && scan.more && rows[0].submission.primary.id == a.primary.id,
                 "wrong first execution");

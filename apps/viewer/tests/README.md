@@ -45,6 +45,28 @@ The controlled test checks graph ownership, color reuse after output completion,
 source eviction, generation changes, lost updates, recovery and wrong identities.
 Run the CPU history tests for filtered paging, out-of-order results and byte limits.
 
+## Frozen execution handoff
+
+With Capture enabled, the window settlement fixture holds a scene whose acquisition
+returned `NotReady`. A second view evicts it from a one-entry live history. The fixture
+alternates GPU timing and Work delivery and checks that the earlier version never
+acquires later results or an output. It also runs without Profiler support.
+
+Enable `ORIGO_BUILD_CAPTURE_IO` as well to write both versions from the controlled
+host. The test executable links the archive library. The production Viewer keeps
+its existing dependencies. To keep the six packages for inspection, use a fresh
+directory in a Develop build.
+
+```powershell
+$dir = New-Item -ItemType Directory "$build/held-executions"
+& "$build/Develop/origo-viewer-window-tests.exe" "$build/Develop/shaders/SceneShaders" --snapshots $dir.FullName
+python -I -B -S "$build/capture-reader.pyz" "$dir/timing-a"
+python -I -B -S "$build/capture-reader.pyz" "$dir/timing-b"
+```
+
+The [archive checks](../../../src/devtools/capture/README.md#hold-and-freeze)
+also cover nonempty ranges, independent graphs, relocation and tampered origins.
+
 ## Window and offscreen checks
 
 The window checker uses the two-instance fixture to drive the camera and property controls, compare

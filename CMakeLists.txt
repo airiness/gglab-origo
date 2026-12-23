@@ -127,6 +127,7 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 option(ORIGO_BUILD_VIEWER "Build the standalone Origo reference viewer" OFF)
+option(ORIGO_BUILD_CAPTURE_IO "Build offline evidence package tools" OFF)
 option(ORIGO_BUILD_CAPTURE "Build in-process submission correlation for diagnostic hosts" OFF)
 include(CMakeDependentOption)
 cmake_dependent_option(ORIGO_BUILD_VIEWER_WINDOW "Include the interactive Viewer and its UI"
@@ -196,7 +197,6 @@ if(ORIGO_BUILD_VIEWER)
 endif()
 
 # Register the optional cross-process handoff test only when its producer exists.
-option(ORIGO_BUILD_CAPTURE_IO "Build offline evidence package tools" OFF)
 add_subdirectory(src/devtools/capture)
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING

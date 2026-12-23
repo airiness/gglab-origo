@@ -1,5 +1,7 @@
 #pragma once
 
+#include <origo/capture/ExecutionSnapshot.h>
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -89,13 +91,21 @@ namespace origo::capture
         std::uint32_t droppedCount;
     };
 
+    struct ArchivedExecution
+    {
+        IndexedEvidence row;
+        uint64_t profileCutoff;
+        WorkRange selection;
+        std::vector<WorkItem> items;
+    };
+
     struct Evidence
     {
         std::string id;
         std::string target;
         std::string artifact;
         EvidenceState state;
-        std::variant<ClearReadback, FrozenMeasurement, DetailedWork> description;
+        std::variant<ClearReadback, FrozenMeasurement, DetailedWork, ArchivedExecution> description;
     };
 
     struct Artifact
@@ -141,6 +151,8 @@ namespace origo::capture
         StageMeasurement(const std::filesystem::path& source,
                          const std::filesystem::path& destination);
         [[nodiscard]] static StagedPackage StageDetailed(const std::filesystem::path& source,
+                                                         const std::filesystem::path& destination);
+        [[nodiscard]] static StagedPackage StageSnapshot(const ExecutionSnapshot& snapshot,
                                                          const std::filesystem::path& destination);
         void Publish() const;
 

@@ -24,7 +24,7 @@ namespace origo::app
             const auto& graph = sample.sceneGraph.id;
             const capture::GraphId id{sample.key.run, sample.key.operation, graph.graph,
                                       graph.submission, graph.point};
-            const auto* entry = m_Index.Find(id);
+            const auto* entry = m_Index.Tracked(id);
             if (!entry)
             {
                 // Outside our window or never submitted. A conflicting primary at
@@ -32,7 +32,7 @@ namespace origo::app
                 const auto range = m_Index.Head({id.operation, id.operation});
                 return !m_Index.Browse({range}, {}).more;
             }
-            const auto& row = entry->submission;
+            const auto& row = *entry;
             const auto& output = sample.outputGraph.id;
             const auto publication =
                 sample.scene ? std::optional{capture::Publication{sample.scene, sample.sequence,
@@ -66,6 +66,7 @@ namespace origo::app
                     ++rejected;
                 }
             }
+            m_Index.ProfileThrough(head.generation, head.position);
             m_Cursor = head;
             return rejected;
         };
@@ -107,6 +108,7 @@ namespace origo::app
                 m_Cursor.position = change.position;
             }
         }
+        m_Index.ProfileThrough(head.generation, head.position);
         return 0;
     }
 }
