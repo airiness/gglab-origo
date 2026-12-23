@@ -45,6 +45,34 @@ The controlled test checks graph ownership, color reuse after output completion,
 source eviction, generation changes, lost updates, recovery and wrong identities.
 Run the CPU history tests for filtered paging, out-of-order results and byte limits.
 
+## One-shot Work
+
+A Capture-enabled window accepts `--capture-work-once N` with
+`--capture-submissions` and Statistics. N is a positive, one-based view attempt.
+This explicitly loads the Detailed programs at startup and uses the normal
+Detailed budget unless overridden. Only the selected attempt may upgrade.
+A skip, refusal or failure never moves the request to a later view. The
+`work-once` event on close includes the decision, original operation, successful
+binding if any, and the validated effective prefix. Closing before the selected
+attempt reports `not-reached`.
+
+The checker flag below selects attempt 2. It compares every delivered mode and
+the one-shot list with the original Work, submission and output evidence.
+Use a fresh output directory for each adapter, backend and build.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer origo-viewer-window-tests origo-observation-tests
+ctest --test-dir $build -C Develop -R '^origo-(capture-observation|viewer-window-settlement)$' --no-tests=error --output-on-failure
+python -B apps/viewer/tests/run_window_check.py --viewer "$build/Develop/origo-viewer.exe" --backend vulkan --capture-submissions --courtyard --geometry-work auto --capture-work-once --output "$build/window-once"
+python -B apps/viewer/tests/run_window_check.py --viewer "$build/Develop/origo-viewer.exe" --backend vulkan --capture-submissions --courtyard --geometry-work auto --capture-work-once --work-budget 96 --output "$build/window-over-limit"
+```
+
+The second run must keep Statistics throughout. Repeat the first run without
+`--capture-work-once` as the ordinary startup control. The controlled window
+test checks actual dispatches and buffer copy ranges on resident courtyard
+geometry, injects a final companion refusal and receiver allocation failures,
+and withholds Poll after GPU completion to verify temporary pressure.
+
 ## Frozen execution handoff
 
 With Capture enabled, the window settlement fixture holds a scene whose acquisition

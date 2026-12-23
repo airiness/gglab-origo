@@ -5,7 +5,10 @@
 
 #include <origo/app/ExecutionRun.h>
 
+#include <origo/core/Require.h>
+
 #include <algorithm>
+#include <chrono>
 
 namespace origo::viewer
 {
@@ -26,6 +29,97 @@ namespace origo::viewer
         capture::Publication Origin(const render::ScenePublishReceipt& receipt) noexcept
         {
             return {receipt.sceneId, receipt.sequence, receipt.revision};
+        }
+
+        uint64_t ObservationTime() noexcept
+        {
+            return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                             std::chrono::steady_clock::now().time_since_epoch())
+                                             .count());
+        }
+
+        capture::Decision Admission(render::WorkAdmission admission)
+        {
+            using enum render::WorkAdmission;
+            switch (admission)
+            {
+            case Available:
+                return capture::Decision::Granted;
+            case NotLoaded:
+                return capture::Decision::NotLoaded;
+            case Busy:
+                return capture::Decision::Busy;
+            case OverLimit:
+                return capture::Decision::OverLimit;
+            case Unsupported:
+                return capture::Decision::Unsupported;
+            }
+            return capture::Decision::Unsupported;
+        }
+
+        Json DescribeItems(std::span<const capture::WorkItem> keys)
+        {
+            auto list = Json::array();
+            for (const auto& key : keys)
+            {
+                list.push_back({{"instanceSlot", key.instanceSlot},
+                                {"sectionIndex", key.sectionIndex},
+                                {"instanceGeneration", key.instanceGeneration},
+                                {"geometryGeneration", key.geometryGeneration}});
+            }
+            return list;
+        }
+
+        Json DescribeOnce(const capture::WorkObservation& once, const capture::WorkJob& job)
+        {
+            using enum capture::Decision;
+            const auto reason = [&]()
+            {
+                switch (job.work)
+                {
+                case Granted:
+                    return "granted";
+                case WrongTarget:
+                    return "wrong-target";
+                case Conflict:
+                    return "conflict";
+                case Locked:
+                    return "locked";
+                case NotLoaded:
+                    return "not-loaded";
+                case Unsupported:
+                    return "unsupported";
+                case OverLimit:
+                    return "over-limit";
+                case Busy:
+                    return "busy";
+                case AllocationFailed:
+                    return "allocation-failed";
+                case Expired:
+                    return "expired";
+                case Cancelled:
+                    return "cancelled";
+                case Failed:
+                    return "failed";
+                case Unknown:
+                    return "unknown";
+                }
+                return "unknown";
+            };
+            const auto& graph = once.Bound();
+            const auto prefix = once.Items(job.demand.reader);
+            return {{"event", "work-once"},
+                    {"run", once.Target().run},
+                    {"operation", once.Target().operation},
+                    {"reader", job.demand.reader},
+                    {"capacity", once.Target().capacity},
+                    {"decision", reason()},
+                    {"requiredBytes", once.Bytes() ? Json(once.Bytes()) : Json(nullptr)},
+                    {"submission", graph ? Json(graph->submission) : Json(nullptr)},
+                    {"point", graph ? Json(graph->point) : Json(nullptr)},
+                    {"complete", job.state == capture::JobState::Complete},
+                    {"released", once.State() == capture::BatchState::Released},
+                    {"list", prefix ? DescribeItems(*prefix) : Json(nullptr)}};
         }
 
         const char* StateName(Delivery state)
@@ -98,6 +192,65 @@ namespace origo::viewer
         }
     }
 
+    capture::WorkOffer WindowCapture::InspectWork(const render::SceneSession& session,
+                                                  const render::SceneExecution& execution,
+                                                  const render::SceneViewDesc& view,
+                                                  std::optional<render::GeometryWorkRequest> base,
+                                                  bool locked) const
+    {
+        capture::WorkTarget target{execution.graph.ids.Run(), execution.graph.operation, 0,
+                                   base && base->frustumCulling};
+        if (target.run != m_Ids.Run() || !base ||
+            base->inspection != render::GeometryWorkInspection::Statistics)
+        {
+            return {target, capture::Decision::Unsupported, 0};
+        }
+        base->inspection = render::GeometryWorkInspection::Detailed;
+        const auto status = session.InspectGeometryWork(view, *base);
+        target.capacity = status.capacity;
+        return {target, locked ? capture::Decision::Locked : Admission(status.admission),
+                status.requiredBytes.value_or(0)};
+    }
+
+    capture::WorkObservation& WindowCapture::StartWork(capture::WorkTarget target)
+    {
+        core::Require(!m_Once && target.run == m_Ids.Run(), "invalid Work target");
+        return m_Once.emplace(target);
+    }
+
+    void WindowCapture::SubmissionFailed(const render::SceneExecution& execution,
+                                         render::SceneSessionErrorKind error) noexcept
+    {
+        if (m_Once && m_Once->Target().operation == execution.graph.operation)
+        {
+            if (error == render::SceneSessionErrorKind::Terminal)
+            {
+                m_Once->Isolate();
+            }
+            else
+            {
+                // SceneSession cancels this batch. The host's next frame is a new attempt.
+                m_Once->Abort(error == render::SceneSessionErrorKind::CancellationPending);
+            }
+        }
+    }
+
+    void WindowCapture::Settled(const render::SceneSettlement& settlement) noexcept
+    {
+        if (m_Once)
+        {
+            if (settlement.diagnostic &&
+                settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
+            {
+                m_Once->Isolate();
+            }
+            else if (!settlement.cancellationPending)
+            {
+                m_Once->Cancelled();
+            }
+        }
+    }
+
     void WindowCapture::Submitted(const render::SceneViewReceipt& frame,
                                   const render::SceneExecution& execution) noexcept
     {
@@ -106,6 +259,10 @@ namespace origo::viewer
         const auto slot = std::ranges::find_if(m_Records, [](const auto& item) { return !item; });
         if (!graph || graph->id.run != m_Ids.Run() || slot == m_Records.end())
         {
+            if (m_Once && m_Once->Target().operation == execution.graph.operation)
+            {
+                m_Once->Isolate();
+            }
             ++m_Rejected;
             return;
         }
@@ -113,6 +270,15 @@ namespace origo::viewer
         const auto work = frame.geometryWorkStatus == Status::Submitted    ? Delivery::Pending
                           : frame.geometryWorkStatus == Status::BudgetFull ? Delivery::BudgetFull
                                                                            : Delivery::NotSelected;
+        if (m_Once && m_Once->State() == capture::BatchState::Recording &&
+            m_Once->Target().operation == execution.graph.operation)
+        {
+            if (!m_Once->Submitted(graph->id) || work != Delivery::Pending)
+            {
+                m_Once->Isolate();
+                ++m_Rejected;
+            }
+        }
         const auto& row = slot->emplace(capture::Submission{
             *graph, frame.color.GetContentRevision(), Origin(frame.publication), work});
         if (!m_Index.Append(row))
@@ -218,8 +384,23 @@ namespace origo::viewer
             ++m_Rejected;
             return;
         }
+        const auto receive = [&](std::span<const capture::WorkItem> prefix)
+        {
+            const auto id = record->primary.id;
+            if (m_Once && m_Once->Bound() == id)
+            {
+                // The graphics-only SceneSession has already unmapped and transferred
+                // this group. A reader can keep the CPU prefix without pinning the GPU.
+                if (!m_Once->Work(id, details ? counts : std::nullopt, prefix, ObservationTime()) ||
+                    (!m_Once->NeedsCompanion() && !m_Once->Retire({id.point}, false)))
+                {
+                    ++m_Rejected;
+                }
+            }
+        };
         if (!details || !counts)
         {
+            receive({});
             Update(*record);
             return;
         }
@@ -234,15 +415,18 @@ namespace origo::viewer
                 keys[i] = {key.instanceSlot, key.sectionIndex, key.instanceGeneration,
                            key.geometryGeneration};
             }
+            receive(std::span{keys}.first(count));
             Update(*record, std::span{keys}.first(count));
         }
         else if (count > keys.size())
         {
+            receive({});
             Update(*record, std::span<const capture::WorkItem>{});
         }
         else
         {
             ++m_Rejected;
+            receive({});
             Update(*record);
         }
     }
@@ -325,14 +509,7 @@ namespace origo::viewer
                     {
                         std::array<capture::WorkItem, kPrefixItems> keys;
                         const auto n = history.ReadWork(id, 0, keys).value();
-                        auto& list = item["list"] = Json::array();
-                        for (const auto& key : std::span{keys}.first(n))
-                        {
-                            list.push_back({{"instanceSlot", key.instanceSlot},
-                                            {"sectionIndex", key.sectionIndex},
-                                            {"instanceGeneration", key.instanceGeneration},
-                                            {"geometryGeneration", key.geometryGeneration}});
-                        }
+                        item["list"] = DescribeItems(std::span{keys}.first(n));
                     }
                     rows.push_back(std::move(item));
                 }
@@ -370,6 +547,10 @@ namespace origo::viewer
             closing);
         if (closing)
         {
+            if (m_Once && m_Once->Find(1))
+            {
+                Emit(DescribeOnce(*m_Once, *m_Once->Find(1)));
+            }
             Emit({{"event", "submission-settlement"},
                   {"run", m_Ids.Run()},
                   {"pending", pending},

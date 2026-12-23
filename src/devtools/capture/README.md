@@ -14,9 +14,38 @@ For the CPU checks alone, run from the repository root in a fresh build director
 
 ```powershell
 cmake -S . -B build/submissions -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_CAPTURE_IO=OFF -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/submissions --config Release --target origo-submission-tests origo-evidence-index-tests origo-retention-tests all_verify_interface_header_sets
-ctest --test-dir build/submissions -C Release -R '^origo-capture-(submission|history|retention)$' --output-on-failure --no-tests=error
+cmake --build build/submissions --config Release --target origo-submission-tests origo-evidence-index-tests origo-retention-tests origo-observation-tests all_verify_interface_header_sets
+ctest --test-dir build/submissions -C Release -R '^origo-capture-(submission|history|retention|observation)$' --output-on-failure --no-tests=error
 ```
+
+## One-shot Work observation
+
+[WorkObservation](include/origo/capture/WorkObservation.h) is a host-thread ledger
+for one attempt in one Run. The first adapter upgrades Statistics to Detailed
+without changing capacity or culling. A group holds up to eight readers and one
+shared prefix of up to 64 keys. Reader IDs are nonzero and local to that group.
+Items are borrowed until the ledger is destroyed. A reader requiring a longer
+lifetime can use the [live evidence index](#live-evidence-index) to hold a submission.
+
+1. Use `Check` for a read-only estimate. `Request` registers a reader in fixed storage.
+   Reinspect the actual session and call `Seal` immediately before recording. Only
+   a true result authorizes an upgrade. A required companion may veto its own
+   reader. The host resolves a single identical companion for all interested readers
+   and returns an unused provisional reservation when `NeedsCompanion()` is false.
+2. `Refused` retains a graph for a same-batch retry. Only `Submitted` binds a receipt.
+   Use `Abort(true)` until cancellation is confirmed by `Cancelled`. Uncertain
+   execution calls `Isolate` without requiring a diagnostic allocation.
+3. Advance deadlines on the same monotonic clock as the deliveries. Forward
+   each final Work and companion result once, including failures, even after
+   the last reader leaves. A producer retry transfers nothing. Publication
+   succeeds or fails for each requesting reader independently.
+4. The producer owns physical storage. Report its last use per queue, including
+   later accesses. `Retire` requires all completions, no borrowers and both
+   deliveries settled. Command cancellation and device faults remain the
+   producer's responsibility.
+
+See the [Viewer recipe](../../../apps/viewer/tests/README.md#one-shot-work) for the
+single graphics queue adapter and the controlled companion cases.
 
 ## Live evidence index
 

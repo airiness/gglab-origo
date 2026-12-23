@@ -263,7 +263,7 @@ class Driver(WindowDriver):
         require(stopped["animationPhaseSeconds"] == phase and stopped["revision"] == held["revision"],
                 "the manual animation switch must keep the sculpture paused after deselection")
 
-    def drive(self, backend, courtyard=False, work=None):
+    def drive(self, backend, courtyard=False, work=None, once=False):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend, "wrong Viewer backend")
@@ -290,6 +290,9 @@ class Driver(WindowDriver):
                     require(matches == ([] if item["index"] is None else [item["index"]]),
                             "followed item not located by identity in the delivered prefix")
                 self.click("Follow item")
+            if once:
+                self.wait("Statistics after target", lambda: self.event("geometry-work",
+                    match=lambda entry: entry["sequence"] == 3))
             for status in ("None", "Submitted"):
                 start = len(self.records)
                 self.click(inspection)
@@ -893,6 +896,27 @@ def verify_interactive_work(records, delivered):
                 "missing full-capacity Amber observations before and after the edit")
 
 
+def verify_once(records, over_limit):
+    jobs = [r for r in records if r["event"] == "work-once"]
+    require(len(jobs) == 1, "missing or repeated one-shot job")
+    job = jobs[0]
+    rows = {r["sequence"]: r for r in records if r["event"] == "submission-evidence"}
+    work = {r["sequence"]: r for r in records if r["event"] == "geometry-work"}
+    target = rows[2]
+    require(job["run"] == target["run"] and job["operation"] == target["operation"] and
+            job["requiredBytes"] == 3248 and job["capacity"] == 25 and job["reader"] == 1 and
+            job["released"] and job["complete"] == (not over_limit), "wrong one-shot target")
+    require(all(seq in work for seq in (1, 2, 3)), "missing original business observation")
+    if over_limit:
+        require(job["decision"] == "over-limit" and job["submission"] is None and
+                job["point"] is None and job["list"] is None, "rejected request was bound")
+        return None
+    require(job["decision"] == "granted" and job["point"] == target["primary"]["point"] and
+            job["submission"] == target["primary"]["submission"] and
+            job["list"] == work[2]["list"] and work[2]["effectiveCount"] == 25, "wrong one-shot delivery")
+    return 2
+
+
 def verify_submission_evidence(records):
     def by_sequence(name, key="sequence"):
         items = [r for r in records if r["event"] == name]
@@ -1028,6 +1052,8 @@ def run(args):
     command.extend(work_options(args))
     if args.capture_submissions:
         command.append("--capture-submissions")
+    if args.capture_work_once:
+        command.extend(("--capture-work-once", "2"))
     if args.window_fps is not None:
         command.extend(("--window-fps", args.window_fps))
     if args.vsync is not None:
@@ -1055,11 +1081,17 @@ def run(args):
                 elif args.profiler:
                     driver.check_profiler(args.backend)
                 else:
-                    driver.drive(args.backend, args.courtyard, args.geometry_work)
+                    driver.drive(args.backend, args.courtyard, args.geometry_work, args.capture_work_once)
                 if args.adapter:
                     verify_device(driver.event("device"), args.backend, args.adapter)
                 verify_conditions(driver.records, args.window_fps, vsync=args.vsync)
-                delivered = verify_work(driver.records, args.geometry_work)
+                once = None
+                if args.capture_work_once:
+                    once = verify_once(driver.records, args.work_budget == 96)
+                else:
+                    require(not any(r["event"] == "work-once" for r in driver.records),
+                            "unrequested one-shot observation")
+                delivered = verify_work(driver.records, args.geometry_work, detailed_sequence=once)
                 if args.capture_submissions:
                     verify_submission_evidence(driver.records)
                 else:
@@ -1080,7 +1112,7 @@ def run(args):
     validation = validation_evidence(text, args.backend, strict=True)
     manifest = {"backend": args.backend, "validation": validation, "windowPixels": driver.samples,
                 "sha256": artifact_hashes(viewer, overlay=True,
-                                          detailed=(args.geometry_work or "").startswith("detailed:")),
+                                          detailed=args.capture_work_once or (args.geometry_work or "").startswith("detailed:")),
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
@@ -1103,6 +1135,8 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
+    parser.add_argument("--capture-work-once", action="store_true",
+                        help="check one Detailed attempt between two Statistics publications")
     parser.add_argument("--capture-submissions", action="store_true",
                         help="check submission identities against native window diagnostics")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
@@ -1119,6 +1153,10 @@ def main():
     scenario.add_argument("--profiler-start", action="store_true",
                           help=f"check the first measured operation at {START_TEST_HZ} Hz with a short deadline")
     args = parser.parse_args()
+    if args.capture_work_once and (not args.capture_submissions or not args.courtyard
+                                   or args.geometry_work != "auto" or args.work_budget not in (None, 96)):
+        parser.error("one-shot check requires --capture-submissions --courtyard --geometry-work auto "
+                     "and either default budget or --work-budget 96")
     if args.profiler_start:
         if (args.window_fps not in (None, str(START_TEST_HZ)) or args.window_pixels
                 or args.geometry_work is not None or args.work_budget is not None):

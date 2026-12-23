@@ -121,6 +121,10 @@ namespace origo::render
         SceneSession& operator=(const SceneSession&) = delete;
 
         [[nodiscard]] SceneSessionState GetState() const;
+        // Dry run against the loaded programs and current uncollected groups.
+        // No reservation, collection or change to SubmitView's admission policy.
+        [[nodiscard]] GeometryWorkAvailability
+        InspectGeometryWork(const SceneViewDesc& view, GeometryWorkRequest request) const;
         // At most four probes per publication and two uncollected groups. A full probe budget
         // still allows publication, identified as BudgetFull in the receipt.
         // If creating a probe readback buffer fails, Publish returns an error before enqueueing the

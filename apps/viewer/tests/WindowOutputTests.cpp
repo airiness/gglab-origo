@@ -246,10 +246,11 @@ namespace origo::viewer
         {
         public:
             explicit ObservationSequence(const render::SceneShaderArtifacts& shaders,
-                                         WorkHistory::Validate validate = nullptr)
-                : session(Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
-                                                            kViewerGeometryStorageBytes,
-                                                            WorkOptions{request}.Budget()))),
+                                         WorkHistory::Validate validate = nullptr,
+                                         std::optional<uint64_t> budget = {})
+                : session(Take(render::SceneSession::Create(
+                      device, scene.GetScene(), shaders, kViewerGeometryStorageBytes,
+                      WorkOptions{request, budget}.Budget()))),
                   history(queue, false, validate)
             {
             }
@@ -459,6 +460,249 @@ namespace origo::viewer
                     core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
             }
         };
+
+#if ORIGO_VIEWER_CAPTURE
+        void CheckOneShot(render::SceneShaderArtifacts shaders)
+        {
+            // A terminal fault cannot depend on allocating a diagnostic string.
+            const capture::WorkTarget key{1, 2, 25, true};
+            capture::WorkObservation lost(key);
+            Require(lost.Request({key, 1, 3248, 0, capture::Companion::Required}) ==
+                            capture::Decision::Granted &&
+                        lost.Seal({key, capture::Decision::Granted, 3248}, 0,
+                                  capture::Decision::Granted),
+                    "setup for quarantine");
+            rhi::test::AllocationCounter::FailUntilCleared();
+            lost.Isolate();
+            static_cast<void>(rhi::test::AllocationCounter::ClearPendingFailure());
+            Require(lost.State() == capture::BatchState::Isolated && lost.NeedsCompanion() &&
+                        !lost.Retire({5, 5, 5}, false),
+                    "quarantine depended on diagnostics");
+
+            using capture::Companion;
+            using capture::Decision;
+            using capture::JobState;
+            using Inspection = render::GeometryWorkInspection;
+            enum class Case
+            {
+                Business,
+                Both,
+                Refused,
+                Shared,
+                Cancel,
+                Late,
+                Unloaded,
+                Locked,
+                Limit,
+                Busy,
+                Retry,
+                Fail
+            };
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            for (const auto mode : {Case::Business, Case::Both, Case::Refused, Case::Shared,
+                                    Case::Cancel, Case::Unloaded, Case::Locked, Case::Limit,
+                                    Case::Busy, Case::Retry, Case::Fail, Case::Late})
+            {
+                const bool busy = mode == Case::Busy;
+                const bool extra = mode == Case::Both || mode == Case::Shared ||
+                                   mode == Case::Late || mode == Case::Cancel ||
+                                   mode == Case::Retry || mode == Case::Fail;
+                auto programs = shaders;
+                if (mode == Case::Unloaded)
+                {
+                    programs.work->detailed.reset();
+                }
+                ObservationSequence run(programs, nullptr,
+                                        busy                  ? 3248
+                                        : mode == Case::Limit ? 3247
+                                                              : 3296);
+                auto& gpu = run.fixture;
+                auto& session = *run.session;
+                WindowCapture recorder(run.queue);
+                run.history.SetCapture(&recorder);
+                const render::GeometryWorkRequest stats{};
+                const auto detailed =
+                    render::GeometryWorkRequest{.inspection = Inspection::Detailed};
+                // Warm resident geometry. In the pressure case the GPU is done but
+                // no Poll has taken the first Statistics group from the producer.
+                {
+                    render::SceneExecution* warm = nullptr;
+                    rendergraph::ExecutionObservation* warmOutput = nullptr;
+                    recorder.Begin(warm, warmOutput);
+                    const auto first = Take(session.SubmitView(
+                        {.view = view, .geometryWork = busy ? std::optional{stats} : std::nullopt},
+                        warm));
+                    recorder.Submitted(first, *warm);
+                    recorder.Skipped(first.publication, rhi::AcquireStatus::NotReady);
+                    gpu.Complete(first.publication.point);
+                    if (busy)
+                    {
+                        run.history.Track(first, view, stats);
+                        gpu.SetReadbackBytes(gpu.GetReadbackIds()[2],
+                                             core::Bytes(std::array{0u, 0u, 1u, 0u}));
+                    }
+                    else
+                    {
+                        run.Poll();
+                    }
+                    render::SceneExecution* execution = nullptr;
+                    rendergraph::ExecutionObservation* output = nullptr;
+                    recorder.Begin(execution, output);
+                    auto request = stats;
+                    const auto before = gpu.GetObservationCounts();
+                    const auto usage = session.InspectGeometryWork(view, detailed);
+                    const auto offer = recorder.InspectWork(session, *execution, view, stats,
+                                                            mode == Case::Locked);
+                    const auto target = offer.target;
+                    const auto expected = mode == Case::Locked     ? Decision::Locked
+                                          : mode == Case::Unloaded ? Decision::NotLoaded
+                                          : mode == Case::Limit    ? Decision::OverLimit
+                                          : busy                   ? Decision::Busy
+                                                                   : Decision::Granted;
+                    Require(offer.availability == expected &&
+                                (mode == Case::Unloaded
+                                     ? !usage.requiredBytes
+                                     : usage.requiredBytes == 3248 && target.capacity == 25) &&
+                                usage.outstandingGroups == (busy ? 1u : 0u) &&
+                                usage.outstandingBytes == (busy ? 48u : 0u),
+                            "wrong dry run");
+                    auto& once = recorder.StartWork(target);
+                    const bool combined =
+                        mode == Case::Both || mode == Case::Refused || mode == Case::Shared;
+                    if (mode != Case::Business)
+                    {
+                        Require(once.Request({target, 1, 3248, mode == Case::Late ? 1u : 0u,
+                                              combined ? Companion::Required : Companion::None}) ==
+                                    Decision::Granted,
+                                "request");
+                    }
+                    if (mode == Case::Shared || mode == Case::Cancel || mode == Case::Late)
+                    {
+                        Require(once.Request({target, 2, 3248}) == Decision::Granted,
+                                "shared request");
+                    }
+                    // Controlled X is a single ticket outside the Work producer. Settle
+                    // all provisional ownership before handing over the command list.
+                    const auto x = mode == Case::Both ? Decision::Granted : Decision::Busy;
+                    if (combined)
+                    {
+                        Require(once.Check(once.Find(1)->demand, offer, 0) == Decision::Granted &&
+                                    !once.Bound(),
+                                "preflight was not provisional");
+                    }
+                    const bool upgrade = once.Seal(offer, 0, x);
+                    Require(upgrade == extra && once.NeedsCompanion() == (mode == Case::Both) &&
+                                before == gpu.GetObservationCounts(),
+                            "selection changed producer cadence");
+                    if (upgrade)
+                    {
+                        request.inspection = Inspection::Detailed;
+                    }
+                    const auto dispatches = gpu.GetDispatchAttempts();
+                    const auto copies = gpu.GetReadbackIds().size();
+                    const auto bytes = gpu.GetRecordedBufferCopyBytes();
+                    const auto trace = gpu.GetCommandTrace().size();
+                    const auto frame = Take(
+                        session.SubmitView({.view = view, .geometryWork = request}, execution));
+                    rhi::test::AllocationCounts handoff;
+                    {
+                        rhi::test::AllocationCounter counter(
+                            gpu, frame.publication.point.GetValue(), handoff);
+                        recorder.Submitted(frame, *execution);
+                    }
+                    Require(!handoff.beforeEnqueue && !handoff.afterEnqueue, "handoff allocated");
+                    recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);
+                    run.history.Track(frame, view, request);
+                    const auto recorded = gpu.GetCommandTrace().substr(trace);
+                    size_t copyCount = 0;
+                    for (auto i = recorded.find("copy "); i != std::string::npos;
+                         i = recorded.find("copy ", i + 5))
+                    {
+                        ++copyCount;
+                    }
+                    const auto reads = gpu.GetReadbackIds().subspan(copies);
+                    const auto delta = gpu.GetRecordedBufferCopyBytes() - bytes;
+                    std::cout << "Work case " << static_cast<int>(mode)
+                              << " dispatches=" << gpu.GetDispatchAttempts() - dispatches
+                              << " copies=" << copyCount << " bytes=" << delta << '\n';
+                    Require(frame.geometryWorkStatus == Status::Submitted &&
+                                gpu.GetSubmitAttempts() == before.submissions + 1 &&
+                                gpu.GetDispatchAttempts() - dispatches == (extra ? 7u : 3u) &&
+                                reads.size() == (extra ? 6u : 3u) && copyCount == reads.size() &&
+                                delta == (extra ? 3248u : 48u) &&
+                                recorded.find("resolve ") == std::string::npos &&
+                                gpu.GetObservationCounts().pageCreations == before.pageCreations &&
+                                !gpu.GetMapAttempts(),
+                            "unexpected physical work");
+                    // Zeroed fixture readbacks represent an empty visible set. Native
+                    // window checks validate all 25 entries against the scene inputs.
+                    gpu.SetReadbackBytes(reads[extra ? 4 : 2],
+                                         core::Bytes(std::array{0u, 0u, 2u, 0u}));
+                    gpu.Complete(frame.publication.point);
+                    if (mode == Case::Cancel)
+                    {
+                        Require(once.Cancel(1), "reader cancellation");
+                    }
+                    if (mode == Case::Both)
+                    {
+                        Require(once.Other(*once.Bound(), true, 1), "controlled X ticket");
+                    }
+                    if (mode == Case::Retry || mode == Case::Fail)
+                    {
+                        rhi::test::AllocationCounts counts;
+                        rhi::test::AllocationCounter counter(
+                            gpu, frame.publication.point.GetValue(), counts);
+                        counter.FailNextAllocationOfSize(25 * sizeof(render::GeometryWorkItem),
+                                                         mode == Case::Retry ? 1 : 2);
+                        run.Poll();
+                        Require(!counter.RemainingFailures(), "receiver failure did not fire");
+                    }
+                    else
+                    {
+                        run.Poll();
+                    }
+                    if (busy)
+                    {
+                        Require(run.observations.geometryWork.size() == 2 &&
+                                    run.observations.geometryWork[0].publication.sequence == 1 &&
+                                    gpu.GetMapAttempts() == 6,
+                                "retained Statistics was lost");
+                    }
+                    const auto& result = run.history.GetLatest()->result;
+                    Require(result.publication.sequence == 2 &&
+                                (std::holds_alternative<render::GeometryWorkFailure>(
+                                     result.value) == (mode == Case::Fail)) &&
+                                (bool(GetWorkDetails(result)) == (extra && mode != Case::Fail)) &&
+                                !run.history.PendingCount() && !recorder.Rejected() &&
+                                once.State() == capture::BatchState::Released &&
+                                once.Bound().has_value() == extra,
+                            "one-shot settlement");
+                    if (mode != Case::Business)
+                    {
+                        const auto* job = once.Find(1);
+                        Require(job &&
+                                    job->state == (mode == Case::Late     ? JobState::Expired
+                                                   : mode == Case::Cancel ? JobState::Cancelled
+                                                   : mode == Case::Fail   ? JobState::Failed
+                                                   : mode == Case::Shared || !extra
+                                                       ? JobState::Rejected
+                                                       : JobState::Complete) &&
+                                    (extra || job->work == expected),
+                                "wrong reader state");
+                    }
+                    if (mode == Case::Shared || mode == Case::Cancel || mode == Case::Late)
+                    {
+                        Require(once.Items(2) && !once.Items(1), "lost independent reader");
+                    }
+                    Require(!session.Close().canDestroy, "recycled borrowed scene color");
+                }
+                Require(session.Poll().geometryWork.empty() && session.Close().canDestroy &&
+                            !gpu.HasBackendViolations(),
+                        "leaked or repeated group");
+            }
+        }
+#endif
 
         void CheckWindowConditions()
         {
@@ -2422,6 +2666,7 @@ try
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_CAPTURE
+    origo::viewer::CheckOneShot(shaders.GetArtifacts());
     origo::viewer::CheckSubmissionEvidence(shaders.GetArtifacts());
     origo::viewer::CheckSnapshots(shaders.GetArtifacts(), nullptr);
 #endif

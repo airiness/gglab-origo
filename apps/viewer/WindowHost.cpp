@@ -119,6 +119,7 @@ namespace origo::viewer
                  const ViewOptions& options, WindowPresentation& presentation)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
 #if ORIGO_VIEWER_CAPTURE
+                  m_OnceAt(options.captureWorkOnce),
                   m_Capture(options.captureSubmissions
                                 ? std::make_unique<WindowCapture>(device.GetGraphicsQueue())
                                 : nullptr),
@@ -347,6 +348,13 @@ namespace origo::viewer
                         m_Capture->SyncProfile(recorder->Records());
                     }
 #endif
+                    if (closing && m_OnceAt)
+                    {
+                        Emit({{"event", "work-once"},
+                              {"run", m_Capture->Ids().Run()},
+                              {"decision", "not-reached"},
+                              {"remainingAttempts", m_OnceAt}});
+                    }
                     m_Capture->Report(closing);
                 }
             }
@@ -552,7 +560,26 @@ namespace origo::viewer
                 {
                     view.directionalLight = kCourtyardLight;
                 }
-                const auto request = m_WorkEnabled ? m_Work : std::nullopt;
+                auto request = m_WorkEnabled ? m_Work : std::nullopt;
+#if ORIGO_VIEWER_CAPTURE
+                if (m_OnceAt && --m_OnceAt == 0)
+                {
+                    bool locked = false;
+#if ORIGO_VIEWER_PROFILING
+                    locked = m_Profiler.Measuring();
+#endif
+                    const auto offer =
+                        m_Capture->InspectWork(*m_Session, *execution, view, request, locked);
+                    auto& once = m_Capture->StartWork(offer.target);
+                    core::Require(once.Request({offer.target, 1, UINT64_MAX}) ==
+                                      capture::Decision::Granted,
+                                  "Work reader not admitted");
+                    if (once.Seal(offer, 0))
+                    {
+                        request->inspection = render::GeometryWorkInspection::Detailed;
+                    }
+                }
+#endif
                 auto result = [&]
                 {
 #if ORIGO_VIEWER_PROFILING
@@ -570,6 +597,12 @@ namespace origo::viewer
                 {
 #if ORIGO_VIEWER_PROFILING
                     m_Profiler.FinishAttempt(profiling::Presentation::NoOutput);
+#endif
+#if ORIGO_VIEWER_CAPTURE
+                    if (m_Capture)
+                    {
+                        m_Capture->SubmissionFailed(*execution, error->kind);
+                    }
 #endif
                     using Kind = render::SceneSessionErrorKind;
                     if (error->kind == Kind::Retry || error->kind == Kind::CancellationPending)
@@ -750,7 +783,15 @@ namespace origo::viewer
                     }
 #endif
                 };
-                return PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
+                auto settlement =
+                    PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
+#if ORIGO_VIEWER_CAPTURE
+                if (m_Capture)
+                {
+                    m_Capture->Settled(settlement);
+                }
+#endif
+                return settlement;
             }
 
             void Close(std::exception_ptr& failure)
@@ -1311,6 +1352,7 @@ namespace origo::viewer
             rhi::Device& m_Device;
             rhi::Swapchain& m_Swapchain;
 #if ORIGO_VIEWER_CAPTURE
+            uint64_t m_OnceAt;
             std::unique_ptr<WindowCapture> m_Capture;
 #endif
             WindowOutput m_Output;

@@ -4,6 +4,7 @@
 
 #include <origo/app/GraphCapture.h>
 #include <origo/capture/EvidenceIndex.h>
+#include <origo/capture/WorkObservation.h>
 #include <origo/rhi/Swapchain.h>
 #if ORIGO_VIEWER_PROFILING
 #include <origo/app/ProfileProjection.h>
@@ -43,6 +44,14 @@ namespace origo::viewer
 #endif
         [[nodiscard]] rendergraph::ExecutionIds& Ids() noexcept { return m_Ids; }
         void Begin(render::SceneExecution*& scene, rendergraph::ExecutionObservation*& output);
+        [[nodiscard]] capture::WorkOffer
+        InspectWork(const render::SceneSession& session, const render::SceneExecution& execution,
+                    const render::SceneViewDesc& view,
+                    std::optional<render::GeometryWorkRequest> base, bool locked) const;
+        [[nodiscard]] capture::WorkObservation& StartWork(capture::WorkTarget target);
+        void SubmissionFailed(const render::SceneExecution& execution,
+                              render::SceneSessionErrorKind error) noexcept;
+        void Settled(const render::SceneSettlement& settlement) noexcept;
         void Submitted(const render::SceneViewReceipt& frame,
                        const render::SceneExecution& execution) noexcept;
         void Skipped(const render::ScenePublishReceipt& scene, rhi::AcquireStatus skip) noexcept;
@@ -80,6 +89,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
         app::ProfileProjection m_Profile{m_Index};
 #endif
+        std::optional<capture::WorkObservation> m_Once;
         std::optional<render::SceneExecution> m_Scene;
         std::optional<rendergraph::ExecutionObservation> m_Output;
         // Two timing pages per frame, Work groups, one presentation and one active view.

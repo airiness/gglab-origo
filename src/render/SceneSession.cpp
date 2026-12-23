@@ -131,6 +131,27 @@ namespace origo::render
             detail::SceneGpu::Create(scene, device, shaders, geometryStorageBytes));
     }
 
+    GeometryWorkAvailability SceneSession::InspectGeometryWork(const SceneViewDesc& view,
+                                                               GeometryWorkRequest request) const
+    {
+        const auto& ledger = m_Impl->geometryWork;
+        const bool detailed = request.inspection == GeometryWorkInspection::Detailed;
+        if (m_Impl->closed || m_Impl->closing || m_Impl->fault ||
+            (!detailed && request.inspection != GeometryWorkInspection::Statistics))
+        {
+            return ledger.Inspect(nullptr);
+        }
+        auto programs = m_Impl->gpu->GetWorkPrograms(request.inspection);
+        if (!programs.compact || (detailed && (!programs.fixed || !programs.consumer)))
+        {
+            return ledger.Inspect(nullptr, WorkAdmission::NotLoaded);
+        }
+        const SceneViewRequest input{.view = view, .geometryWork = request};
+        const auto plan = m_Impl->PlanView({input, std::move(programs)});
+        const auto* planned = std::get_if<detail::SceneGpuView>(&plan);
+        return ledger.Inspect(planned ? &planned->work->plan : nullptr);
+    }
+
     SceneSessionState SceneSession::GetState() const
     {
         const auto& impl = *m_Impl;

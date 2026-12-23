@@ -21,6 +21,7 @@ namespace origo::viewer
         bool diagnostics = false;
 #if ORIGO_VIEWER_CAPTURE
         bool captureSubmissions = false;
+        uint64_t captureWorkOnce = 0;
 #endif
         bool courtyard = true;
         std::optional<double> animationTime;

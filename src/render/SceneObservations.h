@@ -34,6 +34,10 @@ namespace origo::render::detail
 
         explicit GeometryWorkObservations(GeometryWorkBudget budget) : m_Budget(budget) {}
 
+        [[nodiscard]] GeometryWorkAvailability
+        Inspect(const GeometryWorkPlan* plan,
+                WorkAdmission unavailable = WorkAdmission::Unsupported) const;
+
         // The caller serializes submissions. Prepare the list node before recording and
         // splice it only after enqueue. A rejected attempt leaves the ledger untouched.
         [[nodiscard]] std::optional<GeometryWorkBudgetError>

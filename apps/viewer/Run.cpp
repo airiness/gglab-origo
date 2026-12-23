@@ -140,6 +140,15 @@ namespace origo::viewer
                     options.view.diagnostics = true;
                 }
 #if ORIGO_VIEWER_CAPTURE
+                else if (arg == "--capture-work-once")
+                {
+                    core::Require(!options.view.captureWorkOnce && ++i < argc,
+                                  "expected one --capture-work-once <attempt>");
+                    options.view.captureWorkOnce =
+                        ParseUnsigned<uint64_t>(argv[i], "invalid Work attempt");
+                    core::Require(options.view.captureWorkOnce > 0,
+                                  "Work attempt must be positive");
+                }
                 else if (arg == "--capture-submissions")
                 {
                     options.view.captureSubmissions = true;
@@ -324,6 +333,19 @@ namespace origo::viewer
             core::Require(!options.view.captureSubmissions ||
                               (!options.action && options.view.displayMeasurement.empty()),
                           "--capture-submissions requires a window outside display measurement");
+            if (options.view.captureWorkOnce)
+            {
+                core::Require(options.view.captureSubmissions &&
+                                  work.Inspection() == render::GeometryWorkInspection::Statistics,
+                              "--capture-work-once requires --capture-submissions and Statistics");
+                // Configure once at startup. Never resize a running session to admit a job.
+                if (!work.budgetBytes)
+                {
+                    auto detailed = work;
+                    detailed.request->inspection = render::GeometryWorkInspection::Detailed;
+                    work.budgetBytes = detailed.Budget().maxOutstandingBytes;
+                }
+            }
 #endif
             if (!options.view.displayMeasurement.empty())
             {
@@ -423,6 +445,8 @@ namespace origo::viewer
                        "       --window-diagnostics logs window controls and submissions\n"
 #if ORIGO_VIEWER_CAPTURE
                        "       --capture-submissions correlates existing window evidence\n"
+                       "       --capture-work-once <attempt> requests Detailed once on a "
+                       "Statistics window\n"
 #endif
 #else
                        "       Offscreen build. An explicit action is required.\n"
@@ -522,9 +546,16 @@ namespace origo::viewer
                     throw std::system_error(*error, "locate Viewer executable");
                 }
                 const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
-                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders",
-                                                        options.action != Action::Offscreen,
-                                                        options.view.work.Inspection());
+                auto inspection = options.view.work.Inspection();
+#if ORIGO_VIEWER_CAPTURE
+                if (options.view.captureWorkOnce)
+                {
+                    inspection = render::GeometryWorkInspection::Detailed;
+                }
+#endif
+                const auto shaders =
+                    SceneShaders::Load(shaderDirectory / "SceneShaders",
+                                       options.action != Action::Offscreen, inspection);
                 if (options.action == Action::World)
                 {
                     RunWorldCheck(device, shaders.GetArtifacts());

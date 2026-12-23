@@ -17,6 +17,25 @@ namespace origo::render
         size_t maxOutstandingGroups = 2;
     };
 
+    enum class WorkAdmission
+    {
+        Available,
+        NotLoaded,
+        Unsupported,
+        OverLimit,
+        Busy
+    };
+
+    struct GeometryWorkAvailability
+    {
+        WorkAdmission admission;
+        GeometryWorkBudget budget;
+        uint64_t outstandingBytes;
+        size_t outstandingGroups;
+        std::optional<uint64_t> requiredBytes{};
+        uint32_t capacity = 0;
+    };
+
     struct GeometryWorkBudgetError
     {
         uint64_t requiredBytes;

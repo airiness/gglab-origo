@@ -120,7 +120,7 @@ def outputs_by_scene(records):
     return outputs
 
 
-def verify_work(records, capacity):
+def verify_work(records, capacity, *, detailed_sequence=None):
     pending = {}
     delivered = []
     outputs = outputs_by_scene(records)
@@ -154,7 +154,8 @@ def verify_work(records, capacity):
                 and entry["point"] == output["sceneSubmissionPoint"]
                 and entry["revision"] == output["revision" if skipped else "sceneRevision"],
                 f"work associated with the wrong output: {key}")
-        verify_observation(entry, capacity)
+        expected = f"detailed:{capacity}" if entry["sequence"] == detailed_sequence else capacity
+        verify_observation(entry, expected)
         delivered.append(entry)
     require(not pending and bool(delivered) == (capacity is not None), "missing work delivery")
     return delivered
