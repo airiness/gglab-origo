@@ -10,10 +10,14 @@ import stat
 import sys
 import time
 
+from courtyard_reference import FIXED, INSTANCES, SHOTS, verify_courtyard_data
 from d3d12_diagnostics import d3d12_evidence
 from rhi_diagnostics import check_teardown
 import run_measurement
 from vulkan_layers import check_diagnostics, check_layers
+from work_reference import (
+    ARRAYS, CHECK_FIELDS, ITEM_FIELDS, POSITIONS, verify_details, verify_projection,
+)
 
 
 MAX_METADATA_BYTES = 256 * 1024
@@ -28,6 +32,8 @@ MAX_TIMED_PASSES = 32
 MAX_TICKS = 2 * (1 + MAX_TIMED_PASSES)
 MEASUREMENT_SCHEMA = "origo.measurement/3"
 MEASUREMENT_FILES = (("report", "measurement.json", MEASUREMENT_SCHEMA, MAX_PAYLOAD_BYTES),)
+DETAILED_SCHEMA = "origo.viewer.detailed/1"
+DETAILED_FILES = (("work", "detailed.json", DETAILED_SCHEMA, MAX_METADATA_BYTES),)
 RECIPE_SHA256 = "7fcac506865a7daa64e445ae8dcd7c2ae48b7c75b971dcb2ed6997de0ad9fb2e"
 COLORS = (("red", [255, 0, 0, 255]), ("cyan", [0, 255, 255, 255]))
 WIDTH, HEIGHT = 7, 5
@@ -354,6 +360,132 @@ def verify_measurement(root, manifest):
     return result
 
 
+def word(value):
+    require(type(value) is int and 0 <= value < 2**32, "Invalid Detailed uint32")
+    return value
+
+
+def vector(values, size, *, position=False):
+    require(type(values) is list and len(values) == size, "Invalid Detailed vector length")
+    for value in values:
+        if position and isinstance(value, dict):
+            exponent = 0x7f800000
+            require(len(value) == 1 and word(value["fp32Bits"]) & exponent == exponent,
+                    "Invalid non-finite coordinate")
+        else:
+            run_measurement.finite(value)
+
+
+def check_delivery(document):
+    device, receipt, work = (document[k] for k in ("device", "receipt", "work"))
+    require(document["schema"] == DETAILED_SCHEMA and document["shot"] in SHOTS
+            and device["event"] == "device" and run_measurement.text(device["adapter"]["name"])
+            and device["binding"] == {"vulkan": "VulkanMutableV1", "d3d12": "D3d12DirectV1"}[device["backend"]],
+            "Invalid Viewer Detailed source")
+    require(receipt["geometryWorkStatus"] == "Submitted" and receipt["queue"] == "graphics"
+            and receipt["inspection"] == "Detailed" and receipt["frustumCulling"] is True
+            and work["event"] == "geometry-work", "Expected a submitted Detailed observation")
+    identities = ("scene", "revision", "sequence", "point", "colorRevision", "outputSubmissionPoint")
+    for key in identities:
+        require(run_measurement.uint(receipt[key]) > 0, "Missing submission identity")
+    require(receipt["outputSubmissionPoint"] > receipt["point"], "Invalid output point")
+    for key in (*identities, "queue", "inspection", "frustumCulling", "extent", "worldToView",
+                "verticalFovRadians", "nearPlaneMeters", "clearColor", "directionalLight", "light"):
+        same(work[key], receipt[key], key)
+    same(work["extent"], [960, 720], "courtyard extent")
+    vector(work["worldToView"], 16)
+    vector(work["worldToClip"], 16)
+    vector(work["clearColor"], 4)
+    vector(work["light"]["towardLight"], 3)
+    require(work["directionalLight"] is True and 0 < run_measurement.finite(work["verticalFovRadians"]) / 2 < math.pi / 2
+            and run_measurement.finite(work["nearPlaneMeters"]) > 0, "Invalid courtyard view")
+    for key in ("intensity", "ambient"):
+        run_measurement.finite(work["light"][key])
+    verify_projection(work)
+    capacity = word(work["capacity"])
+    limit = receipt["requestedCapacity"]
+    require(word(work["materialMapCapacity"]) == len(FIXED) and capacity <= len(FIXED)
+            and capacity == (len(FIXED) if limit is None else word(limit)), "Wrong capacity")
+    rejected = "error" in work
+    counts = ("testedInstances", "passedInstances", "requestedCount", "effectiveCount",
+              "droppedCount", "overflow", "invalidInputs", "invalidWorkItems", "numericFallbacks")
+    require(("evidence" in work) == ("failure" in work) == rejected, "Invalid failure branch")
+    if rejected:
+        issue = work["failure"]
+        require(run_measurement.text(work["error"]) and run_measurement.text(issue["resource"])
+                and run_measurement.text(issue["field"])
+                and not any(k in work for k in (*ARRAYS, *counts, "observedSequence")),
+                "Missing or ambiguous producer rejection")
+        run_measurement.uint(issue["actual"])
+        run_measurement.uint(issue["expected"])
+        resource, field = issue["resource"], issue["field"]
+        eligible = {"status", "unknownStatus", "unwrittenTail", "padding0", "padding1",
+                    "materialGeneration", "geometrySlot", "materialSlot", "mapSlot", *ITEM_FIELDS}
+        if "itemIndex" in issue:
+            require(word(issue["itemIndex"]) < capacity and (
+                (resource == "checks" and field in eligible) or
+                (resource == "list" and field == "unwrittenTail")), "Invalid indexed failure")
+        else:
+            require((resource, field) in (("counts", "invalidInputs"), ("diagnostics", "invalidWorkItems")),
+                    "Failure is not eligible for Detailed evidence")
+    data = work["evidence"] if rejected else work
+    same(data["observedSequence"], receipt["sequence"], "GPU sequence")
+    for key in counts:
+        word(data[key])
+    tested, passed, requested = (data[k] for k in counts[:3])
+    effective = min(requested, capacity)
+    require(tested + data["invalidInputs"] <= len(INSTANCES) and data["numericFallbacks"] <= passed <= tested
+            and passed <= requested <= len(FIXED) and bool(passed) == bool(requested)
+            and data["effectiveCount"] == effective and data["droppedCount"] == requested - effective
+            and data["overflow"] == int(requested > capacity) and data["invalidWorkItems"] <= effective,
+            "Invalid count structure")
+    for key in ARRAYS:
+        rows = data[key]
+        require(type(rows) is list and len(rows) == (len(FIXED) if key == "fixed" else capacity),
+                "Incomplete Detailed array")
+        for row in rows:
+            for field in CHECK_FIELDS if key == "checks" else ITEM_FIELDS:
+                word(row[field])
+            if key == "checks":
+                for field in POSITIONS:
+                    vector(row[field], 4, position=True)
+    return data, dict(id="detailed", target="geometry.detailed/1", artifact="work",
+                      shot=document["shot"], backend=device["backend"], queue="graphics",
+                      **{k: str(receipt[k]) for k in identities}, materialMapCapacity=len(FIXED),
+                      capacity=capacity, requestedCount=requested, effectiveCount=effective,
+                      droppedCount=requested - effective, producerRejected=rejected)
+
+
+def verify_detailed(root, manifest):
+    payload = inventory(root, manifest, DETAILED_FILES)["work"]
+    document = decode(payload)
+    data, entry = check_delivery(document)
+    same(manifest["run"], dict(scope="import", id=digest(payload)), "Detailed source")
+    same(manifest["cutoffDomain"], "scene-sequence", "Detailed cutoff domain")
+    same(manifest["cutoff"], entry["sequence"], "Detailed cutoff")
+    same(manifest["evidence"], [entry], "Detailed evidence")
+    result = dict(packageId=manifest["packageId"], profile=manifest["profile"], run=manifest["run"],
+                  cutoffDomain=manifest["cutoffDomain"], cutoff=manifest["cutoff"],
+                  device=document["device"]["adapter"]["name"], **entry)
+    # A complete, correctly attributed delivery can still demonstrate a producer or content error.
+    result["success"] = False
+    if entry["producerRejected"]:
+        result["failure"] = document["work"]["failure"]
+        result["error"] = document["work"]["error"]
+    try:
+        require(not any(data[k] for k in ("invalidInputs", "invalidWorkItems", "numericFallbacks")),
+                "Unexpected courtyard diagnostics")
+        require(all(type(v) is not dict for check in data["checks"] for key in POSITIONS
+                    for v in check[key]), "Non-finite consumer position")
+        verify_details(data, len(FIXED), entry["capacity"], {})
+        verify_courtyard_data(data, entry["shot"])
+    except ValueError as error:
+        result["contentError"] = str(error)
+    else:
+        result["success"] = not entry["producerRejected"]
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -373,6 +505,12 @@ def main():
                 parser.error("--strict-validation applies to offscreen-clear/1, not measurement-window/1")
             stage = "measurement"
             result = verify_measurement(args.directory, manifest)
+            passed = result["success"]
+        elif manifest["profile"] == "viewer-detailed/1":
+            if args.strict_validation:
+                parser.error("--strict-validation applies to offscreen-clear/1 only")
+            stage = "detailed"
+            result = verify_detailed(args.directory, manifest)
             passed = result["success"]
         else:
             raise ValueError("Unsupported capture profile")

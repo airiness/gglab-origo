@@ -2,7 +2,7 @@
 
 import math
 
-from viewer_test_support import require
+from work_reference import require
 
 
 SHOTS = {"overview": 0, "reverse": 2, "reverse-edited": 2}

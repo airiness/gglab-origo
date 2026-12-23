@@ -33,7 +33,7 @@ namespace origo::viewer
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          const WorkOptions& options);
+                          const WorkOptions& options, DetailedExport* detailed);
     void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                             CourtyardShot shot, const BenchmarkOptions& benchmark,
                             const WorkOptions& options, const nlohmann::json& deviceInfo);

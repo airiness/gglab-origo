@@ -1,5 +1,6 @@
 #include "ViewerWork.h"
 
+#include "DetailedExport.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 
@@ -114,13 +115,22 @@ namespace origo::viewer
                 std::format("Mismatched geometry work contents #{}", work.publication.sequence));
         }
         const auto& output = pending.output;
-        if (m_Diagnostics)
+        if (m_Diagnostics || m_Detailed)
         {
             auto record = DescribeWork(work);
             record["colorRevision"] = output.colorRevision;
             record["outputSubmissionPoint"] =
                 output.point ? nlohmann::json(output.point->GetValue()) : nlohmann::json(nullptr);
-            Emit(record);
+            if (m_Diagnostics)
+            {
+                Emit(record);
+            }
+            // Keep the matched delivery before validation can throw or a later result replaces it.
+            if (m_Detailed && GetWorkDetails(work))
+            {
+                m_Detailed->Keep(pending.receipt, pending.view, pending.request, output,
+                                 std::move(record));
+            }
         }
         if (m_Validate)
         {

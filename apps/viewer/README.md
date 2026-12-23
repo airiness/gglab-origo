@@ -62,6 +62,13 @@ submission still runs the same computation but reports `BudgetFull`: its counts 
 Collection also runs during retries and shutdown. `--window-diagnostics` logs the original view,
 scene and output points, and any complete evidence from a rejected observation.
 
+For a fixed `--capture-offscreen` shot with `--geometry-work detailed:...`, add
+`--export-detailed <new-directory>` to save one JSON file per delivered scene sequence.
+The [offline Capture tools](../../src/devtools/capture/README.md#archive-viewer-detailed-work)
+can package and independently check each file after the Viewer exits. The option leaves
+the work request, readback budget and polling schedule unchanged. A rejected delivery
+with complete evidence can produce a file even when the Viewer exits with an error.
+
 ## Interactive profiler
 
 In a profiling-enabled build, use **Profiler** beside the scene name to open or hide

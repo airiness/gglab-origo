@@ -1,5 +1,6 @@
 #include <origo/viewer/Run.h>
 
+#include "DetailedExport.h"
 #include "OffscreenCheck.h"
 #include "SceneShaders.h"
 #include "ViewerDiagnostics.h"
@@ -52,6 +53,7 @@ namespace origo::viewer
             std::optional<rhi::AdapterRequest> adapter;
             ViewOptions view;
             std::filesystem::path captureImage;
+            std::filesystem::path detailedDirectory;
             BenchmarkOptions benchmark{};
             std::string_view profile;
         };
@@ -193,6 +195,12 @@ namespace origo::viewer
                     }
                     core::Require(options.view.shot.has_value(), "unknown courtyard shot");
                 }
+                else if (arg == "--export-detailed")
+                {
+                    core::Require(options.detailedDirectory.empty() && ++i < argc && *argv[i],
+                                  "expected one --export-detailed <new-directory>");
+                    options.detailedDirectory = argv[i];
+                }
                 else if (arg == "--capture-offscreen")
                 {
                     core::Require(!options.action && ++i < argc,
@@ -327,6 +335,10 @@ namespace origo::viewer
 #endif
             const bool offscreenShot =
                 options.action == Action::Capture || options.action == Action::Benchmark;
+            core::Require(options.detailedDirectory.empty() ||
+                              (options.action == Action::Capture &&
+                               work.Inspection() == render::GeometryWorkInspection::Detailed),
+                          "--export-detailed requires --capture-offscreen and Detailed work");
             core::Require(!options.adapter || !options.action ||
                               options.action == Action::Offscreen ||
                               options.action == Action::World ||
@@ -405,6 +417,8 @@ namespace origo::viewer
                        "view\n"
                        "       --capture-offscreen <image.ppm> captures that shot without a "
                        "window\n"
+                       "       --export-detailed <new-directory> saves each delivered Detailed "
+                       "observation for that offscreen shot\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
                        "       --benchmark-profile counters|scopes|both|graph|selected|all "
@@ -503,8 +517,37 @@ namespace origo::viewer
                 }
                 else if (options.action == Action::Capture)
                 {
-                    CaptureCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
-                                     options.captureImage, options.view.work);
+                    const auto shot = *options.view.shot;
+                    std::optional<DetailedExport> detailed;
+                    if (!options.detailedDirectory.empty())
+                    {
+                        detailed.emplace(options.detailedDirectory);
+                    }
+                    try
+                    {
+                        CaptureCourtyard(device, shaders.GetArtifacts(), shot, options.captureImage,
+                                         options.view.work, detailed ? &*detailed : nullptr);
+                    }
+                    catch (...)
+                    {
+                        // A producer rejection can still carry identity-checked failure evidence.
+                        if (detailed)
+                        {
+                            try
+                            {
+                                detailed->Write(boot, shot);
+                            }
+                            catch (const std::exception& error)
+                            {
+                                std::cerr << "Detailed export: " << error.what() << '\n';
+                            }
+                        }
+                        throw;
+                    }
+                    if (detailed)
+                    {
+                        detailed->Write(boot, shot);
+                    }
                 }
                 else if (options.action == Action::Profile)
                 {

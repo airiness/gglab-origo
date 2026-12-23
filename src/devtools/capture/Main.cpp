@@ -29,6 +29,12 @@ int main(int argc, char** argv)
                 << std::chrono::duration_cast<std::chrono::microseconds>(stagedAt - start).count()
                 << '\n';
         }
+        else if (argc == 4 && std::string_view(argv[1]) == "pack-detailed")
+        {
+            const auto staged = StagedPackage::StageDetailed(argv[2], argv[3]);
+            staged.Publish();
+            std::cout << "Published " << argv[3] << " viewer-detailed/1; content=unverified\n";
+        }
         else if (argc == 3 && std::string_view(argv[1]) == "inspect")
         {
             const auto package = ReadPackage(argv[2]);
@@ -47,6 +53,22 @@ int main(int argc, char** argv)
                               << " " << item.artifact << " offset=" << frame->offsetBytes
                               << " pitch=" << frame->rowPitchBytes << " pixels=" << pixels << '\n';
                 }
+                else if (const auto* work = std::get_if<DetailedWork>(&item.description))
+                {
+                    std::cout << item.id << " " << item.artifact << " shot=" << work->shot
+                              << " scene=" << work->scene << " revision=" << work->revision
+                              << " sequence=" << work->sequence << " point=" << work->point
+                              << " output=" << work->outputPoint
+                              << " fixed=" << work->materialMapCapacity
+                              << " capacity=" << work->capacity
+                              << " requested=" << work->requestedCount
+                              << " effective=" << work->effectiveCount
+                              << " dropped=" << work->droppedCount << " content="
+                              << (item.state.verification == Verification::ContentError
+                                      ? "producer-rejected"
+                                      : "unverified")
+                              << '\n';
+                }
                 else
                 {
                     const auto& window = std::get<FrozenMeasurement>(item.description);
@@ -63,7 +85,8 @@ int main(int argc, char** argv)
         else
         {
             std::cerr << "Usage: origo-capture pack-clear SOURCE RECIPE DESTINATION | "
-                         "pack-measurement SOURCE.json DESTINATION | inspect PACKAGE\n";
+                         "pack-measurement SOURCE.json DESTINATION | "
+                         "pack-detailed SOURCE.json DESTINATION | inspect PACKAGE\n";
             return 2;
         }
         std::cout

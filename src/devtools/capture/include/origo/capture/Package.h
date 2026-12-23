@@ -74,13 +74,28 @@ namespace origo::capture
         std::string stop;
     };
 
+    struct DetailedWork
+    {
+        std::string shot;
+        std::uint64_t scene;
+        std::uint64_t revision;
+        std::uint64_t sequence;
+        std::uint64_t point;
+        std::uint64_t outputPoint;
+        std::uint32_t materialMapCapacity;
+        std::uint32_t capacity;
+        std::uint32_t requestedCount;
+        std::uint32_t effectiveCount;
+        std::uint32_t droppedCount;
+    };
+
     struct Evidence
     {
         std::string id;
         std::string target;
         std::string artifact;
         EvidenceState state;
-        std::variant<ClearReadback, FrozenMeasurement> description;
+        std::variant<ClearReadback, FrozenMeasurement, DetailedWork> description;
     };
 
     struct Artifact
@@ -125,6 +140,8 @@ namespace origo::capture
         [[nodiscard]] static StagedPackage
         StageMeasurement(const std::filesystem::path& source,
                          const std::filesystem::path& destination);
+        [[nodiscard]] static StagedPackage StageDetailed(const std::filesystem::path& source,
+                                                         const std::filesystem::path& destination);
         void Publish() const;
 
     private:

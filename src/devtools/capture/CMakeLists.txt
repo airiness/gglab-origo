@@ -1,4 +1,4 @@
-set(captureSources Package.cpp Clear.cpp Measurement.cpp Archive.h)
+set(captureSources Package.cpp Clear.cpp Measurement.cpp Detailed.cpp Archive.h)
 set(captureHeader include/origo/capture/Package.h)
 if(WIN32)
     list(APPEND captureSources Win32Digest.cpp)
@@ -40,6 +40,8 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     set(tools "${PROJECT_SOURCE_DIR}/tools")
     set(readerSources "${tools}/capture/build_reader.py" "${tools}/capture/verify_package.py"
         "${PROJECT_SOURCE_DIR}/apps/viewer/tests/run_measurement.py"
+        "${PROJECT_SOURCE_DIR}/apps/viewer/tests/work_reference.py"
+        "${PROJECT_SOURCE_DIR}/apps/viewer/tests/courtyard_reference.py"
         "${tools}/d3d12_diagnostics.py" "${tools}/rhi_diagnostics.py" "${tools}/vulkan_layers.py")
     add_custom_command(OUTPUT "${reader}"
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${reader}"
@@ -52,7 +54,7 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-capture-tests tests/PackageTests.cpp tests/check_packages.py tests/check_clear.py
-        tests/check_measurement.py tests/check_handoff.py)
+        tests/check_measurement.py tests/check_handoff.py tests/check_detailed.py tests/check_detailed_gpu.py)
     target_link_libraries(origo-capture-tests PRIVATE origo::capture_io)
     origo_set_msvc_options(origo-capture-tests)
     origo_source_tree(origo-capture-tests .)
@@ -67,13 +69,17 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}"
             "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer-window-fifo-v3.json")
     set_tests_properties(origo-capture-measurement PROPERTIES LABELS "core;capture" TIMEOUT 90)
+    add_test(NAME origo-capture-detailed
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_detailed.py"
+            "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}")
+    set_tests_properties(origo-capture-detailed PROPERTIES LABELS "core;capture" TIMEOUT 90)
     if(TARGET origo-measurement-reports)
         add_test(NAME origo-capture-handoff
             COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_handoff.py"
                 "$<TARGET_FILE:origo-capture>" "${reader}" "$<TARGET_FILE:origo-measurement-reports>")
         set_tests_properties(origo-capture-handoff PROPERTIES LABELS "core;capture" TIMEOUT 120)
     endif()
-    if(TARGET origo-rhi-readback-tests)
+    if(TARGET origo-rhi-readback-tests OR TARGET origo-viewer)
         foreach(api IN ITEMS vulkan d3d12)
             string(TOUPPER "${api}" backend)
             if(ORIGO_ENABLE_${backend})
@@ -81,12 +87,22 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 if(api STREQUAL "d3d12" AND ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
                     set(validation --strict-validation)
                 endif()
-                add_test(NAME origo-capture-clear-${api}
-                    COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clear.py"
-                        --tool "$<TARGET_FILE:origo-capture>" --reader "${reader}"
-                        --exe "$<TARGET_FILE:origo-rhi-readback-tests>" --backend ${api} ${validation})
-                set_tests_properties(origo-capture-clear-${api} PROPERTIES
-                    LABELS "extended;capture;gpu" TIMEOUT 90 SKIP_RETURN_CODE 77)
+                if(TARGET origo-rhi-readback-tests)
+                    add_test(NAME origo-capture-clear-${api}
+                        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clear.py"
+                            --tool "$<TARGET_FILE:origo-capture>" --reader "${reader}"
+                            --exe "$<TARGET_FILE:origo-rhi-readback-tests>" --backend ${api} ${validation})
+                    set_tests_properties(origo-capture-clear-${api} PROPERTIES
+                        LABELS "extended;capture;gpu" TIMEOUT 90 SKIP_RETURN_CODE 77)
+                endif()
+                if(TARGET origo-viewer)
+                    add_test(NAME origo-capture-detailed-${api}
+                        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_detailed_gpu.py"
+                            --tool "$<TARGET_FILE:origo-capture>" --reader "${reader}"
+                            --viewer "$<TARGET_FILE:origo-viewer>" --backend ${api} --ctest ${validation})
+                    set_tests_properties(origo-capture-detailed-${api} PROPERTIES
+                        LABELS "extended;capture;gpu;viewer" TIMEOUT 180 SKIP_RETURN_CODE 77)
+                endif()
             endif()
         endforeach()
     endif()

@@ -84,14 +84,28 @@ def check_detailed(args, cmd, env, root, device, deployment, shaders):
         program = compile_variant(args.shaderc, args.backend, device["configuration"], root / fault,
                                   filename, original, replacement)
         shutil.copy2(program, deployment / program.name)
-        work, _ = rejection(cmd, env, root, device, fault, args.strict_validation)
+        export = root / (fault + "-deliveries")
+        work, _ = rejection([*cmd, "--export-detailed", export], env, root, device, fault,
+                            args.strict_validation)
         require(work["inspection"] == "Detailed" and work["capacity"] == 25
                 and field in work["error"] and value in work["error"]
                 and not any(k in work for k in (*ARRAYS, "observedSequence", "requestedCount")),
                 f"{fault}: wrong failure or evidence outside the rejected branch: {work}")
         if expected is None:
             require("evidence" not in work, "mismatched sequence exposed unverified evidence")
+            require(not list(export.iterdir()), "mismatched sequence was exported")
         else:
+            source, = export.iterdir()
+            delivery = json.loads(source.read_bytes())
+            require(delivery["work"] == work and delivery["device"] == device,
+                    "export lost original failure evidence")
+            if args.archive_tool:
+                package = root / (fault + "-archive")
+                subprocess.run([args.archive_tool, "pack-detailed", source, package], check=True)
+                verified = subprocess.run([sys.executable, "-I", "-B", "-S", args.archive_reader,
+                                           package], capture_output=True)
+                require(verified.returncode == 3 and json.loads(verified.stdout)["failure"] == work["failure"],
+                        f"{fault}: lost producer rejection: {verified.stderr}")
             data = verify_observation(work, "detailed:auto", {(4, 4): expected})
             verify_courtyard_data(data, "overview")
             index, = [i for i, check in enumerate(data["checks"]) if check["status"] == expected]
@@ -148,8 +162,12 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--adapter", help="Test one UUID or LUID instead of all eligible adapters")
     parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--archive-tool", type=Path)
+    parser.add_argument("--archive-reader", type=Path)
     parser.set_defaults(work_budget=None, work_poll_interval=None)
     args = parser.parse_args()
+    if bool(args.archive_tool) != bool(args.archive_reader):
+        parser.error("supply both archive tools or neither")
     try:
         adapters = eligible_adapters(args)
         if not adapters:

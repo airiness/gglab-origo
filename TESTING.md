@@ -63,7 +63,7 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
 | RHI, queues, bindings, swapchains or Win32 lifecycle | [RHI validation and traces](src/rhi/tests/README.md#validation-evidence) (offscreen recipes, DrawTriangle and graph timing, timestamps, Bindless probes, swapchain and window checks) |
 | App frame pacing, independent graphs or composition | [App tests](src/app/tests/README.md) (standalone `origo::app_pacing`, independent graph submissions, private and desktop ImGui composition) |
 | Viewer scenes, pacing, profiling, measurements or capture | [Viewer tests](apps/viewer/tests/README.md) (window and offscreen checks, courtyard baselines and matrix, frame pacing, CPU/GPU profiling, measurement reports and display comparison) |
-| Offline capture archives | [Package tools, relocation and corruption checks](src/devtools/capture/README.md) |
+| Offline capture archives | [Clear, frozen measurement and Viewer Detailed packages, relocation and corruption checks](src/devtools/capture/README.md) |
 | Hub handoff, console or VS workspaces | [Hub verification](apps/hub/README.md#verification) (`tools/check_vs_workspaces.py`, Viewer re-entry, profiler handoff, console checks) |
 
 ## Exit codes
@@ -75,7 +75,7 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
   test can still yield a successful CTest exit; record skips separately and never count 77 as a
   pass. Capture runners allow exit 77 only with `--ctest`; an explicit device failure must fail.
 - **3**: the [offline package reader](src/devtools/capture/README.md) verified a valid
-  package with a negative pixel verdict or unsuccessful measurement.
+  package with a negative pixel verdict, unsuccessful measurement or Detailed content failure.
 - **130**: standalone Hub console cancellation.
 - **Offline measurement reader (`run_measurement.py --report`)**: returns **0** only for a
   verified successful report; returns **1** for a verified partial report (with member count and

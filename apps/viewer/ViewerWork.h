@@ -9,6 +9,8 @@
 
 namespace origo::viewer
 {
+    class DetailedExport;
+
     inline constexpr size_t kFrameSlots = 2;
     inline constexpr size_t kViewerWorkGroups = 2;
 
@@ -50,8 +52,9 @@ namespace origo::viewer
     {
     public:
         using Validate = void (*)(const render::GeometryWorkResult&);
-        WorkHistory(const rhi::Queue& queue, bool diagnostics, Validate validate = nullptr)
-            : m_Queue(queue), m_Diagnostics(diagnostics), m_Validate(validate)
+        WorkHistory(const rhi::Queue& queue, bool diagnostics, Validate validate = nullptr,
+                    DetailedExport* detailed = nullptr)
+            : m_Queue(queue), m_Diagnostics(diagnostics), m_Validate(validate), m_Detailed(detailed)
         {
         }
 
@@ -78,6 +81,7 @@ namespace origo::viewer
         const rhi::Queue& m_Queue;
         bool m_Diagnostics;
         Validate m_Validate;
+        DetailedExport* m_Detailed;
         std::array<std::optional<Pending>, kViewerWorkGroups> m_Pending;
         std::optional<DeliveredWork> m_Latest;
     };

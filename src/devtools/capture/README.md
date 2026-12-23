@@ -1,9 +1,10 @@
 # Offline capture packages
 
-Use `origo-capture` to archive a published measurement window or a two-clear RHI run.
+Use `origo-capture` to archive a published measurement window, Viewer Detailed delivery
+or two-clear RHI run.
 Take the directory and `capture-reader.pyz` to a machine with Python 3.8 or newer.
 The reader uses the standard
-library and the bundled measurement, Vulkan, D3D12 and teardown checks. It launches no
+library and the bundled measurement, courtyard, Vulkan, D3D12 and teardown checks. It launches no
 subprocesses and needs no checkout, original build, driver, UI or network.
 
 ## Build and test
@@ -79,6 +80,56 @@ members. Success requires both **and** a `complete` stop. A deadline still wins 
 results arrived. Window reports show recorded pacing and presentation conditions;
 missing VSync requests remain unknown. Offscreen reports have no window conditions.
 
+## Archive Viewer Detailed work
+
+Build `origo-viewer` with the desired backends. It runs independently of Capture IO
+and can be deployed separately. Run from the source root with a fresh export directory
+and a different, fresh destination for each package.
+
+```powershell
+$viewer = 'build/gpu/Develop/origo-viewer.exe'
+$tool = 'build/archive/Release/origo-capture.exe'
+$reader = 'build/archive/capture-reader.pyz'
+& $viewer --backend vulkan --courtyard-shot reverse --geometry-work detailed:8 `
+    --capture-offscreen build/reverse.ppm --export-detailed build/deliveries
+& $tool pack-detailed build/deliveries/1.json build/reverse-work
+& $tool inspect build/reverse-work
+python -I -B -S $reader build/reverse-work
+```
+
+Each delivered observation is a separate source. The initial shot and unchanged repeat
+normally produce `1.json` and `2.json`. The producer matches the submitted receipt, view,
+request and graphics queue before moving its diagnostic record into two bounded slots.
+It writes the files after scene cleanup. Import only completed `.json` files.
+`BudgetFull`, missing copies, mapping failures and wrong GPU sequences produce no
+Detailed file for the affected submission. Preserve the Viewer log for those outcomes.
+Statistics and unrequested observations cannot be upgraded by the export option.
+
+The CLI checks identity and structure. The isolated Python reader checks the original
+order against the fixed reference and the independently defined courtyard geometry,
+material and first-triangle samples. A truncated list may end partway through the last
+instance. An absent instance alone cannot establish a culling decision. Exit 0 confirms
+the checks, 3 reports a producer rejection or content error with intact evidence, and
+1 rejects unusable input. Native validation is checked separately during generation.
+
+`origo-capture-detailed` covers CPU controls including reordered reservations and invalid
+consumption. With Viewer enabled, `origo-capture-detailed-<backend>` runs the production
+path. To repeat all three shots and six modes on a specific adapter, run:
+
+```powershell
+& $viewer --backend vulkan --list-adapters
+$adapter = Read-Host 'Current adapter UUID or luid:<hex>'
+python -B -I -S src/devtools/capture/tests/check_detailed_gpu.py `
+    --viewer $viewer --tool $tool --reader $reader --backend vulkan --adapter $adapter `
+    --matrix --strict-validation --output build/detailed-vulkan
+```
+
+Repeat for `d3d12` with its own adapter and output path. The matrix compares RGB with
+direct rendering, checks dispatch and copy passes, verifies the original delivery
+against the export, moves the package and runs both readers. Keep `results.json` and
+the per-shot logs with the evidence. For fault injection use the
+[Viewer tests](../../../apps/viewer/tests/README.md).
+
 ## Archive two clears
 
 This example assumes a Release multi-config CPU build and an independently built RHI
@@ -137,6 +188,22 @@ but not the set digest. Keep the original digest, keys, plan and cutoff independ
 to detect replacement of an entire internally consistent package. The frozen report
 contains Work observations, not raw Detailed arrays.
 
+### `viewer-detailed/1`
+
+One `geometry.detailed/1` item refers to the original `origo.viewer.detailed/1` bytes
+in `detailed.json`. The import-scoped Run key hashes that file. The cutoff is its scene
+sequence. Scene, revision, sequence, graphics point, color revision and output point
+use decimal strings in the manifest. Retain the Viewer receipt and returned work as
+distinct records. The data is in `work` for successful delivery or `work.evidence`
+for a producer rejection with complete arrays. Retain the original failure diagnostic.
+
+`fixed` contains all 25 courtyard map entries. `list` and `checks` each have exactly
+`capacity` entries, including empty arrays at zero. The valid prefix has
+`min(requestedCount, capacity)` elements. Positions are four components each.
+A non-finite consumer component uses an object containing `fp32Bits` and fails content
+verification. This format records public values only. It provides no raw shader layout,
+reservation trace, screenshot or proof that different packages share an execution.
+
 ### `offscreen-clear/1`
 
 The source schema has no native run identifier, so the receipt digest only identifies the imported
@@ -163,7 +230,7 @@ new format or profile. Unknown versions fail closed.
 ## Publication and limits
 
 Use an exclusively controlled parent on a filesystem supporting hard links.
-`StagedPackage::StageClear` and `StageMeasurement` claim a new directory and write
+`StagedPackage::StageClear`, `StageMeasurement` and `StageDetailed` claim a new directory and write
 the immutable artifacts and `manifest.pending`.
 Publication rereads the inputs and creates `manifest.json` in one no-replace link
 operation, then removes the temporary name. Cancellation and failed writes can
@@ -171,7 +238,7 @@ leave an unpublished directory. Use a fresh destination on retry. This guarantee
 a publication boundary for process interruption, without a power-loss durability
 guarantee. Read completed, quiescent snapshots. Inventory names are fixed regular
 files; no path in a report, receipt or native diagnostic is followed. The manifest,
-pending manifest and clear JSON are limited to 256 KiB each. A measurement report,
+pending manifest, Detailed delivery and clear JSON are limited to 256 KiB each. A measurement report,
 native log or NPY is limited to 16 MiB each, by role, not extension. JSON permits
 at most 32 nested containers and 1,000,000 values (including containers) per file,
 no duplicate keys or non-finite numbers. A report can contain up to 4,096 members.

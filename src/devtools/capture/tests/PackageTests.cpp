@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace
 {
@@ -35,6 +36,7 @@ int main(int argc, char** argv)
     try
     {
         Check(argc == 3 || argc == 4);
+        const bool detailed = argc == 4 && std::string_view(argv[1]) == "--detailed";
         const bool measurement = argc == 3;
         const std::filesystem::path root(argv[argc - 1]);
         EvidenceState state;
@@ -52,20 +54,26 @@ int main(int argc, char** argv)
         Check(!state.HasCompleteEvidence());
 
         const auto report = root / "source.json";
-        if (measurement)
+        if (measurement || detailed)
         {
-            std::filesystem::copy_file(argv[1], report);
+            std::filesystem::copy_file(argv[argc - 2], report);
         }
         const auto stage = [&](const char* name)
         {
+            if (detailed)
+            {
+                return StagedPackage::StageDetailed(report, root / name);
+            }
             return measurement ? StagedPackage::StageMeasurement(report, root / name)
                                : StagedPackage::StageClear(argv[1], argv[2], root / name);
         };
         (void)stage("cancel");
         MustFail([&] { (void)ReadPackage(root / "cancel"); });
         const auto broken = stage("broken");
-        std::filesystem::resize_file(
-            root / "broken" / (measurement ? "measurement.json" : "cyan.npy"), 10);
+        const auto* payload = detailed      ? "detailed.json"
+                              : measurement ? "measurement.json"
+                                            : "cyan.npy";
+        std::filesystem::resize_file(root / "broken" / payload, 10);
         MustFail([&] { broken.Publish(); });
         Check(!std::filesystem::exists(root / "broken" / "manifest.json"));
         const auto altered = stage("altered");
@@ -82,7 +90,7 @@ int main(int argc, char** argv)
 
         const auto good = stage("published");
         MustFail([&] { (void)stage("published"); });
-        if (measurement)
+        if (measurement || detailed)
         {
             // A staged snapshot cannot depend on a later version of the source file.
             std::ofstream(report) << "{}";
@@ -91,7 +99,17 @@ int main(int argc, char** argv)
         MustFail([&] { good.Publish(); });
         const auto package = ReadPackage(root / "published");
         Check(package.evidence.at(0).state.HasCompleteEvidence());
-        if (measurement)
+        if (detailed)
+        {
+            Check(package.run.scope == "import" && package.cutoff.domain == "scene-sequence");
+            Check(package.evidence.size() == 1 && package.artifacts.size() == 1);
+            const auto& item = package.evidence.front();
+            Check(item.state.verification == Verification::Unverified);
+            const auto& work = std::get<DetailedWork>(item.description);
+            Check(work.sequence == package.cutoff.value && work.materialMapCapacity == 25 &&
+                  work.capacity == 8 && work.effectiveCount == 8 && work.droppedCount == 17);
+        }
+        else if (measurement)
         {
             Check(package.run.scope == "native" && package.cutoff.domain == "history-position");
             Check(package.evidence.size() == 1 && package.artifacts.size() == 1);

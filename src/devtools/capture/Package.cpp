@@ -14,6 +14,7 @@ namespace origo::capture
         {
             constexpr std::string_view kClear = "offscreen-clear/1";
             constexpr std::string_view kMeasurement = "measurement-window/1";
+            constexpr std::string_view kDetailed = "viewer-detailed/1";
             // The fixed inventory bounds total payload as well as individual allocations.
             constexpr std::uintmax_t kMaxPayloadBytes = 16 * 1024 * 1024;
             constexpr std::uintmax_t kMaxMetadataBytes = 256 * 1024;
@@ -123,8 +124,20 @@ namespace origo::capture
 
         static Json Describe(Package& package)
         {
-            Json manifest =
-                package.profile == kClear ? DescribeClear(package) : DescribeMeasurement(package);
+            Json manifest;
+            if (package.profile == kClear)
+            {
+                manifest = DescribeClear(package);
+            }
+            else if (package.profile == kMeasurement)
+            {
+                manifest = DescribeMeasurement(package);
+            }
+            else
+            {
+                Check(package.profile == kDetailed, "Unsupported package profile");
+                manifest = DescribeDetailed(package);
+            }
             manifest["format"] = "origo.capture/1";
             manifest["profile"] = package.profile;
             manifest["packageId"] = package.id;
@@ -139,16 +152,24 @@ namespace origo::capture
             Check(manifest.at("format") == "origo.capture/1", "Unsupported package version");
             Package package;
             package.profile = manifest.at("profile").get<std::string>();
-            Check(package.profile == kClear || package.profile == kMeasurement,
-                  "Unsupported package profile");
             package.id = manifest.at("packageId").get<std::string>();
             Check(package.id.size() == 32 &&
                       package.id.find_first_not_of(kHex) == std::string::npos,
                   "Invalid package ID");
             // Only the selected profile can name files. Never follow a manifest path.
-            package.artifacts = package.profile == kClear
-                                    ? LoadClear(root, {})
-                                    : LoadMeasurement(root / "measurement.json");
+            if (package.profile == kClear)
+            {
+                package.artifacts = LoadClear(root, {});
+            }
+            else if (package.profile == kMeasurement)
+            {
+                package.artifacts = LoadMeasurement(root / "measurement.json");
+            }
+            else
+            {
+                Check(package.profile == kDetailed, "Unsupported package profile");
+                package.artifacts = LoadDetailed(root / "detailed.json");
+            }
             Check(manifest.at("artifacts") == Inventory(package),
                   "Invalid artifact inventory or digest");
             const auto expected = Describe(package);
@@ -181,6 +202,14 @@ namespace origo::capture
         Package package;
         package.profile = detail::kMeasurement;
         package.artifacts = detail::LoadMeasurement(source);
+        return StagedPackage(std::move(package), destination);
+    }
+
+    StagedPackage StagedPackage::StageDetailed(const fs::path& source, const fs::path& destination)
+    {
+        Package package;
+        package.profile = detail::kDetailed;
+        package.artifacts = detail::LoadDetailed(source);
         return StagedPackage(std::move(package), destination);
     }
 

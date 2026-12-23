@@ -5,6 +5,8 @@ add_executable(origo-viewer Main.cpp)
 add_library(origo-viewer-runtime STATIC
     Courtyard.cpp
     CourtyardShot.h
+    DetailedExport.cpp
+    DetailedExport.h
     Run.cpp
     OffscreenCheck.cpp
     OffscreenCheck.h

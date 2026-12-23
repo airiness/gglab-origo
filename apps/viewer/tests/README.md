@@ -87,6 +87,12 @@ amber block off its plinth. The window shot has no overlay, camera input, or liv
 The native capture checks submission, delivery, counts and array sizes. Use the Python
 capture runner for an independent comparison of each triangle, material and vertex position.
 
+The [Detailed archive checks](../../../src/devtools/capture/README.md#archive-viewer-detailed-work)
+also verify the handoff after the producer exits. The invalid courtyard shader tests exercise
+the same export with a bad section, a short index block, an unknown status and a wrong sequence.
+To include both archive readers, pass `--archive-tool <origo-capture>` and
+`--archive-reader <capture-reader.pyz>` to `run_invalid_courtyard_work.py`.
+
 ```powershell
 $viewer = "build/viewer-standalone/Develop/origo-viewer.exe"
 foreach ($backend in "vulkan", "d3d12") {

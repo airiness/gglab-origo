@@ -1262,7 +1262,7 @@ namespace origo::viewer
 
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          const WorkOptions& options)
+                          const WorkOptions& options, DetailedExport* detailed)
     {
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
@@ -1270,7 +1270,7 @@ namespace origo::viewer
         view.directionalLight = kCourtyardLight;
         std::vector<std::byte> reference;
         auto& queue = device.GetGraphicsQueue();
-        WorkHistory history(queue, true, CheckCourtyardWork);
+        WorkHistory history(queue, true, CheckCourtyardWork, detailed);
         RunCheckedScene(
             device, scene.GetScene(), shaders,
             [&](render::SceneSession& session)
