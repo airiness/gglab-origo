@@ -967,6 +967,57 @@ def verify_submission_evidence(records):
             elif not profiles:
                 require(graph["timing"] == "not-selected", "invented timing without profiling")
 
+    verify_history(settled[0]["history"], evidence, profiles, work)
+
+
+def verify_history(history, evidence, profiles, work):
+    # Reconstruct retention from the independent stream, never from delivery order.
+    ordered = sorted(evidence.values(), key=lambda row: row["operation"])
+    retained = ordered[-64:]
+    rows = history["rows"]
+    require([row["evidence"] for row in rows] == retained,
+            "history lost, reordered or changed a settled submission")
+    require(history["peakRecords"] == len(retained) and
+            history["evicted"] == len(ordered) - len(retained) and
+            history["evictedThrough"] == (ordered[-65]["operation"] if len(ordered) > 64 else 0) and
+            history["rejected"] == history["profileGaps"] == 0 and
+            history["position"] >= len(ordered) + history["evicted"] and
+            0 < history["summaryReservation"] <= 65536 and history["payloadReservation"] == 8192,
+            "invalid history coverage or reservation")
+
+    detailed = {seq: result for seq, result in work.items() if result["inspection"] == "Detailed"}
+    prefixes = [row["sequence"] for row in ordered
+                if row["sequence"] in detailed and 0 < row["effective"] <= 64]
+    payload_bytes = 0
+    positions = []
+    for item in rows:
+        sequence = item["evidence"]["sequence"]
+        profile = item["profile"]
+        require((profile is not None) == (sequence in profiles), "incorrect profile coverage")
+        if profile is not None:
+            require(not profile["recovered"] and profile["generation"] > 0 and profile["position"] > 0,
+                    "missing profile source revision")
+            positions.append((profile["generation"], profile["position"]))
+        state, prefix = "absent", None
+        if sequence in detailed:
+            result = detailed[sequence]
+            count = result["effectiveCount"]
+            if count > 64:
+                state = "too-large"
+            elif count and sequence not in prefixes[-8:]:
+                state = "expired"
+            else:
+                state, prefix = "available", result["list"][:count]
+                payload_bytes += count * 16
+        require(item["payload"] == state and item["list"] == prefix, "incorrect Work prefix")
+    require(positions == sorted(set(positions)), "reused or reversed profile position")
+    require(history["payloadBytes"] == payload_bytes <= history["peakPayloadBytes"]
+            <= history["payloadReservation"] and
+            history["payloadEvicted"] == len(prefixes) - sum(
+                bool(item["list"]) for item in rows) and
+            history["payloadRejected"] == sum(r["effectiveCount"] > 64 for r in detailed.values()),
+            "incorrect Work payload accounting")
+
 
 def run(args):
     viewer = args.viewer.resolve()

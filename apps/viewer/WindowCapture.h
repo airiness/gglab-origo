@@ -3,25 +3,34 @@
 #include "ViewerWork.h"
 
 #include <origo/app/GraphCapture.h>
+#include <origo/capture/EvidenceIndex.h>
 #include <origo/rhi/Swapchain.h>
+#if ORIGO_VIEWER_PROFILING
+#include <origo/app/ProfileProjection.h>
+#endif
 
 namespace origo::viewer
 {
     struct OutputSubmission;
 
-    // Only outstanding operations and the current attempt. Settled values leave at the
-    // next host boundary, independently of the Work and Profiler rolling histories.
+    // In-flight records survive rolling index eviction. No native receipt enters the index.
     class WindowCapture
     {
     public:
         explicit WindowCapture(const rhi::Queue& queue);
+        using Record = capture::Submission;
 
-        struct Record
+        [[nodiscard]] const capture::EvidenceIndex& History() const noexcept { return m_Index; }
+#if ORIGO_VIEWER_PROFILING
+        void SyncProfile(const profiling::History& history) noexcept
         {
-            capture::Submission submission;
-            std::optional<rhi::AcquireStatus> skipped{};
-        };
-
+            m_Rejected += m_Profile.Sync(history);
+        }
+        [[nodiscard]] app::ProfileGap LastProfileGap() const noexcept
+        {
+            return m_Profile.LastGap();
+        }
+#endif
         [[nodiscard]] rendergraph::ExecutionIds& Ids() noexcept { return m_Ids; }
         void Begin(render::SceneExecution*& scene, rendergraph::ExecutionObservation*& output);
         void Submitted(const render::SceneViewReceipt& frame,
@@ -39,7 +48,7 @@ namespace origo::viewer
         {
             for (auto& slot : m_Records)
             {
-                if (slot && (closing || !slot->submission.Pending()))
+                if (slot && (closing || !slot->Pending()))
                 {
                     receive(*slot);
                     slot.reset();
@@ -52,8 +61,15 @@ namespace origo::viewer
     private:
         [[nodiscard]] Record* Find(capture::Publication publication, rhi::SyncPoint point) noexcept;
 
+        void Update(const Record& row,
+                    std::optional<std::span<const capture::WorkItem>> prefix = {}) noexcept;
+
         const rhi::Queue& m_Queue;
         rendergraph::ExecutionIds m_Ids;
+        capture::EvidenceIndex m_Index;
+#if ORIGO_VIEWER_PROFILING
+        app::ProfileProjection m_Profile{m_Index};
+#endif
         std::optional<render::SceneExecution> m_Scene;
         std::optional<rendergraph::ExecutionObservation> m_Output;
         // Two timing pages per frame, Work groups, one presentation and one active view.

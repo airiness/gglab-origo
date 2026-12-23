@@ -15,6 +15,13 @@ namespace origo::viewer
         using capture::Presentation;
         using Json = nlohmann::json;
 
+        // Diagnostic history keeps a short execution window and a smaller cache of prefixes.
+        constexpr size_t kPrefixItems = 64;
+        constexpr size_t kPrefixSlots = 8;
+        constexpr capture::IndexBudget kIndexBudget{
+            64,           256,          64 * 1024,
+            kPrefixSlots, kPrefixItems, kPrefixSlots * kPrefixItems * sizeof(capture::WorkItem)};
+
         capture::Publication Origin(const render::ScenePublishReceipt& receipt) noexcept
         {
             return {receipt.sceneId, receipt.sequence, receipt.revision};
@@ -71,7 +78,7 @@ namespace origo::viewer
     }
 
     WindowCapture::WindowCapture(const rhi::Queue& queue)
-        : m_Queue(queue), m_Ids(app::NewExecutionRun())
+        : m_Queue(queue), m_Ids(app::NewExecutionRun()), m_Index(m_Ids.Run(), kIndexBudget)
     {
     }
 
@@ -102,8 +109,22 @@ namespace origo::viewer
         const auto work = frame.geometryWorkStatus == Status::Submitted    ? Delivery::Pending
                           : frame.geometryWorkStatus == Status::BudgetFull ? Delivery::BudgetFull
                                                                            : Delivery::NotSelected;
-        slot->emplace(capture::Submission{*graph, frame.color.GetContentRevision(),
-                                          Origin(frame.publication), work});
+        const auto& row = slot->emplace(capture::Submission{
+            *graph, frame.color.GetContentRevision(), Origin(frame.publication), work});
+        if (!m_Index.Append(row))
+        {
+            ++m_Rejected;
+        }
+    }
+
+    void WindowCapture::Update(const Record& row,
+                               std::optional<std::span<const capture::WorkItem>> prefix) noexcept
+    {
+        // An older, evicted operation can still settle once via Drain.
+        if (m_Index.Find(row.primary.id) && !m_Index.Update(row, prefix))
+        {
+            ++m_Rejected;
+        }
     }
 
     WindowCapture::Record* WindowCapture::Find(capture::Publication publication,
@@ -111,8 +132,8 @@ namespace origo::viewer
     {
         for (auto& record : m_Records)
         {
-            if (record && record->submission.publication == publication &&
-                record->submission.primary.id.point == point.GetValue() && m_Queue.Owns(point))
+            if (record && record->publication == publication &&
+                record->primary.id.point == point.GetValue() && m_Queue.Owns(point))
             {
                 return &*record;
             }
@@ -125,7 +146,11 @@ namespace origo::viewer
     {
         if (auto* record = Find(Origin(scene), scene.point))
         {
-            record->skipped = skip;
+            using Skip = capture::AcquireSkip;
+            record->skipped = skip == rhi::AcquireStatus::NotReady  ? Skip::NotReady
+                              : skip == rhi::AcquireStatus::Timeout ? Skip::Timeout
+                                                                    : Skip::OutOfDate;
+            Update(*record);
         }
         else
         {
@@ -140,12 +165,13 @@ namespace origo::viewer
         auto* record =
             Find({output.scene, output.sceneSequence, output.revision}, output.scenePoint);
         const auto graph = app::CaptureGraph(m_Queue, output.point, execution, timing);
-        if (!record || record->skipped || !graph ||
-            !record->submission.BindOutput(*graph, output.scenePoint.GetValue(),
-                                           output.colorRevision, true))
+        if (!record || !graph ||
+            !record->BindOutput(*graph, output.scenePoint.GetValue(), output.colorRevision, true))
         {
             ++m_Rejected;
+            return;
         }
+        Update(*record);
     }
 
     void WindowCapture::Presented(const OutputSubmission& output) noexcept
@@ -157,12 +183,14 @@ namespace origo::viewer
                             : *status == rhi::PresentStatus::Presented  ? Presentation::Presented
                             : *status == rhi::PresentStatus::Suboptimal ? Presentation::Suboptimal
                                                                         : Presentation::OutOfDate;
-        if (!record || !record->submission.output || !m_Queue.Owns(output.point) ||
-            record->submission.output->id.point != output.point.GetValue() ||
-            !record->submission.Present(record->submission.output->id, result))
+        if (!record || !record->output || !m_Queue.Owns(output.point) ||
+            record->output->id.point != output.point.GetValue() ||
+            !record->Present(record->output->id, result))
         {
             ++m_Rejected;
+            return;
         }
+        Update(*record);
     }
 
     void WindowCapture::Work(const render::GeometryWorkResult& result) noexcept
@@ -171,7 +199,8 @@ namespace origo::viewer
         const auto origin = Origin(result.publication);
         auto* record = Find(origin, result.publication.point);
         const auto* stats = std::get_if<render::GeometryWorkStatistics>(&result.value);
-        if (const auto* details = std::get_if<render::GeometryWorkDetails>(&result.value))
+        const auto* details = std::get_if<render::GeometryWorkDetails>(&result.value);
+        if (details)
         {
             stats = &details->statistics;
         }
@@ -180,10 +209,37 @@ namespace origo::viewer
         {
             counts.emplace(stats->requestedCount, stats->effectiveCount);
         }
-        if (!record ||
-            !record->submission.DeliverWork(origin, result.publication.point.GetValue(), counts))
+        if (!record || !record->DeliverWork(origin, result.publication.point.GetValue(), counts))
         {
             ++m_Rejected;
+            return;
+        }
+        if (!details || !counts)
+        {
+            Update(*record);
+            return;
+        }
+        // Only copy the verified effective prefix. An oversized list retains its counts.
+        std::array<capture::WorkItem, kPrefixItems> keys;
+        const size_t count = counts->effective;
+        if (count <= keys.size() && count <= details->list.size())
+        {
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto& key = details->list[i];
+                keys[i] = {key.instanceSlot, key.sectionIndex, key.instanceGeneration,
+                           key.geometryGeneration};
+            }
+            Update(*record, std::span{keys}.first(count));
+        }
+        else if (count > keys.size())
+        {
+            Update(*record, std::span<const capture::WorkItem>{});
+        }
+        else
+        {
+            ++m_Rejected;
+            Update(*record);
         }
     }
 
@@ -192,45 +248,120 @@ namespace origo::viewer
     {
         for (auto& record : m_Records)
         {
-            if (record && app::CaptureTiming(record->submission, m_Queue, result, ns))
+            if (record && app::CaptureTiming(*record, m_Queue, result, ns))
             {
+                Update(*record);
                 return;
             }
         }
         ++m_Rejected;
     }
 
+    namespace
+    {
+        Json Describe(const capture::Submission& row)
+        {
+            const auto& origin = *row.publication;
+            using Skip = capture::AcquireSkip;
+            const char* acquire = row.skipped == Skip::NotReady    ? "not-ready"
+                                  : row.skipped == Skip::Timeout   ? "timeout"
+                                  : row.skipped == Skip::OutOfDate ? "out-of-date"
+                                  : row.output                     ? "acquired"
+                                                                   : "unknown";
+            return {{"event", "submission-evidence"},
+                    {"run", row.primary.id.run},
+                    {"operation", row.primary.id.operation},
+                    {"queue", "graphics"},
+                    {"scene", origin.scene},
+                    {"revision", origin.revision},
+                    {"sequence", origin.sequence},
+                    {"colorRevision", row.colorRevision},
+                    {"primary", Describe(row.primary)},
+                    {"acquire", acquire},
+                    {"output", row.output ? Describe(*row.output) : Json(nullptr)},
+                    {"presentation", PresentationName(row.presentation)},
+                    {"work", StateName(row.work)},
+                    {"requested", row.counts ? Json(row.counts->requested) : Json(nullptr)},
+                    {"effective", row.counts ? Json(row.counts->effective) : Json(nullptr)}};
+        }
+
+        Json DescribeHistory(const capture::EvidenceIndex& history)
+        {
+            const auto head = history.Head();
+            const auto& use = history.Usage();
+            Json rows = Json::array();
+            std::array<capture::Evidence, 8> batch{};
+            capture::BrowseCursor cursor{head};
+            for (;;)
+            {
+                const auto page = history.Browse(cursor, batch);
+                for (const auto& row : std::span{batch}.first(page.written))
+                {
+                    const auto& id = row.submission.primary.id;
+                    Json item = {{"evidence", Describe(row.submission)},
+                                 {"profile", nullptr},
+                                 {"list", nullptr}};
+                    if (row.profile)
+                    {
+                        const auto& link = *row.profile;
+                        item["profile"] = {{"generation", link.generation},
+                                           {"position", link.position},
+                                           {"recovered", link.recovered},
+                                           {"step", link.step},
+                                           {"draws", link.draws},
+                                           {"triangles", link.triangles},
+                                           {"valid", link.valid}};
+                    }
+                    using State = capture::PayloadState;
+                    item["payload"] = row.payload == State::Available  ? "available"
+                                      : row.payload == State::Expired  ? "expired"
+                                      : row.payload == State::TooLarge ? "too-large"
+                                                                       : "absent";
+                    if (row.payload == State::Available)
+                    {
+                        std::array<capture::WorkItem, kPrefixItems> keys;
+                        const auto n = history.ReadWork(id, 0, keys).value();
+                        auto& list = item["list"] = Json::array();
+                        for (const auto& key : std::span{keys}.first(n))
+                        {
+                            list.push_back({{"instanceSlot", key.instanceSlot},
+                                            {"sectionIndex", key.sectionIndex},
+                                            {"instanceGeneration", key.instanceGeneration},
+                                            {"geometryGeneration", key.geometryGeneration}});
+                        }
+                    }
+                    rows.push_back(std::move(item));
+                }
+                cursor = page.next;
+                if (!page.more)
+                {
+                    break;
+                }
+            }
+            return {{"rows", std::move(rows)},
+                    {"position", head.position},
+                    {"evicted", use.evicted},
+                    {"evictedThrough", use.evictedThrough},
+                    {"rejected", use.rejected},
+                    {"profileGaps", use.profileGaps},
+                    {"peakRecords", use.peakRecords},
+                    {"summaryReservation", use.reservedSummaryBytes},
+                    {"payloadReservation", use.reservedPayloadBytes},
+                    {"payloadBytes", use.payloadBytes},
+                    {"peakPayloadBytes", use.peakPayloadBytes},
+                    {"payloadEvicted", use.payloadEvicted},
+                    {"payloadRejected", use.payloadRejected}};
+        }
+    }
+
     void WindowCapture::Report(bool closing)
     {
         size_t pending = 0;
         Drain(
-            [&](const Record& record)
+            [&](const Record& row)
             {
-                const auto& row = record.submission;
                 pending += row.Pending();
-                const auto& origin = *row.publication;
-                const auto skipped = record.skipped;
-                const char* acquire =
-                    skipped      ? (*skipped == rhi::AcquireStatus::NotReady  ? "not-ready"
-                                    : *skipped == rhi::AcquireStatus::Timeout ? "timeout"
-                                                                              : "out-of-date")
-                    : row.output ? "acquired"
-                                 : "unknown";
-                Emit({{"event", "submission-evidence"},
-                      {"run", row.primary.id.run},
-                      {"operation", row.primary.id.operation},
-                      {"queue", "graphics"},
-                      {"scene", origin.scene},
-                      {"revision", origin.revision},
-                      {"sequence", origin.sequence},
-                      {"colorRevision", row.colorRevision},
-                      {"primary", Describe(row.primary)},
-                      {"acquire", acquire},
-                      {"output", row.output ? Describe(*row.output) : Json(nullptr)},
-                      {"presentation", PresentationName(row.presentation)},
-                      {"work", StateName(row.work)},
-                      {"requested", row.counts ? Json(row.counts->requested) : Json(nullptr)},
-                      {"effective", row.counts ? Json(row.counts->effective) : Json(nullptr)}});
+                Emit(Describe(row));
             },
             closing);
         if (closing)
@@ -238,7 +369,8 @@ namespace origo::viewer
             Emit({{"event", "submission-settlement"},
                   {"run", m_Ids.Run()},
                   {"pending", pending},
-                  {"rejected", m_Rejected}});
+                  {"rejected", m_Rejected},
+                  {"history", DescribeHistory(m_Index)}});
         }
     }
 }

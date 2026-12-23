@@ -14,9 +14,36 @@ For the CPU checks alone, run from the repository root in a fresh build director
 
 ```powershell
 cmake -S . -B build/submissions -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_CAPTURE_IO=OFF -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/submissions --config Release --target origo-submission-tests all_verify_interface_header_sets
-ctest --test-dir build/submissions -C Release -R '^origo-capture-submission$' --output-on-failure --no-tests=error
+cmake --build build/submissions --config Release --target origo-submission-tests origo-evidence-index-tests all_verify_interface_header_sets
+ctest --test-dir build/submissions -C Release -R '^origo-capture-(submission|history)$' --output-on-failure --no-tests=error
 ```
+
+## Live evidence index
+
+[EvidenceIndex](include/origo/capture/EvidenceIndex.h) covers the submissions a host
+actually publishes in a single Run. Construct it before observing. Its fixed reserve
+includes the index, entries, change ring and slot owners. The optional Work array
+has a separate byte limit. A bad budget or allocation failure fails construction.
+All subsequent index operations use caller buffers or the reserved storage.
+
+- Append primary graphs in increasing operation order. Update a known identity only
+  when a delivery advances. Eviction follows execution order even for late results.
+  Hosts keep accepted in-flight deliveries independently of this rolling window.
+- Call `Browse({index.Head(range)}, rows)` with an inclusive operation range. Continue
+  with the returned `next` while `more` is true. Restart a stale scan at a new head.
+  `evictedThrough` bounds lost history. Holes do not imply an execution happened.
+- Save the scan cutoff and call `Changes(cutoff, events)` for later notifications.
+  Continue with `Changes(page.next, events, page.cutoff)` to finish a fixed interval.
+  A gap requires a new scan. Notifications identify changes to the live view.
+  They do not pin old versions. A profile gap invalidates all previous profile links.
+- `Find` borrows until the next mutation. `ReadWork` copies a slice of the original
+  effective prefix by primary identity and offset. A zero count is valid. An absent,
+  expired or oversized prefix leaves the submission and its counts queryable.
+
+With both runtimes enabled, the host uses `origo::profile_projection` to join the
+visible Profiler summaries at a publication boundary. Source generation and position
+identify a publication or a marked recovery cutoff. The host forwards the original
+Work, presentation and timing results once. Queries never poll, submit or request data.
 
 ## Offline capture packages
 

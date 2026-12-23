@@ -298,7 +298,13 @@ namespace origo::viewer
 #if ORIGO_VIEWER_CAPTURE
                 if (capture)
                 {
+                    const auto& graph =
+                        std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                            frame.publication.graphDiagnostics);
+                    const auto owners = graph.use_count();
                     capture->Submitted(frame, *execution);
+                    Require(owners > 0 && graph.use_count() == owners,
+                            "history retained the scene graph");
                 }
 #endif
 #if ORIGO_VIEWER_PROFILING
@@ -955,12 +961,23 @@ namespace origo::viewer
                                                 ViewerProfile::kDefaultBudget, kVisible, &evidence);
 #endif
             const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted);
+#if ORIGO_VIEWER_PROFILING
+            auto& source = run.profile->Records();
+            evidence.SyncProfile(source);
+            const auto sampleA = *source.Find(source.At(0));
+#endif
             const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted, true);
             Require(a.receipt.revision == b.receipt.revision &&
                         a.view.worldToView != b.view.worldToView,
                     "expected two different views");
+            run.fixture.Complete(a.receipt.point);
+            const auto blocked = run.session->SubmitView({.view = b.view});
+            const auto* retry = std::get_if<render::SceneSessionError>(&blocked);
+            Require(retry && retry->kind == render::SceneSessionErrorKind::Retry,
+                    "color reused while output was reading it");
             run.fixture.Complete(*a.output.point);
 #if ORIGO_VIEWER_PROFILING
+            evidence.SyncProfile(source);
             run.profile->Select("off");
 #endif
             // C starts after recording stops while both earlier Work groups remain outstanding.
@@ -976,7 +993,9 @@ namespace origo::viewer
             auto frame =
                 Take(run.session->SubmitView({.view = view, .geometryWork = run.request}, scene));
             Require(frame.geometryWorkStatus == Status::BudgetFull &&
-                        frame.publication.revision > b.receipt.revision,
+                        frame.publication.revision > b.receipt.revision &&
+                        frame.color.GetContentRevision() != a.output.colorRevision &&
+                        evidence.History().Usage().records == 2,
                     "expected edited C");
             evidence.Submitted(frame, *scene);
             WindowOutput finalOutput(run.device, run.swapchain);
@@ -1013,9 +1032,30 @@ namespace origo::viewer
             Require(rows.size() == 3 && !evidence.Rejected() && run.session->Close().canDestroy &&
                         !run.history.PendingCount() && !run.fixture.HasBackendViolations(),
                     "lost or duplicated submission evidence");
-            const auto& first = rows[0].submission;
-            const auto& skipped = rows[1].submission;
-            const auto& last = rows[2].submission;
+            std::array<capture::Evidence, 3> indexed{};
+            const auto& index = evidence.History();
+#if ORIGO_VIEWER_PROFILING
+            const auto delivered = index.Head();
+            evidence.SyncProfile(source);
+            evidence.SyncProfile(source);
+            Require(delivered == index.Head() && !index.Usage().profileGaps && !evidence.Rejected(),
+                    "source replay duplicated deliveries");
+#endif
+            const auto page = index.Browse({index.Head()}, indexed);
+            Require(page.written == rows.size() && !page.more && !index.Usage().rejected,
+                    "draining in-flight records lost the rolling history");
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                Require(indexed[i].submission == rows[i],
+                        "indexed submission differs from original");
+            }
+            const auto& first = rows[0];
+            const auto& skipped = rows[1];
+            const auto& last = rows[2];
+            Require(index.ReadWork(first.primary.id, 0, {}) == 0 &&
+                        index.ReadWork(skipped.primary.id, 0, {}) == 0 &&
+                        !index.ReadWork(last.primary.id, 0, {}),
+                    "empty Work confused with missing Work");
             Require(first.primary.id.run == skipped.primary.id.run &&
                         last.primary.id.run == first.primary.id.run &&
                         first.primary.id.operation < skipped.primary.id.operation &&
@@ -1026,7 +1066,7 @@ namespace origo::viewer
                         first.counts->requested == 25 &&
                         skipped.primary.id.point == b.receipt.point.GetValue() &&
                         skipped.colorRevision == b.output.colorRevision && !skipped.output &&
-                        rows[1].skipped == rhi::AcquireStatus::NotReady && skipped.counts &&
+                        skipped.skipped == capture::AcquireSkip::NotReady && skipped.counts &&
                         skipped.counts->requested == 25 && last.output &&
                         last.output->id.point == c.point.GetValue() &&
                         last.presentation == capture::Presentation::Failed && !last.counts &&
@@ -1036,8 +1076,76 @@ namespace origo::viewer
             Require(first.primary.nanoseconds && first.output->nanoseconds &&
                         skipped.primary.nanoseconds && !run.profile->Pending(),
                     "stopping the profiler dropped late timings");
+            Require(!indexed[0].profile && indexed[1].profile && !indexed[2].profile,
+                    "profile eviction destroyed or misattributed evidence");
+            // Read two publications under a single cutoff, then overflow the change ring.
+            const auto old = source.Head();
+            const auto runId = old.run;
+            const auto generation = old.generation + 1;
+            constexpr profiling::HistoryBudget budget{5, 2, 0, 2, 1024 * 1024, 0, 1024};
+            profiling::History replacement(runId, generation, budget);
+            evidence.SyncProfile(replacement);
+            Require(evidence.LastProfileGap().after == old &&
+                        evidence.LastProfileGap().through == replacement.Head() &&
+                        !index.Find(skipped.primary.id)->profile,
+                    "generation change retained stale links");
+            auto publish = [&](profiling::Sample sample)
+            {
+                sample.key.dictionary = generation;
+                Require(replacement.Append(sample).has_value(), "source publication failed");
+            };
+            publish(sampleA);
+            publish(*source.Find(source.At(0)));
+            evidence.SyncProfile(replacement);
+            const auto projected = replacement.Head();
+            const auto one = index.Find(first.primary.id)->profile;
+            const auto two = index.Find(skipped.primary.id)->profile;
+            Require(one && two && !one->recovered && !two->recovered && one->position == 1 &&
+                        two->position == 2 && one->generation == generation &&
+                        two->generation == generation && one->draws == sampleA.draws &&
+                        one->triangles == sampleA.triangles,
+                    "page cutoff used as publication position");
+            profiling::Sample attempt{};
+            attempt.key = {runId, generation, last.primary.id.operation};
+            for (size_t i = 0; i < 3; ++i)
+            {
+                ++attempt.key.operation;
+                publish(attempt);
+            }
+            evidence.SyncProfile(replacement);
+            const auto recovered = index.Head();
+            evidence.SyncProfile(replacement);
+            const auto link = index.Find(first.primary.id)->profile;
+            Require(index.Head() == recovered && link && link->recovered &&
+                        link->position == replacement.Head().position &&
+                        index.Find(first.primary.id)->submission == first &&
+                        index.Usage().profileGaps == 2 && !evidence.Rejected() &&
+                        evidence.LastProfileGap().after == projected &&
+                        evidence.LastProfileGap().through == replacement.Head(),
+                    "missing recovery cutoff or lost capture delivery");
+            profiling::History foreign(runId + 1, generation, budget);
+            evidence.SyncProfile(foreign);
+            Require(index.Head() == recovered && evidence.Rejected() == 1,
+                    "foreign source accepted");
+            ++attempt.key.operation;
+            publish(attempt);
+            evidence.SyncProfile(replacement);
+            Require(index.Usage().profileGaps == 2 && !index.Find(first.primary.id)->profile &&
+                        index.Find(skipped.primary.id)->profile && evidence.Rejected() == 1,
+                    "source did not resume from the recovery cutoff");
+            profiling::History conflict(runId, generation + 1, budget);
+            auto incompatible = sampleA;
+            ++incompatible.sceneGraph.id.submission;
+            incompatible.key.dictionary = generation + 1;
+            Require(conflict.Append(incompatible).has_value(), "failed to construct conflict");
+            evidence.SyncProfile(conflict);
+            Require(evidence.Rejected() == 2 && !index.Find(first.primary.id)->profile &&
+                        index.Find(first.primary.id)->submission == first &&
+                        evidence.LastProfileGap().through == conflict.Head(),
+                    "conflicting submission acquired a link or overwrote capture");
 #else
-            Require(!first.primary.nanoseconds && !first.output->nanoseconds &&
+            Require(!indexed[0].profile && !indexed[1].profile && !indexed[2].profile &&
+                        !first.primary.nanoseconds && !first.output->nanoseconds &&
                         !skipped.primary.nanoseconds,
                     "invented timing without profiling");
 #endif

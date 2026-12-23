@@ -3,9 +3,13 @@
 #include <origo/rhi/test/TestDevice.h>
 #if ORIGO_TEST_GRAPH_CAPTURE
 #include <origo/app/GraphCapture.h>
+#include <origo/capture/EvidenceIndex.h>
 #endif
 #if ORIGO_TEST_GRAPH_PROFILE
 #include <origo/app/GraphProfile.h>
+#if ORIGO_TEST_GRAPH_CAPTURE
+#include <origo/app/ProfileProjection.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -82,6 +86,9 @@ namespace origo::checks
             rhi::Device& device;
             rg::ExecutionIds ids{app::NewExecutionRun()};
             rg::GpuTimings timings{device, {4, 4, 128, 4}};
+#if ORIGO_TEST_GRAPH_CAPTURE
+            capture::EvidenceIndex evidenceIndex{ids.Run(), {2, 16, 4096, 0, 0, 0}};
+#endif
             Background background;
             std::optional<Snapshot> last;
 #if ORIGO_TEST_GRAPH_PROFILE
@@ -109,6 +116,14 @@ namespace origo::checks
                                                     last->input.revision, window),
                             "wrong independent color source");
                 }
+                if (op.skipped)
+                {
+                    using Skip = capture::AcquireSkip;
+                    evidence.skipped = *op.skipped == Status::NotReady  ? Skip::NotReady
+                                       : *op.skipped == Status::Timeout ? Skip::Timeout
+                                                                        : Skip::OutOfDate;
+                }
+                Require(evidenceIndex.Append(evidence), "independent publication was not indexed");
 #endif
 #if ORIGO_TEST_GRAPH_PROFILE
                 p::Sample row{};
@@ -170,14 +185,27 @@ namespace origo::checks
                                 app::CaptureTiming(original, graphics, *delivery, ns) &&
                                 !app::CaptureTiming(original, graphics, *delivery, ns),
                             "independent timing misattributed or repeated");
+                    Require(evidenceIndex.Update(original),
+                            "late timing missed the independent history");
 #endif
                     results[index] = std::move(delivery);
                 }
                 Require(!timings.Pending(), "undrained GPU timing");
 #if ORIGO_TEST_GRAPH_CAPTURE
+#if ORIGO_TEST_GRAPH_PROFILE
+                app::ProfileProjection projection(evidenceIndex);
+                Require(!projection.Sync(history) && !evidenceIndex.Usage().profileGaps,
+                        "independent profile projection failed");
+#endif
                 for (const auto* op : {&a, &b})
                 {
                     const auto& row = *op->evidence;
+                    const auto* indexed = evidenceIndex.Find(row.primary.id);
+                    Require(indexed && indexed->submission == row &&
+                                indexed->payload == capture::PayloadState::Absent &&
+                                indexed->profile.has_value() == bool(ORIGO_TEST_GRAPH_PROFILE) &&
+                                (!indexed->profile || indexed->profile->draws == op->draws),
+                            "independent history changed output or invented scene data");
                     Require(!row.Pending() && !row.publication && !row.counts &&
                                 row.work == capture::Delivery::NotSelected &&
                                 row.primary.id.point == op->source->point.GetValue() &&
@@ -239,6 +267,11 @@ namespace origo::checks
                                 history.Find(selected)->Workload() == "Clear",
                             "late update displaced workload");
                 }
+#if ORIGO_TEST_GRAPH_CAPTURE
+                const auto settled = evidenceIndex.Head();
+                Require(!projection.Sync(history) && settled == evidenceIndex.Head(),
+                        "independent timing reported twice");
+#endif
                 history.Release(selected);
                 Require(history.Pending() == 0 && history.Size() == 2,
                         "pending or duplicate sample");
@@ -542,6 +575,7 @@ namespace origo::checks
                                                             submitted.point.GetValue()),
                                          outcome),
                     "wrong independent presentation");
+            Require(seq.evidenceIndex.Update(*op.evidence), "presentation did not reach history");
 #endif
             fixture.Complete(submitted.point);
         }

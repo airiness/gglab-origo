@@ -16,6 +16,9 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_graph_capture", "origo::capture", True),
             ("origo_graph_capture", "origo::rendergraph", True),
             ("origo_graph_capture", "origo::profiling", False),
+            ("origo_profile_projection", "origo::capture", True),
+            ("origo_profile_projection", "origo::profiling", True),
+            ("origo_profile_projection", "origo::rendergraph", False),
             ("origo_capture_io", "origo::rhi", False),
             ("origo_capture_io", "$<LINK_ONLY:origo::profiling>", False),
             ("origo_capture_io", "nlohmann_json", False),
@@ -45,7 +48,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "cmake_minimum_required(VERSION 3.24)\n"
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
-                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling app_pacing capture capture_io graph_capture)\n"
+                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling app_pacing capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
@@ -101,6 +104,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("devtools/ProfilerPanel.cpp", "origo/app/Window.h", "devtools -> app"),
             ("devtools/ProfilerPanel.cpp", "origo/devtools/ProfileInspection.h", None),
             ("app/GraphProfile.cpp", "origo/devtools/ProfilerPanel.h", "graph_profile -> devtools"),
+            ("app/ProfileProjection.cpp", "origo/rhi/Device.h", "profile_projection -> rhi"),
             ("app/GraphCapture.cpp", "origo/profiling/Session.h", "graph_capture -> profiling"),
             ("app/GraphCapture.cpp", "origo/rendergraph/Execution.h", None),
             ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),

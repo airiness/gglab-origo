@@ -44,7 +44,10 @@ With `ORIGO_BUILD_CAPTURE=ON`, the independent tests also check the
 [submission values](../../devtools/capture/README.md#in-process-submission-evidence)
 against queue receipts. A graph with output is followed by a graph without output.
 Neither has a scene. The tests reject a point from another queue with the same numeric value.
-Profiler History is optional.
+The [live index](../../devtools/capture/README.md#live-evidence-index) must preserve
+both operations as their original timings arrive. With Profiler History enabled,
+the same projection as the Viewer links each graph to its own workload and consumes
+later source changes without publishing a second delivery.
 
 The unsuffixed Core cases use SPIR-V on a controlled device. Backend-suffixed tests use real
 submissions and RGBA8 readback. On Windows, `-window-` tests operate on a private desktop. Use

@@ -7,11 +7,12 @@ namespace origo::capture
     {
         const auto& source = primary.id;
         const auto& id = graph.id;
-        if (output || !source.run || !source.operation || !source.graph || !source.submission ||
-            !source.point || source.run != id.run || source.operation != id.operation ||
-            !id.graph || !id.submission || id.graph == source.graph ||
-            id.submission == source.submission || id.point <= source.point ||
-            producerPoint != source.point || importedColor != colorRevision)
+        if (output || skipped != AcquireSkip::None || !source.run || !source.operation ||
+            !source.graph || !source.submission || !source.point || source.run != id.run ||
+            source.operation != id.operation || !id.graph || !id.submission ||
+            id.graph == source.graph || id.submission == source.submission ||
+            id.point <= source.point || producerPoint != source.point ||
+            importedColor != colorRevision)
         {
             return false;
         }

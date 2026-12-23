@@ -34,8 +34,16 @@ In a profiling build, replace `--courtyard --geometry-work detailed:8` with
 `--profiler-graphs` for timed graphs or `--profiler` to switch recording during the run.
 The checker pairs each `submission-evidence` event with the original publication, output
 or skip, Work and available profile records. It requires one `submission-settlement`
-with zero rejected and pending items. Omit `--capture-submissions` to check that both
-events stay absent, including in builds with Capture disabled.
+with zero rejected and pending items. Its [live history](../../../src/devtools/capture/README.md#live-evidence-index)
+keeps up to 64 submissions and 256 changes within a 64 KiB summary budget. Eight
+separate slots hold up to 64 Detailed Work keys each. The checker reconstructs the
+execution window, profile coverage, effective prefixes and evictions from the other
+events. Omit `--capture-submissions` to check that both events stay absent, including
+in builds with Capture disabled.
+
+The controlled test checks graph ownership, color reuse after output completion,
+source eviction, generation changes, lost updates, recovery and wrong identities.
+Run the CPU history tests for filtered paging, out-of-order results and byte limits.
 
 ## Window and offscreen checks
 

@@ -40,6 +40,7 @@ namespace origo::capture
         TimingSource source{};
         Delivery timing = source.markers ? Delivery::Pending : Delivery::NotSelected;
         std::optional<double> nanoseconds{};
+        bool operator==(const SubmittedGraph&) const = default;
     };
 
     enum class Presentation
@@ -56,6 +57,15 @@ namespace origo::capture
     struct WorkCounts
     {
         uint32_t requested, effective;
+        bool operator==(const WorkCounts&) const = default;
+    };
+
+    enum class AcquireSkip
+    {
+        None,
+        NotReady,
+        Timeout,
+        OutOfDate
     };
 
     // A single operation. No history slot, graph, image or readback is retained.
@@ -68,6 +78,8 @@ namespace origo::capture
         std::optional<WorkCounts> counts{};
         std::optional<SubmittedGraph> output{};
         Presentation presentation = Presentation::None;
+        AcquireSkip skipped = AcquireSkip::None;
+        bool operator==(const Submission&) const = default;
 
         [[nodiscard]] bool BindOutput(SubmittedGraph graph, uint64_t producerPoint,
                                       uint64_t importedColor, bool window) noexcept;

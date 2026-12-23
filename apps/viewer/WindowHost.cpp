@@ -201,10 +201,7 @@ namespace origo::viewer
                 }
                 Close(failure);
 #if ORIGO_VIEWER_CAPTURE
-                if (m_Capture)
-                {
-                    m_Capture->Report(true);
-                }
+                ReportCapture(true);
 #endif
                 if (failure)
                 {
@@ -339,13 +336,26 @@ namespace origo::viewer
                 return m_Schedule.Plan(now, Drawable(), cutoff);
             }
 
+#if ORIGO_VIEWER_CAPTURE
+            void ReportCapture(bool closing)
+            {
+                if (m_Capture)
+                {
+#if ORIGO_VIEWER_PROFILING
+                    if (auto* recorder = m_Profiler.Recorder())
+                    {
+                        m_Capture->SyncProfile(recorder->Records());
+                    }
+#endif
+                    m_Capture->Report(closing);
+                }
+            }
+#endif
+
             void Tick()
             {
 #if ORIGO_VIEWER_CAPTURE
-                if (m_Capture)
-                {
-                    m_Capture->Report();
-                }
+                ReportCapture(false);
 #endif
                 const auto extent = m_Window.GetClientExtent();
                 const rhi::Extent2D client{extent.width, extent.height};
