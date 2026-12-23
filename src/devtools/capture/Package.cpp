@@ -12,16 +12,20 @@ namespace origo::capture
     {
         namespace
         {
-            // Bound allocations before decoding untrusted files. The clear profile has five files.
-            constexpr std::uintmax_t kMaxFileBytes = 16 * 1024 * 1024;
-            constexpr std::uintmax_t kMaxJsonBytes = 256 * 1024;
+            constexpr std::string_view kClear = "offscreen-clear/1";
+            constexpr std::string_view kMeasurement = "measurement-window/1";
+            // The fixed inventory bounds total payload as well as individual allocations.
+            constexpr std::uintmax_t kMaxPayloadBytes = 16 * 1024 * 1024;
+            constexpr std::uintmax_t kMaxMetadataBytes = 256 * 1024;
             constexpr int kMaxJsonDepth = 32;
+            constexpr std::size_t kMaxJsonValues = 1'000'000;
             constexpr char kHex[] = "0123456789abcdef";
         }
 
         std::string Sha256(std::string_view bytes)
         {
             std::string text;
+            text.reserve(64);
             for (const auto byte : ComputeDigest(bytes))
             {
                 text += kHex[byte >> 4];
@@ -32,35 +36,47 @@ namespace origo::capture
 
         Json Parse(std::string_view bytes)
         {
+            Check(bytes.find('\0') == std::string_view::npos && !bytes.starts_with("\xEF\xBB\xBF"),
+                  "Invalid JSON encoding");
             std::vector<std::set<std::string>> keys;
-            return Json::parse(bytes,
-                               [&](int depth, Json::parse_event_t event, Json& value)
-                               {
-                                   Check(depth <= kMaxJsonDepth, "Excessive JSON nesting");
-                                   if (event == Json::parse_event_t::object_start)
-                                   {
-                                       keys.emplace_back();
-                                   }
-                                   else if (event == Json::parse_event_t::key)
-                                   {
-                                       Check(keys.back().insert(value.get<std::string>()).second,
-                                             "Duplicate JSON key");
-                                   }
-                                   else if (event == Json::parse_event_t::object_end)
-                                   {
-                                       keys.pop_back();
-                                   }
-                                   return true;
-                               });
+            std::size_t values = 0;
+            return Json::parse(
+                bytes,
+                [&](int depth, Json::parse_event_t event, Json& value)
+                {
+                    const bool container = event == Json::parse_event_t::array_start ||
+                                           event == Json::parse_event_t::object_start;
+                    Check(!container || depth < kMaxJsonDepth, "Excessive JSON nesting");
+                    if (container || event == Json::parse_event_t::value)
+                    {
+                        Check(++values <= kMaxJsonValues, "Too many JSON values");
+                    }
+                    if (event == Json::parse_event_t::object_start)
+                    {
+                        keys.emplace_back();
+                    }
+                    else if (event == Json::parse_event_t::key)
+                    {
+                        Check(keys.back().insert(value.get_ref<const std::string&>()).second,
+                              "Duplicate JSON key");
+                    }
+                    else if (event == Json::parse_event_t::object_end)
+                    {
+                        keys.pop_back();
+                    }
+                    return true;
+                });
         }
 
-        std::string ReadFileBytes(const fs::path& path)
+        std::string ReadFileBytes(const fs::path& path, FileRole role)
         {
-            Check(fs::is_regular_file(fs::symlink_status(path)),
+            // The final entry may still share its inode with manifest.pending after interruption.
+            Check(fs::is_regular_file(fs::symlink_status(path)) &&
+                      (role == FileRole::Entry || fs::hard_link_count(path) == 1),
                   "Missing or linked file: " + path.filename().string());
             const auto size = fs::file_size(path);
-            const bool metadata = path.extension() == ".json" || path.extension() == ".pending";
-            Check(size > 0 && size <= (metadata ? kMaxJsonBytes : kMaxFileBytes),
+            const bool payload = role == FileRole::ClearData || role == FileRole::Measurement;
+            Check(size > 0 && size <= (payload ? kMaxPayloadBytes : kMaxMetadataBytes),
                   "Invalid file size");
             std::string bytes(static_cast<std::size_t>(size), '\0');
             std::ifstream stream(path, std::ios::binary);
@@ -107,31 +123,39 @@ namespace origo::capture
 
         static Json Describe(Package& package)
         {
-            Json manifest = DescribeClear(package);
+            Json manifest =
+                package.profile == kClear ? DescribeClear(package) : DescribeMeasurement(package);
             manifest["format"] = "origo.capture/1";
+            manifest["profile"] = package.profile;
             manifest["packageId"] = package.id;
-            manifest["cutoff"] = std::to_string(package.cutoff);
-            manifest["run"] = {{"scope", "import"}, {"id", package.run}};
+            manifest["cutoff"] = std::to_string(package.cutoff.value);
+            manifest["run"] = {{"scope", package.run.scope}, {"id", package.run.id}};
             return manifest;
         }
 
         static Package Decode(const fs::path& root, const std::string& text)
         {
-            Check(fs::is_directory(fs::symlink_status(root)), "Invalid archive directory");
-            auto manifest = Parse(text);
-            Check(manifest.at("format") == "origo.capture/1" &&
-                      manifest.at("profile") == "offscreen-clear/1",
-                  "Unsupported package version or profile");
+            const auto manifest = Parse(text);
+            Check(manifest.at("format") == "origo.capture/1", "Unsupported package version");
             Package package;
+            package.profile = manifest.at("profile").get<std::string>();
+            Check(package.profile == kClear || package.profile == kMeasurement,
+                  "Unsupported package profile");
             package.id = manifest.at("packageId").get<std::string>();
             Check(package.id.size() == 32 &&
                       package.id.find_first_not_of(kHex) == std::string::npos,
                   "Invalid package ID");
-            // Never open a name supplied by the manifest. This profile has a closed, flat inventory.
-            package.artifacts = LoadClear(root, {});
+            // Only the selected profile can name files. Never follow a manifest path.
+            package.artifacts = package.profile == kClear
+                                    ? LoadClear(root, {})
+                                    : LoadMeasurement(root / "measurement.json");
             Check(manifest.at("artifacts") == Inventory(package),
                   "Invalid artifact inventory or digest");
             const auto expected = Describe(package);
+            // The original clear profile implies the domain and need not spell it out.
+            Check(!manifest.contains("cutoffDomain") ||
+                      manifest.at("cutoffDomain") == package.cutoff.domain,
+                  "Invalid cutoff domain");
             for (const auto& [key, value] : expected.items())
             {
                 // dump preserves integer vs floating point distinctions in protocol fields.
@@ -146,26 +170,44 @@ namespace origo::capture
     {
         detail::Check(!recipe.empty(), "A source recipe is required");
         Package package;
-        package.id = detail::NewId();
+        package.profile = detail::kClear;
         package.artifacts = detail::LoadClear(source, recipe);
-        StagedPackage staged;
+        return StagedPackage(std::move(package), destination);
+    }
+
+    StagedPackage StagedPackage::StageMeasurement(const fs::path& source,
+                                                  const fs::path& destination)
+    {
+        Package package;
+        package.profile = detail::kMeasurement;
+        package.artifacts = detail::LoadMeasurement(source);
+        return StagedPackage(std::move(package), destination);
+    }
+
+    StagedPackage::StagedPackage(Package package, const fs::path& destination)
+        : m_Directory(fs::absolute(destination))
+    {
+        package.id = detail::NewId();
         auto manifest = detail::Describe(package);
         manifest["artifacts"] = detail::Inventory(package);
-        staged.m_Manifest = manifest.dump(2) + "\n";
-        staged.m_Directory = fs::absolute(destination);
-        detail::Check(fs::create_directory(staged.m_Directory), "Destination already exists");
+        m_Manifest = manifest.dump(2) + "\n";
+        detail::Check(m_Manifest.size() <= detail::kMaxMetadataBytes,
+                      "Manifest exceeds size limit");
+        detail::Check(fs::create_directory(m_Directory), "Destination already exists");
         for (const auto& artifact : package.artifacts)
         {
-            detail::WriteFileBytes(staged.m_Directory / artifact.path, artifact.bytes);
+            detail::WriteFileBytes(m_Directory / artifact.path, artifact.bytes);
         }
-        detail::WriteFileBytes(staged.m_Directory / "manifest.pending", staged.m_Manifest);
-        return staged;
+        detail::WriteFileBytes(m_Directory / "manifest.pending", m_Manifest);
     }
 
     void StagedPackage::Publish() const
     {
         const auto pending = m_Directory / "manifest.pending";
-        detail::Check(detail::ReadFileBytes(pending) == m_Manifest, "Staged manifest changed");
+        detail::Check(fs::is_directory(fs::symlink_status(m_Directory)),
+                      "Invalid staging directory");
+        detail::Check(detail::ReadFileBytes(pending, detail::FileRole::Metadata) == m_Manifest,
+                      "Staged manifest changed");
         (void)detail::Decode(m_Directory, m_Manifest);
         // A same-directory hard link is an atomic create-if-absent even on POSIX.
         fs::create_hard_link(pending, m_Directory / "manifest.json");
@@ -175,6 +217,8 @@ namespace origo::capture
 
     Package ReadPackage(const fs::path& directory)
     {
-        return detail::Decode(directory, detail::ReadFileBytes(directory / "manifest.json"));
+        detail::Check(fs::is_directory(fs::symlink_status(directory)), "Invalid archive directory");
+        return detail::Decode(
+            directory, detail::ReadFileBytes(directory / "manifest.json", detail::FileRole::Entry));
     }
 }

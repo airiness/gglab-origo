@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import stat
@@ -11,20 +12,34 @@ import time
 
 from d3d12_diagnostics import d3d12_evidence
 from rhi_diagnostics import check_teardown
+import run_measurement
 from vulkan_layers import check_diagnostics, check_layers
 
 
-MAX_BYTES = 16 * 1024 * 1024
-FILES = (("receipt", "receipt.json", "rhi-readback/3"),
-         ("recipe", "recipe.json", "clear-recipe/1"),
-         ("native", "native.log", "readback-log/1"),
-         ("red", "red.npy", "npy/1.0"), ("cyan", "cyan.npy", "npy/1.0"))
+MAX_METADATA_BYTES = 256 * 1024
+MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+MAX_DEPTH = 32
+MAX_VALUES = 1_000_000
+MAX_MEMBERS = 4096
+# Frozen v3 samples store fixed CPU channels and two ticks per interval, including the graph.
+MAX_SCOPES = 24
+MAX_COUNTERS = 64
+MAX_TIMED_PASSES = 32
+MAX_TICKS = 2 * (1 + MAX_TIMED_PASSES)
+MEASUREMENT_SCHEMA = "origo.measurement/3"
+MEASUREMENT_FILES = (("report", "measurement.json", MEASUREMENT_SCHEMA, MAX_PAYLOAD_BYTES),)
 RECIPE_SHA256 = "7fcac506865a7daa64e445ae8dcd7c2ae48b7c75b971dcb2ed6997de0ad9fb2e"
 COLORS = (("red", [255, 0, 0, 255]), ("cyan", [0, 255, 255, 255]))
 WIDTH, HEIGHT = 7, 5
 ROW = WIDTH * 4
 NPY = (b"\x93NUMPY\x01\x00\x76\x00"
        b"{'descr': '|u1', 'fortran_order': False, 'shape': (5, 7, 4)}").ljust(127) + b"\n"
+IMAGE_BYTES = len(NPY) + HEIGHT * ROW
+CLEAR_FILES = (("receipt", "receipt.json", "rhi-readback/3", MAX_METADATA_BYTES),
+               ("recipe", "recipe.json", "clear-recipe/1", MAX_METADATA_BYTES),
+               ("native", "native.log", "readback-log/1", MAX_PAYLOAD_BYTES),
+               ("red", "red.npy", "npy/1.0", IMAGE_BYTES),
+               ("cyan", "cyan.npy", "npy/1.0", IMAGE_BYTES))
 
 
 def require(condition, message):
@@ -46,19 +61,72 @@ def unique(pairs):
     return result
 
 
-def decode(data):
-    return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+def integer(token):
+    require(len(token) <= 20 and token != "-0", "Invalid JSON integer")
+    value = int(token)
+    require(-2**63 <= value < 2**64, "JSON integer out of range")
+    return value
 
 
-def read(path):
+def real(token):
+    value = float(token)
+    require(math.isfinite(value), "Non-finite JSON number")
+    return value
+
+
+DECODER = json.JSONDecoder(object_pairs_hook=unique, parse_int=integer, parse_float=real,
+                           parse_constant=real)
+STRUCTURE = re.compile(r'"[^"\\]*"|[{}\[\],"]')
+EMPTY = re.compile(r'[ \t\r\n]*[}\]]')
+SURROGATE = re.compile(r'[\ud800-\udfff]')
+
+
+def decode(data, *, measurement=False):
+    # Bound the tree before json allocates it. Each nonempty container contributes its
+    # first child, each comma one more. Keys aren't values. Leave syntax to the decoder.
+    text = data.decode("utf-8")
+    del data
+    values = 1
+    position = depth = members = 0
+    while match := STRUCTURE.search(text, position):
+        start, position = match.span()
+        token = text[start]
+        if token == '"':
+            if position == start + 1:  # Escaped string: skip it with the JSON string parser.
+                string, position = DECODER.raw_decode(text, start)
+                require(not SURROGATE.search(string), "Invalid JSON surrogate")
+            continue
+        if token in '}]':
+            depth -= 1
+            continue
+        if token in '{[':
+            depth += 1
+            require(depth <= MAX_DEPTH, "Excessive JSON nesting")
+            if measurement and depth == 2:
+                # The only top-level report array is the fixed set of members.
+                members = 1 if token == '[' else 0
+            if EMPTY.match(text, position):
+                continue
+        elif depth == 2 and members:
+            members += 1
+            require(members <= MAX_MEMBERS, "Too many measurement members")
+        values += 1
+        require(values <= MAX_VALUES, "Too many JSON values")
+    return DECODER.decode(text)
+
+
+def not_reparse_point(info):
+    return not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def read(path, limit, *, entry=False):
     info = path.lstat()
-    limit = 256 * 1024 if path.suffix == ".json" else MAX_BYTES
-    require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit and
-            not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
-            "Missing, linked or oversized file " + path.name)
+    # Publication links manifest.pending to manifest.json before removing the pending name.
+    require(stat.S_ISREG(info.st_mode) and not_reparse_point(info) and (entry or info.st_nlink == 1)
+            and 0 < info.st_size <= limit, "Missing, linked or oversized file " + path.name)
     with path.open("rb") as stream:
-        data = stream.read(info.st_size + 1)
-    require(len(data) == info.st_size, "File changed during read")
+        data = stream.read(info.st_size)
+        require(len(data) == info.st_size and not stream.read(1), "File changed during read")
     return data
 
 
@@ -66,25 +134,25 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def inventory(root, manifest):
-    require(manifest["format"] == "origo.capture/1" and
-            manifest["profile"] == "offscreen-clear/1", "Unsupported format or profile")
+def load_manifest(root):
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and not_reparse_point(info), "Invalid package directory")
+    manifest = decode(read(root / "manifest.json", MAX_METADATA_BYTES, entry=True))
+    require(manifest["format"] == "origo.capture/1", "Unsupported capture format")
     require(re.fullmatch("[0-9a-f]{32}", manifest["packageId"]), "Invalid package identity")
+    return manifest
+
+
+def inventory(root, manifest, roles):
     files = {}
     expected = []
     # Only open known basenames, even if a manifest supplies an absolute or escaping path.
-    for key, name, encoding in FILES:
-        data = read(root / name)
+    for key, name, encoding, limit in roles:
+        data = read(root / name, limit)
         files[key] = data
         expected.append(dict(id=key, path=name, encoding=encoding, bytes=str(len(data)),
                              sha256=digest(data)))
     same(manifest["artifacts"], expected, "artifact paths, lengths, encodings or hashes")
-    same(manifest["run"], dict(scope="import", id=digest(files["receipt"])), "run identity")
-    for key in ("receipt", "recipe", "native"):
-        same(manifest[key], key, key + " reference")
-    same(manifest["layout"], dict(format="RGBA8_UNORM", type="|u1", shape=[HEIGHT, WIDTH, 4],
-                                  order="C", rowBytes=ROW, origin="top-left", range="full",
-                                  colorSpace="linear"), "compact texture layout")
     return files
 
 
@@ -152,10 +220,15 @@ def pixels(data, record, backend, index, point, offset, pitch, alignment):
     return compact
 
 
-def verify(root, strict):
-    require(stat.S_ISDIR(root.lstat().st_mode), "Invalid package directory")
-    manifest = decode(read(root / "manifest.json"))
-    files = inventory(root, manifest)
+def verify_clear(root, manifest, strict):
+    files = inventory(root, manifest, CLEAR_FILES)
+    same(manifest.get("cutoffDomain", "graphics-point"), "graphics-point", "clear cutoff domain")
+    same(manifest["run"], dict(scope="import", id=digest(files["receipt"])), "run identity")
+    for key in ("receipt", "recipe", "native"):
+        same(manifest[key], key, key + " reference")
+    same(manifest["layout"], dict(format="RGBA8_UNORM", type="|u1", shape=[HEIGHT, WIDTH, 4],
+                                  order="C", rowBytes=ROW, origin="top-left", range="full",
+                                  colorSpace="linear"), "compact texture layout")
     require(digest(files["recipe"]) == RECIPE_SHA256, "Unrecognized red/cyan recipe")
     recipe = decode(files["recipe"])
     report = decode(files["receipt"])
@@ -201,20 +274,114 @@ def verify(root, strict):
                 cutoff=str(previous), evidence="complete", pixelsPassed=passed, frames=results)
 
 
+def member_set_digest(rows):
+    # verify() has checked canonical decimals, uniqueness and graph/operation identities.
+    result = hashlib.sha256()
+    for row in sorted(rows, key=lambda item: int(item["operation"])):
+        scene, output = row["sceneGraph"], row["outputGraph"]
+        fields = (row["run"], row["dictionary"], row["operation"], row["step"],
+                  scene["graph"], scene["submission"], output["graph"], output["submission"])
+        result.update((",".join(fields) + "\n").encode("ascii"))
+    return result.hexdigest()
+
+
+# Only forward summary fields covered by the independent recomputation.
+DISTRIBUTIONS = {"cpuNs", "sceneNs", "outputNs", "effectiveItems", "sceneNsPerEffectiveItem"}
+SUMMARY_FIELDS = DISTRIBUTIONS | {
+    "method", "members", "states", "zeroWorkExcluded", "sceneAndWork", "missingRequired",
+    "excluded", "pendingAtCutoff", "businessValid", "complete", "stop", "success",
+}
+RANK_FIELDS = {"count", "p50", "p50Operation", "p95", "p95Operation", "max", "maxOperation"}
+
+
+def check_report_shape(header, rows, summary):
+    require(header["schema"] == MEASUREMENT_SCHEMA,
+            "Unsupported measurement schema: packages require " + MEASUREMENT_SCHEMA)
+    require(isinstance(rows, list) and len(rows) <= MAX_MEMBERS, "Invalid measurement member array")
+    require(header["deadlineMs"] is None or run_measurement.uint(header["deadlineMs"]) < 2**32,
+            "Invalid deadline")
+    workload = header["workload"]
+    if workload["event"] == "viewer-window":
+        run_measurement.number(workload["workBudgetBytes"])
+        require(all(run_measurement.uint(n) < 2**32 for n in workload["extent"]), "Invalid extent")
+    elif workload["event"] == "courtyard-benchmark":
+        for name in ("schemaVersion", "warmup", "frames", "outputSlots", "workBudgetBytes",
+                     "workBudgetGroups", "firstSequence", "lastSequence", "firstScenePoint",
+                     "lastOutputPoint", "draws", "triangles", "tableBytes", "composites",
+                     "observations", "budgetFull", "submittedNs", "completedNs", "collectedNs"):
+            run_measurement.uint(workload[name])
+    # These fixed capacities and widths belong to the exported v3 records. Check them
+    # before the offline verifier allocates per-scope or per-timestamp working arrays.
+    for row in rows:
+        require(len(row["scopes"]) <= MAX_SCOPES and len(row["counters"]) <= MAX_COUNTERS,
+                "Too many CPU records")
+        if "workload" in row:
+            require(run_measurement.text(row["workload"]), "Invalid member workload")
+        for graph in (row["sceneGraph"], row["outputGraph"]):
+            require(run_measurement.uint(graph["queue"]) < 2**32
+                    and run_measurement.uint(graph.get("validBits", 0)) < 2**32
+                    and run_measurement.uint(graph.get("passCount", 0)) <= MAX_TIMED_PASSES
+                    and len(graph.get("ticks", ())) <= MAX_TICKS,
+                    "Invalid graph queue or timing capacity")
+        require(row["sceneGraph"]["point"] != "0" or row["work"]["state"] != "pending-at-cutoff",
+                "Pending work without a submission")
+    require(summary.keys() == SUMMARY_FIELDS, "Invalid measurement summary fields")
+    for name in DISTRIBUTIONS:
+        distribution = summary[name]
+        require(distribution.keys() == (RANK_FIELDS if distribution["count"] else {"count"}),
+                "Invalid distribution fields: " + name)
+
+
+def verify_measurement(root, manifest):
+    document = decode(inventory(root, manifest, MEASUREMENT_FILES)["report"], measurement=True)
+    header, rows, summary = document["header"], document["members"], document["summary"]
+    check_report_shape(header, rows, summary)
+    # The return value is a list of courtyard records, not a measurement verdict.
+    run_measurement.verify(document)
+    same(manifest["run"], dict(scope="native", id=header["run"]), "measurement run")
+    same(manifest["cutoffDomain"], "history-position", "measurement cutoff domain")
+    same(manifest["cutoff"], header["cutoff"], "measurement cutoff")
+    window = dict(dictionary=header["dictionary"], host=header["host"], mode=header["mode"],
+                  anchor=header["anchor"], targetMembers=header["target"], members=len(rows),
+                  memberSetSha256=member_set_digest(rows), stop=summary["stop"])
+    same(manifest["evidence"], [dict(id="window", target="measurement.window/1", artifact="report",
+                                     **window)], "measurement window evidence")
+    result = dict(packageId=manifest["packageId"], profile=manifest["profile"], run=manifest["run"],
+                  cutoffDomain=manifest["cutoffDomain"], cutoff=header["cutoff"], **window)
+    result.update(summary)
+    if header["workload"]["event"] == "viewer-window":
+        result["windowConditions"] = run_measurement.window_conditions(header["workload"])
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--strict-validation", action="store_true",
+                        help="require native validation evidence (offscreen-clear/1 only)")
     args = parser.parse_args()
     start = time.perf_counter_ns()
+    stage = "manifest"
     try:
-        result = verify(args.directory, args.strict_validation)
+        manifest = load_manifest(args.directory)
+        if manifest["profile"] == "offscreen-clear/1":
+            stage = "clear"
+            result = verify_clear(args.directory, manifest, args.strict_validation)
+            passed = result["pixelsPassed"]
+        elif manifest["profile"] == "measurement-window/1":
+            if args.strict_validation:
+                parser.error("--strict-validation applies to offscreen-clear/1, not measurement-window/1")
+            stage = "measurement"
+            result = verify_measurement(args.directory, manifest)
+            passed = result["success"]
+        else:
+            raise ValueError("Unsupported capture profile")
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError) as error:
-        print(f"Rejected package: {error}", file=sys.stderr)
+        print(f"Rejected package ({stage}): {error}", file=sys.stderr)
         return 1
     result["verifyUs"] = (time.perf_counter_ns() - start) // 1000
     print(json.dumps(result))
-    return 0 if result["pixelsPassed"] else 3
+    return 0 if passed else 3
 
 
 if __name__ == "__main__":

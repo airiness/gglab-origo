@@ -1,8 +1,9 @@
 # Offline capture packages
 
-Use `origo-capture` to archive an existing two-clear RHI run. Take the directory and
-`capture-reader.pyz` to a machine with Python 3.8 or newer. The reader uses the standard
-library and the bundled Vulkan, D3D12 and teardown diagnostic checks. It launches no
+Use `origo-capture` to archive a published measurement window or a two-clear RHI run.
+Take the directory and `capture-reader.pyz` to a machine with Python 3.8 or newer.
+The reader uses the standard
+library and the bundled measurement, Vulkan, D3D12 and teardown checks. It launches no
 subprocesses and needs no checkout, original build, driver, UI or network.
 
 ## Build and test
@@ -39,6 +40,45 @@ with `--backend`, `--exe` (RHI readback), `--tool` (origo-capture) and `--reader
 (capture-reader.pyz). See [RHI validation](../../rhi/tests/README.md#validation-evidence)
 for native layer prerequisites.
 
+`origo-capture-measurement` uses the archived single-member FIFO window even in the
+CPU-only build. It checks identity, relocation, cancellation, publication, version
+and size limits, damaged packages and a fully covered window stopped by its deadline.
+With Viewer and Profiling enabled, also build `origo-measurement-reports` before running
+`ctest -L capture`. `origo-capture-handoff` starts the producer in an empty directory,
+archives its frozen reports, runs both readers and checks late results and rehashed
+counterexamples against the original selections. Neither the library nor the CLI links
+the producer. A change to the standalone verification rules rebuilds the Python bundle.
+
+## Archive one frozen measurement
+
+After the producer exits, use the **final** `.json` from a
+[Viewer measurement](../../../apps/viewer/tests/README.md#measuring-a-fixed-set-of-submissions).
+An unsuccessful measurement can still have a published report. Do not pass the
+`.partial` file, console summary or event stream. To try the archived window instead:
+
+```powershell
+$tool = 'build/archive/Release/origo-capture.exe'
+& $tool pack-measurement apps/viewer/tests/viewer-window-fifo-v3.json build/frozen
+& $tool inspect build/frozen
+python -I -B -S build/archive/capture-reader.pyz build/frozen
+```
+
+`pack-measurement` and `inspect` return 0 for a published or readable package, **not**
+for measurement success. They check structure, identities, references and the manifest
+projection. They do not recompute statistics. The Python reader runs the standalone
+0031 `verify` rules on the archived report. Exit 0 and 3 both print verified JSON:
+0 means measurement success, 3 a valid non-success. Exit 1 rejects invalid data;
+2 indicates usage errors. `--strict-validation` is for clears only. A measurement
+contains no native validation log; keep those logs separately.
+
+The result includes the original stop, state counts, pending and missing members,
+exclusions, five distributions with independent denominators and ranked operations,
+the scene/Work intersection and zero-work exclusions. `complete` requires the target
+count and no required gaps, counted once per member. `businessValid` means no excluded
+members. Success requires both **and** a `complete` stop. A deadline still wins if all
+results arrived. Window reports show recorded pacing and presentation conditions;
+missing VSync requests remain unknown. Offscreen reports have no window conditions.
+
 ## Archive two clears
 
 This example assumes a Release multi-config CPU build and an independently built RHI
@@ -69,9 +109,37 @@ native diagnostics. Omit `--strict-validation` to allow an explicitly unchecked 
 
 ## Wire contract
 
-`origo.capture/1` currently supports `offscreen-clear/1`. The sole entry is
-`manifest.json`. A fresh 128-bit package identifier scopes the import. The source
-schema has no native run identifier, so the receipt digest only identifies the imported
+`origo.capture/1` uses `manifest.json` as its only entry. Each import receives a
+fresh 128-bit package ID. The profile fixes the inventory and the cutoff domain.
+
+### `measurement-window/1`
+
+One `window` evidence item (`measurement.window/1`) refers to `report`, the original
+`origo.measurement/3` bytes in `measurement.json`. Only v3 is accepted here; use
+the standalone `run_measurement.py --report` for v2 and final-dictionary v1 courtyard
+reports. The native Run, dictionary generation, host, mode, anchor, target, actual
+count, stop and `history-position` cutoff are checked against the report. This cutoff
+is the history head at sealing, not the last operation, queue point or deadline.
+Controlled fixtures can reuse a Run. Short IDs only have meaning in their own Run
+and dictionary. A complete artifact is not evidence of complete coverage.
+
+`memberSetSha256` hashes the following sequence defined by this profile: sort by
+unsigned numeric operation, reject duplicate operations, and append one ASCII line
+per member with a final LF, no spaces and no header. Use the original canonical
+decimal strings, including unsubmitted identities:
+
+```text
+run,dictionary,operation,step,sceneGraph.graph,sceneGraph.submission,outputGraph.graph,outputGraph.submission
+```
+
+An empty selection hashes zero bytes. Reordering the array changes the file digest
+but not the set digest. Keep the original digest, keys, plan and cutoff independently
+to detect replacement of an entire internally consistent package. The frozen report
+contains Work observations, not raw Detailed arrays.
+
+### `offscreen-clear/1`
+
+The source schema has no native run identifier, so the receipt digest only identifies the imported
 material within that package. Equal digests across packages do not establish common
 execution. The second graphics point is the cutoff. Points, offsets, pitches and byte
 counts use decimal strings. The original receipt retains its integer representation.
@@ -92,13 +160,21 @@ can be published. A missing frame, an unconfirmed identity or a running receipt
 cannot. The reader skips optional top-level annotations. Required changes need a
 new format or profile. Unknown versions fail closed.
 
-Use an exclusively controlled parent on a filesystem supporting hard links. Staging
-claims a new directory and writes five immutable inputs and `manifest.pending`.
+## Publication and limits
+
+Use an exclusively controlled parent on a filesystem supporting hard links.
+`StagedPackage::StageClear` and `StageMeasurement` claim a new directory and write
+the immutable artifacts and `manifest.pending`.
 Publication rereads the inputs and creates `manifest.json` in one no-replace link
 operation, then removes the temporary name. Cancellation and failed writes can
 leave an unpublished directory. Use a fresh destination on retry. This guarantees
 a publication boundary for process interruption, without a power-loss durability
 guarantee. Read completed, quiescent snapshots. Inventory names are fixed regular
-files, no path in a receipt or native diagnostic is followed. JSON is limited to
-256 KiB per file and other inputs to 16 MiB each. Digests detect byte changes and
-do not authenticate the source. Review embedded native paths before sharing logs.
+files; no path in a report, receipt or native diagnostic is followed. The manifest,
+pending manifest and clear JSON are limited to 256 KiB each. A measurement report,
+native log or NPY is limited to 16 MiB each, by role, not extension. JSON permits
+at most 32 nested containers and 1,000,000 values (including containers) per file,
+no duplicate keys or non-finite numbers. A report can contain up to 4,096 members.
+`snapshotBytes` accounts for frozen memory, not the encoded file or reader process.
+Digests detect byte changes and do not authenticate the source. Review embedded
+native paths before sharing logs.

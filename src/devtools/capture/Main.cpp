@@ -17,24 +17,53 @@ int main(int argc, char** argv)
             staged.Publish();
             std::cout << "Published " << argv[4] << '\n';
         }
+        else if (argc == 4 && std::string_view(argv[1]) == "pack-measurement")
+        {
+            const auto staged = StagedPackage::StageMeasurement(argv[2], argv[3]);
+            const auto stagedAt = Clock::now();
+            staged.Publish();
+            std::cout
+                << "Published " << argv[3]
+                << " measurement-window/1 structure and identities checked; statistics=unverified\n"
+                << "Import and stage us: "
+                << std::chrono::duration_cast<std::chrono::microseconds>(stagedAt - start).count()
+                << '\n';
+        }
         else if (argc == 3 && std::string_view(argv[1]) == "inspect")
         {
             const auto package = ReadPackage(argv[2]);
-            std::cout << "Package " << package.id << " imported run " << package.run << " cutoff "
-                      << package.cutoff << '\n';
+            std::cout << "Package " << package.id << " " << package.profile << " "
+                      << package.run.scope << " run " << package.run.id << " cutoff "
+                      << package.cutoff.value << " " << package.cutoff.domain << '\n';
             for (const auto& item : package.evidence)
             {
-                const bool passed = item.state.verification == Verification::Passed;
-                std::cout << item.id << " " << item.queue << " " << item.completionPoint << " "
-                          << item.artifact << " offset=" << item.offsetBytes
-                          << " pitch=" << item.rowPitchBytes
-                          << " pixels=" << (passed ? "passed" : "content-error") << '\n';
+                if (const auto* frame = std::get_if<ClearReadback>(&item.description))
+                {
+                    const auto verdict = item.state.verification;
+                    const char* pixels = verdict == Verification::Passed         ? "passed"
+                                         : verdict == Verification::ContentError ? "content-error"
+                                                                                 : "unverified";
+                    std::cout << item.id << " " << frame->queue << " " << frame->completionPoint
+                              << " " << item.artifact << " offset=" << frame->offsetBytes
+                              << " pitch=" << frame->rowPitchBytes << " pixels=" << pixels << '\n';
+                }
+                else
+                {
+                    const auto& window = std::get<FrozenMeasurement>(item.description);
+                    std::cout << item.id << " " << item.artifact << " host=" << window.host
+                              << " mode=" << window.mode << " dictionary=" << window.dictionary
+                              << " anchor=" << window.anchor << " members=" << window.members << "/"
+                              << window.targetMembers
+                              << " memberSetSha256=" << window.memberSetSha256
+                              << " stop=" << window.stop
+                              << " structure and identities checked; statistics=unverified\n";
+                }
             }
         }
         else
         {
-            std::cerr
-                << "Usage: origo-capture pack-clear SOURCE RECIPE DESTINATION | inspect PACKAGE\n";
+            std::cerr << "Usage: origo-capture pack-clear SOURCE RECIPE DESTINATION | "
+                         "pack-measurement SOURCE.json DESTINATION | inspect PACKAGE\n";
             return 2;
         }
         std::cout

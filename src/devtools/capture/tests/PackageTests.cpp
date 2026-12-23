@@ -34,8 +34,9 @@ int main(int argc, char** argv)
 {
     try
     {
-        Check(argc == 4);
-        const std::filesystem::path root(argv[3]);
+        Check(argc == 3 || argc == 4);
+        const bool measurement = argc == 3;
+        const std::filesystem::path root(argv[argc - 1]);
         EvidenceState state;
         Check(!state.HasCompleteEvidence());
         state = {Execution::Complete, Acquisition::Unavailable, Coverage::Unknown,
@@ -50,14 +51,27 @@ int main(int argc, char** argv)
         state.verification = Verification::UntrustedIdentity;
         Check(!state.HasCompleteEvidence());
 
+        const auto report = root / "source.json";
+        if (measurement)
+        {
+            std::filesystem::copy_file(argv[1], report);
+        }
         const auto stage = [&](const char* name)
-        { return StagedPackage::StageClear(argv[1], argv[2], root / name); };
+        {
+            return measurement ? StagedPackage::StageMeasurement(report, root / name)
+                               : StagedPackage::StageClear(argv[1], argv[2], root / name);
+        };
         (void)stage("cancel");
         MustFail([&] { (void)ReadPackage(root / "cancel"); });
         const auto broken = stage("broken");
-        std::filesystem::resize_file(root / "broken" / "cyan.npy", 10);
+        std::filesystem::resize_file(
+            root / "broken" / (measurement ? "measurement.json" : "cyan.npy"), 10);
         MustFail([&] { broken.Publish(); });
         Check(!std::filesystem::exists(root / "broken" / "manifest.json"));
+        const auto altered = stage("altered");
+        std::ofstream(root / "altered" / "manifest.pending", std::ios::app) << ' ';
+        MustFail([&] { altered.Publish(); });
+        Check(!std::filesystem::exists(root / "altered" / "manifest.json"));
         const auto conflict = stage("conflict");
         const auto marker = root / "conflict" / "manifest.json";
         std::ofstream(marker) << "existing";
@@ -67,13 +81,32 @@ int main(int argc, char** argv)
         Check(old == "existing");
 
         const auto good = stage("published");
+        MustFail([&] { (void)stage("published"); });
+        if (measurement)
+        {
+            // A staged snapshot cannot depend on a later version of the source file.
+            std::ofstream(report) << "{}";
+        }
         good.Publish();
         MustFail([&] { good.Publish(); });
-        MustFail([&] { (void)stage("published"); });
         const auto package = ReadPackage(root / "published");
-        Check(package.evidence.size() == 2 && package.artifacts.size() == 5);
-        Check(package.evidence.front().state.HasCompleteEvidence());
-        Check(package.evidence.back().state.verification == Verification::Passed);
+        Check(package.evidence.at(0).state.HasCompleteEvidence());
+        if (measurement)
+        {
+            Check(package.run.scope == "native" && package.cutoff.domain == "history-position");
+            Check(package.evidence.size() == 1 && package.artifacts.size() == 1);
+            const auto& item = package.evidence.front();
+            Check(item.state.verification == Verification::Unverified);
+            Check(std::get<FrozenMeasurement>(item.description).members == 1);
+        }
+        else
+        {
+            Check(package.run.scope == "import" && package.cutoff.domain == "graphics-point");
+            Check(package.evidence.size() == 2 && package.artifacts.size() == 5);
+            Check(package.evidence.back().state.verification == Verification::Passed);
+            Check(std::get<ClearReadback>(package.evidence.back().description).completionPoint ==
+                  package.cutoff.value);
+        }
         return 0;
     }
     catch (const std::exception& error)

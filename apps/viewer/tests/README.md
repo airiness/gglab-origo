@@ -339,6 +339,10 @@ python -B apps/viewer/tests/run_measurement.py --report build/courtyard.json
 
 The `--report` command only needs the script, the JSON file and Python's standard
 library. It can run on a machine without a graphics device or an Origo build.
+To move a published v3 report with its Run, dictionary, original member set and
+history cutoff, use [the offline measurement package](../../../src/devtools/capture/README.md#archive-one-frozen-measurement).
+The archive reader distinguishes a valid unsuccessful measurement (exit 3) from
+invalid evidence (exit 1). The single-file reader below keeps its original exit codes.
 
 The example drains two warm-up submissions, then measures the next 300 scene
 submissions and their composites. Selected GPU timings and requested geometry work

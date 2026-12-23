@@ -32,7 +32,7 @@ ctest @tests -L '^core$' -L '^viewer$'
 
 Core covers scripted failure cases, small GPU probes and readbacks, Viewer publication and world
 checks, and reduced courtyard captures. It can use real GPUs. Beyond the scope labels, only
-`viewer`, `hub`, `app`, `tools`, `platform`, `window` and `gpu` are registered as CTest labels,
+`viewer`, `hub`, `app`, `tools`, `platform`, `window`, `capture` and `gpu` are registered as CTest labels,
 and `gpu` only marks some device tests (excluding it does not select a CPU-only suite). Filter
 other modules by name with `-R`; RenderScene tests include `render-scene` in their names rather
 than an `origo-render-` prefix.
@@ -74,6 +74,8 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
 - **77**: skipped (for example, automatic adapter selection found no suitable device). A skipped
   test can still yield a successful CTest exit; record skips separately and never count 77 as a
   pass. Capture runners allow exit 77 only with `--ctest`; an explicit device failure must fail.
+- **3**: the [offline package reader](src/devtools/capture/README.md) verified a valid
+  package with a negative pixel verdict or unsuccessful measurement.
 - **130**: standalone Hub console cancellation.
 - **Offline measurement reader (`run_measurement.py --report`)**: returns **0** only for a
   verified successful report; returns **1** for a verified partial report (with member count and

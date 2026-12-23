@@ -13,19 +13,29 @@ namespace origo::capture::detail
     using Json = nlohmann::json;
     using Digest = std::array<unsigned char, 32>;
 
-    inline void Check(bool ok, const std::string& reason)
+    enum class FileRole
+    {
+        Entry,
+        Metadata,
+        ClearData,
+        Measurement
+    };
+
+    inline void Check(bool ok, std::string_view reason)
     {
         if (!ok)
         {
-            throw std::runtime_error(reason);
+            throw std::runtime_error(std::string(reason));
         }
     }
 
     [[nodiscard]] Digest ComputeDigest(std::string_view bytes);
     [[nodiscard]] std::string Sha256(std::string_view bytes);
     [[nodiscard]] Json Parse(std::string_view bytes);
-    [[nodiscard]] std::string ReadFileBytes(const std::filesystem::path& path);
+    [[nodiscard]] std::string ReadFileBytes(const std::filesystem::path& path, FileRole role);
     [[nodiscard]] std::vector<Artifact> LoadClear(const std::filesystem::path& source,
                                                   const std::filesystem::path& recipe);
     [[nodiscard]] Json DescribeClear(Package& package);
+    [[nodiscard]] std::vector<Artifact> LoadMeasurement(const std::filesystem::path& source);
+    [[nodiscard]] Json DescribeMeasurement(Package& package);
 }

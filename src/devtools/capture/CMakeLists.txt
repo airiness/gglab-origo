@@ -1,4 +1,4 @@
-set(captureSources Package.cpp Clear.cpp Archive.h)
+set(captureSources Package.cpp Clear.cpp Measurement.cpp Archive.h)
 set(captureHeader include/origo/capture/Package.h)
 if(WIN32)
     list(APPEND captureSources Win32Digest.cpp)
@@ -39,6 +39,7 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     set(reader "${PROJECT_BINARY_DIR}/capture-reader.pyz")
     set(tools "${PROJECT_SOURCE_DIR}/tools")
     set(readerSources "${tools}/capture/build_reader.py" "${tools}/capture/verify_package.py"
+        "${PROJECT_SOURCE_DIR}/apps/viewer/tests/run_measurement.py"
         "${tools}/d3d12_diagnostics.py" "${tools}/rhi_diagnostics.py" "${tools}/vulkan_layers.py")
     add_custom_command(OUTPUT "${reader}"
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${reader}"
@@ -50,7 +51,8 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
-    add_executable(origo-capture-tests tests/PackageTests.cpp tests/check_packages.py tests/check_clear.py)
+    add_executable(origo-capture-tests tests/PackageTests.cpp tests/check_packages.py tests/check_clear.py
+        tests/check_measurement.py tests/check_handoff.py)
     target_link_libraries(origo-capture-tests PRIVATE origo::capture_io)
     origo_set_msvc_options(origo-capture-tests)
     origo_source_tree(origo-capture-tests .)
@@ -60,6 +62,17 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_packages.py"
             "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}")
     set_tests_properties(origo-capture-packages PROPERTIES LABELS "core;capture" TIMEOUT 90)
+    add_test(NAME origo-capture-measurement
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_measurement.py"
+            "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}"
+            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer-window-fifo-v3.json")
+    set_tests_properties(origo-capture-measurement PROPERTIES LABELS "core;capture" TIMEOUT 90)
+    if(TARGET origo-measurement-reports)
+        add_test(NAME origo-capture-handoff
+            COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_handoff.py"
+                "$<TARGET_FILE:origo-capture>" "${reader}" "$<TARGET_FILE:origo-measurement-reports>")
+        set_tests_properties(origo-capture-handoff PROPERTIES LABELS "core;capture" TIMEOUT 120)
+    endif()
     if(TARGET origo-rhi-readback-tests)
         foreach(api IN ITEMS vulkan d3d12)
             string(TOUPPER "${api}" backend)

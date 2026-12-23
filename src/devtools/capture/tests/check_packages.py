@@ -76,7 +76,7 @@ class Packages(unittest.TestCase):
     def test_publication(self):
         generate(self.root / "run")
         self.invoke(TESTS, self.root / "run", CLEAR, self.root)
-        for name in ("cancel", "broken", "conflict"):
+        for name in ("cancel", "broken", "altered", "conflict"):
             with self.subTest(name=name):
                 self.dest = self.root / name
                 self.check_both(1)
@@ -131,8 +131,17 @@ class Packages(unittest.TestCase):
         self.pack()
         self.check_both(0)
         original = self.entry.read_bytes()
+        # The strict option is a usage error on the other profile. Without it, both
+        # readers must still reject the clear inventory as a measurement window.
+        swapped = json.loads(original)
+        swapped["profile"] = "measurement-window/1"
+        self.entry.write_bytes(json.dumps(swapped).encode())
+        self.invoke(TOOL, "inspect", self.dest, status=1)
+        self.verify(1, strict=False)
+        self.verify(2)
         for field, bad in (
                 (("format",), "origo.capture/2"), (("profile",), "unknown"),
+                (("cutoffDomain",), "history-position"),
                 (("packageId",), ""), (("run", "id"), "wrong"), (("cutoff",), "1"),
                 (("artifacts", 0, "sha256"), "0"*64), (("artifacts", 1, "id"), "red"),
                 (("artifacts", 3, "path"), "../red.npy"), (("artifacts", 3, "path"), str(CLEAR)),

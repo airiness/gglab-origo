@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace origo::capture
@@ -52,16 +53,34 @@ namespace origo::capture
         }
     };
 
+    struct ClearReadback
+    {
+        std::string queue;
+        std::uint64_t completionPoint;
+        std::uint64_t offsetBytes;
+        std::uint64_t rowPitchBytes;
+    };
+
+    // A complete report can describe an incomplete or unsuccessful window.
+    struct FrozenMeasurement
+    {
+        std::string dictionary;
+        std::string host;
+        std::string mode;
+        std::string anchor;
+        std::uint64_t targetMembers;
+        std::uint64_t members;
+        std::string memberSetSha256;
+        std::string stop;
+    };
+
     struct Evidence
     {
         std::string id;
         std::string target;
-        std::string queue;
-        std::uint64_t completionPoint = 0;
         std::string artifact;
         EvidenceState state;
-        std::uint64_t offsetBytes = 0;
-        std::uint64_t rowPitchBytes = 0;
+        std::variant<ClearReadback, FrozenMeasurement> description;
     };
 
     struct Artifact
@@ -72,12 +91,25 @@ namespace origo::capture
         std::string bytes;
     };
 
+    struct RunIdentity
+    {
+        std::string scope;
+        std::string id;
+    };
+
+    struct Cutoff
+    {
+        std::string domain;
+        std::uint64_t value = 0;
+    };
+
     // Owns the snapshot. Imported run keys have package-local scope only.
     struct Package
     {
         std::string id;
-        std::string run;
-        std::uint64_t cutoff = 0;
+        std::string profile;
+        RunIdentity run;
+        Cutoff cutoff;
         std::vector<Evidence> evidence;
         std::vector<Artifact> artifacts;
     };
@@ -90,12 +122,15 @@ namespace origo::capture
         [[nodiscard]] static StagedPackage StageClear(const std::filesystem::path& source,
                                                       const std::filesystem::path& recipe,
                                                       const std::filesystem::path& destination);
+        [[nodiscard]] static StagedPackage
+        StageMeasurement(const std::filesystem::path& source,
+                         const std::filesystem::path& destination);
         void Publish() const;
 
     private:
         std::filesystem::path m_Directory;
         std::string m_Manifest;
-        StagedPackage() = default;
+        StagedPackage(Package package, const std::filesystem::path& destination);
     };
 
     [[nodiscard]] Package ReadPackage(const std::filesystem::path& directory);

@@ -123,9 +123,9 @@ namespace origo::capture::detail
             const auto point = Unsigned(completion.at("value"));
             Check(frame.at("id") == file.id && frame.at("artifact") == file.path &&
                       frame.at("clear").dump() == step.at("clear").dump() &&
-                      completion.at("queue") == "graphics" && point > package.cutoff,
+                      completion.at("queue") == "graphics" && point > package.cutoff.value,
                   "Invalid clear step or completion");
-            package.cutoff = point;
+            package.cutoff.value = point;
             const auto offset = Unsigned(frame.at("offsetBytes"));
             const auto pitch = Unsigned(frame.at("rowPitchBytes"));
             const auto alignment = Unsigned(report.at("rowAlignment"));
@@ -176,21 +176,18 @@ namespace origo::capture::detail
             Check(frame.at("comparison").dump() == comparison.dump(),
                   "Incorrect source comparison");
             const bool passed = matched == kPixels;
-            const Evidence item{"readback-" + file.id,
-                                "offscreen.color/1",
-                                "graphics",
-                                point,
-                                file.id,
-                                {Execution::Complete, Acquisition::Available, Coverage::Complete,
-                                 passed ? Verification::Passed : Verification::ContentError},
-                                offset,
-                                pitch};
-            package.evidence.push_back(item);
+            const auto& item = package.evidence.emplace_back(
+                Evidence{"readback-" + file.id,
+                         "offscreen.color/1",
+                         file.id,
+                         {Execution::Complete, Acquisition::Available, Coverage::Complete,
+                          passed ? Verification::Passed : Verification::ContentError},
+                         ClearReadback{"graphics", point, offset, pitch}});
             return {{"id", item.id},
                     {"target", item.target},
                     {"step", file.id},
                     {"source", "gpu-readback"},
-                    {"queue", item.queue},
+                    {"queue", completion.at("queue")},
                     {"point", std::to_string(point)},
                     {"artifact", item.artifact},
                     {"offsetBytes", std::to_string(offset)},
@@ -206,17 +203,21 @@ namespace origo::capture::detail
                                     const std::filesystem::path& recipe)
     {
         const bool imported = !recipe.empty();
-        auto receipt = ReadFileBytes(source / (imported ? "manifest.json" : "receipt.json"));
+        auto receipt = ReadFileBytes(source / (imported ? "manifest.json" : "receipt.json"),
+                                     FileRole::Metadata);
         const auto log = imported ? LogName(Parse(receipt)) : "native.log";
         std::vector<Artifact> files;
         files.push_back({"receipt", "receipt.json", "rhi-readback/3", std::move(receipt)});
-        files.push_back({"recipe", "recipe.json", "clear-recipe/1",
-                         ReadFileBytes(imported ? recipe : source / "recipe.json")});
-        files.push_back({"native", "native.log", "readback-log/1", ReadFileBytes(source / log)});
+        files.push_back(
+            {"recipe", "recipe.json", "clear-recipe/1",
+             ReadFileBytes(imported ? recipe : source / "recipe.json", FileRole::Metadata)});
+        files.push_back({"native", "native.log", "readback-log/1",
+                         ReadFileBytes(source / log, FileRole::ClearData)});
         for (const auto* id : kSteps)
         {
             const auto name = std::string(id) + ".npy";
-            files.push_back({id, name, "npy/1.0", ReadFileBytes(source / name)});
+            files.push_back(
+                {id, name, "npy/1.0", ReadFileBytes(source / name, FileRole::ClearData)});
         }
         return files;
     }
@@ -248,7 +249,8 @@ namespace origo::capture::detail
                    validation.at("status") == "not-checked"),
               "Unsuccessful source validation");
         const auto frames = NativeFrames(files[2].bytes, report);
-        package.run = Sha256(files[0].bytes);
+        package.run = {"import", Sha256(files[0].bytes)};
+        package.cutoff = {"graphics-point", 0};
         Json records = Json::array();
         bool passed = true;
         for (std::size_t i = 0; i < frames.size(); ++i)
@@ -261,8 +263,7 @@ namespace origo::capture::detail
                      : report.at("status") == "failed" && report.at("stage") == "cyan: compare" &&
                            package.evidence.front().state.verification == Verification::Passed,
               "Source status does not match readbacks");
-        return {{"profile", "offscreen-clear/1"},
-                {"receipt", "receipt"},
+        return {{"receipt", "receipt"},
                 {"recipe", "recipe"},
                 {"native", "native"},
                 {"device", device},
