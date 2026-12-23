@@ -59,6 +59,11 @@ namespace origo::viewer
         void Settle();
 #if ORIGO_VIEWER_CAPTURE
         void SetCapture(WindowCapture* capture) { m_Capture = capture; }
+        // Alias the immutable CPU graph and run using the pre-enqueue owner.
+        [[nodiscard]] std::shared_ptr<const OutputSubmission> ShareGraph() const noexcept
+        {
+            return m_Last && m_Last->graph ? m_Last : nullptr;
+        }
 #endif
 #if ORIGO_VIEWER_PROFILING
         void PublishGraphs(devtools::ProfileInspection& inspection, profiling::Handle handle,

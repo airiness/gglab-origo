@@ -33,6 +33,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_app_pacing", "origo::rhi", False),
             ("origo_app_pacing", "$<LINK_ONLY:origo::profiling>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
+            ("origo-viewer-runtime", "$<LINK_ONLY:origo_capture_io>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_rhi_test_support>", False),
             ("origo-hub-launch", "origo-viewer-runtime", False),
             ("origo-hub-launch", "$<LINK_ONLY:origo-viewer-runtime>", True),

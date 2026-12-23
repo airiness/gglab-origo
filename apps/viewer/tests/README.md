@@ -52,7 +52,7 @@ A Capture-enabled window accepts `--capture-work-once N` with
 This explicitly loads the Detailed programs at startup and uses the normal
 Detailed budget unless overridden. Only the selected attempt may upgrade.
 A skip, refusal or failure never moves the request to a later view. The
-`work-once` event on close includes the decision, original operation, successful
+`work-once` event at settlement or shutdown includes the decision, original operation, successful
 binding if any, and the validated effective prefix. Closing before the selected
 attempt reports `not-reached`.
 
@@ -81,8 +81,8 @@ alternates GPU timing and Work delivery and checks that the earlier version neve
 acquires later results or an output. It also runs without Profiler support.
 
 Enable `ORIGO_BUILD_CAPTURE_IO` as well to write both versions from the controlled
-host. The test executable links the archive library. The production Viewer keeps
-its existing dependencies. To keep the six packages for inspection, use a fresh
+host. With both Capture options enabled, the windowed Viewer also links the archive
+writer for **Export frozen**. To keep the six packages for inspection, use a fresh
 directory in a Develop build.
 
 ```powershell
@@ -94,6 +94,35 @@ python -I -B -S "$build/capture-reader.pyz" "$dir/timing-b"
 
 The [archive checks](../../../src/devtools/capture/README.md#hold-and-freeze)
 also cover nonempty ranges, independent graphs, relocation and tampered origins.
+
+## Investigation panel
+
+Use a Windows desktop, a Develop build with the Viewer window and both Capture
+options enabled, and an explicit adapter from the selected backend. Enable Vulkan
+synchronization validation or deploy the D3D12 Debug Layer. Start with a new output
+directory for each run.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer origo-capture-reader
+python -B apps/viewer/tests/check_investigation.py --viewer "$build/Develop/origo-viewer.exe" `
+    --backend $backend --adapter $adapter --profile --output $output
+Get-ChildItem "$output/query/scene-*" -Directory | ForEach-Object {
+    python -I -B -S "$build/capture-reader.pyz" $_.FullName
+    if ($LASTEXITCODE) { throw "Invalid snapshot: $($_.Name)" }
+}
+```
+
+Run once with `--profile` to verify selection from a recorded Profiler sample.
+Repeat without that flag on a build with both profiling switches off. The runner
+launches a query window and a control window with identical startup options:
+fixed courtyard pose, Statistics, Detailed programs ready, 60 Hz and VSync on.
+It compares the first 500 scene and output submissions, camera, edit selection,
+animation, uploads and probes. It checks the 436 bookmark after selecting 480,
+then verifies eviction with and without a Hold. Only after the paired prefix
+does it request a graph pair and a single Detailed delivery with the panel hidden.
+Both windows must close successfully with no pending or rejected evidence.
+`query/` and `control/` contain the native logs and manifests. The query directory
+also contains the frozen Statistics and Detailed packages.
 
 ## Window and offscreen checks
 

@@ -78,6 +78,33 @@ counts and durations are null. Use `--window-diagnostics` alongside it to compar
 the original receipts. See [submission checks](tests/README.md#submission-evidence).
 Offscreen runs and display measurements reject this option.
 
+### Investigate a submission
+
+Open **Investigate** in a window started with `--capture-submissions`. Enter a scene
+sequence or its primary submission ID and press **By sequence** or **By ID**.
+**Latest** selects the current scene once. **From profiler** reads the selected
+sample when available. Navigation leaves the editor, camera and Profiler selection
+alone. The viewport continues to show the live scene.
+
+- **Bookmark** stores the identity in one of four session slots. **Open bookmark**
+  reports an expired scene if its evidence has left the 64-entry history.
+- **Hold** keeps one submission and its incoming results across eviction. **Release**
+  drops that reference. **Freeze** takes a snapshot at the current evidence cutoff.
+  It stays unchanged when you select another scene or receive a late result.
+- With `ORIGO_BUILD_CAPTURE_IO=ON`, **Export frozen** saves the snapshot in
+  `./origo-execution-<run>-<sequence>-<cutoff>` between operations. The package
+  contains execution identities, status, available timings, counts and any retained
+  Work keys. Live graph inspector data stays in memory.
+- **Next graphs** requests diagnostics for one future scene and its own output.
+  Use **Open graphs** to inspect them. A missing output stays missing.
+- Start with `--capture-submissions --geometry-work auto --capture-work-ready`
+  to preload the Detailed programs while running Statistics. **Next Detailed**
+  requests an upgrade for the next attempt only. The host still settles the
+  request if you hide the panel. Reopen it and use **Open Work** to select the
+  bound submission while retained.
+
+See the [paired window check](tests/README.md#investigation-panel) for a reproducible example.
+
 ## Interactive profiler
 
 In a profiling-enabled build, use **Profiler** beside the scene name to open or hide

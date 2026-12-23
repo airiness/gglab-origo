@@ -13,12 +13,21 @@
 namespace origo::viewer
 {
     struct OutputSubmission;
+    const char* DeliveryName(capture::Delivery state);
+    const char* PresentationName(capture::Presentation state);
+    const char* AcquireName(const capture::Submission& row);
 
     // In-flight records survive rolling index eviction. No native receipt enters the index.
     class WindowCapture
     {
     public:
-        explicit WindowCapture(const rhi::Queue& queue, size_t records = 64);
+        static constexpr size_t kHistoryRecords = 64;
+        explicit WindowCapture(const rhi::Queue& queue, size_t records = kHistoryRecords);
+        [[nodiscard]] bool CanStartWork() const noexcept
+        {
+            return !m_Once || (m_Reported && m_Once->State() == capture::BatchState::Released);
+        }
+        [[nodiscard]] const auto& LastWork() const noexcept { return m_Once; }
         [[nodiscard]] capture::HoldResult Hold(capture::GraphId id,
                                                capture::WorkRange range = {}) noexcept
         {
@@ -52,8 +61,9 @@ namespace origo::viewer
         void SubmissionFailed(const render::SceneExecution& execution,
                               render::SceneSessionErrorKind error) noexcept;
         void Settled(const render::SceneSettlement& settlement) noexcept;
-        void Submitted(const render::SceneViewReceipt& frame,
-                       const render::SceneExecution& execution) noexcept;
+        // The returned entry is borrowed until the next drain.
+        const Record* Submitted(const render::SceneViewReceipt& frame,
+                                const render::SceneExecution& execution) noexcept;
         void Skipped(const render::ScenePublishReceipt& scene, rhi::AcquireStatus skip) noexcept;
         void Output(const OutputSubmission& output,
                     const rendergraph::ExecutionObservation& execution,
@@ -90,6 +100,7 @@ namespace origo::viewer
         app::ProfileProjection m_Profile{m_Index};
 #endif
         std::optional<capture::WorkObservation> m_Once;
+        bool m_Reported = false;
         std::optional<render::SceneExecution> m_Scene;
         std::optional<rendergraph::ExecutionObservation> m_Output;
         // Two timing pages per frame, Work groups, one presentation and one active view.

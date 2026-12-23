@@ -140,6 +140,10 @@ namespace origo::viewer
                     options.view.diagnostics = true;
                 }
 #if ORIGO_VIEWER_CAPTURE
+                else if (arg == "--capture-work-ready")
+                {
+                    options.view.captureWorkReady = true;
+                }
                 else if (arg == "--capture-work-once")
                 {
                     core::Require(!options.view.captureWorkOnce && ++i < argc,
@@ -333,11 +337,12 @@ namespace origo::viewer
             core::Require(!options.view.captureSubmissions ||
                               (!options.action && options.view.displayMeasurement.empty()),
                           "--capture-submissions requires a window outside display measurement");
-            if (options.view.captureWorkOnce)
+            if (options.view.captureWorkOnce || options.view.captureWorkReady)
             {
+                options.view.captureWorkReady = true;
                 core::Require(options.view.captureSubmissions &&
                                   work.Inspection() == render::GeometryWorkInspection::Statistics,
-                              "--capture-work-once requires --capture-submissions and Statistics");
+                              "Work investigation requires --capture-submissions and Statistics");
                 // Configure once at startup. Never resize a running session to admit a job.
                 if (!work.budgetBytes)
                 {
@@ -445,6 +450,7 @@ namespace origo::viewer
                        "       --window-diagnostics logs window controls and submissions\n"
 #if ORIGO_VIEWER_CAPTURE
                        "       --capture-submissions correlates existing window evidence\n"
+                       "       --capture-work-ready preloads Detailed for future panel requests\n"
                        "       --capture-work-once <attempt> requests Detailed once on a "
                        "Statistics window\n"
 #endif
@@ -548,7 +554,7 @@ namespace origo::viewer
                 const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
                 auto inspection = options.view.work.Inspection();
 #if ORIGO_VIEWER_CAPTURE
-                if (options.view.captureWorkOnce)
+                if (options.view.captureWorkReady)
                 {
                     inspection = render::GeometryWorkInspection::Detailed;
                 }

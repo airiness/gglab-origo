@@ -20,6 +20,10 @@ namespace origo::viewer
         WindowProfile(rhi::Device& device, render::RenderScene& scene, const ViewOptions& options,
                       const nlohmann::json& deviceInfo, const WindowConditions& conditions,
                       WindowCapture* capture = nullptr);
+        [[nodiscard]] const devtools::ProfileInspection* Inspection() const noexcept
+        {
+            return m_Inspection ? &*m_Inspection : nullptr;
+        }
         [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
         [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
         void Prepare(const WindowConditions& conditions, bool workEnabled, bool changed);

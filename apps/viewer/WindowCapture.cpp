@@ -122,52 +122,66 @@ namespace origo::viewer
                     {"list", prefix ? DescribeItems(*prefix) : Json(nullptr)}};
         }
 
-        const char* StateName(Delivery state)
-        {
-            switch (state)
-            {
-            case Delivery::NotSelected:
-                return "not-selected";
-            case Delivery::BudgetFull:
-                return "budget-full";
-            case Delivery::Pending:
-                return "pending";
-            case Delivery::Available:
-                return "available";
-            case Delivery::Failed:
-                return "failed";
-            }
-            std::terminate();
-        }
+    }
 
-        const char* PresentationName(Presentation state)
+    const char* DeliveryName(Delivery state)
+    {
+        switch (state)
         {
-            switch (state)
-            {
-            case Presentation::None:
-                return "no-output";
-            case Presentation::Offscreen:
-                return "offscreen";
-            case Presentation::Pending:
-                return "pending";
-            case Presentation::Presented:
-                return "presented";
-            case Presentation::Suboptimal:
-                return "suboptimal";
-            case Presentation::OutOfDate:
-                return "out-of-date";
-            case Presentation::Failed:
-                return "failed";
-            }
-            std::terminate();
+        case Delivery::NotSelected:
+            return "not-selected";
+        case Delivery::BudgetFull:
+            return "budget-full";
+        case Delivery::Pending:
+            return "pending";
+        case Delivery::Available:
+            return "available";
+        case Delivery::Failed:
+            return "failed";
         }
+        std::terminate();
+    }
 
+    const char* PresentationName(Presentation state)
+    {
+        switch (state)
+        {
+        case Presentation::None:
+            return "no-output";
+        case Presentation::Offscreen:
+            return "offscreen";
+        case Presentation::Pending:
+            return "pending";
+        case Presentation::Presented:
+            return "presented";
+        case Presentation::Suboptimal:
+            return "suboptimal";
+        case Presentation::OutOfDate:
+            return "out-of-date";
+        case Presentation::Failed:
+            return "failed";
+        }
+        std::terminate();
+    }
+
+    const char* AcquireName(const capture::Submission& row)
+    {
+        using Skip = capture::AcquireSkip;
+        return row.skipped == Skip::NotReady    ? "not-ready"
+               : row.skipped == Skip::Timeout   ? "timeout"
+               : row.skipped == Skip::OutOfDate ? "out-of-date"
+               : row.output                     ? "acquired"
+                                                : "unknown";
+    }
+
+    namespace
+    {
         Json Describe(const capture::SubmittedGraph& graph)
         {
             return {{"graph", graph.id.graph},
                     {"submission", graph.id.submission},
                     {"point", graph.id.point},
-                    {"timing", StateName(graph.timing)},
+                    {"timing", DeliveryName(graph.timing)},
                     {"ns", graph.nanoseconds ? Json(*graph.nanoseconds) : Json(nullptr)}};
         }
     }
@@ -214,7 +228,8 @@ namespace origo::viewer
 
     capture::WorkObservation& WindowCapture::StartWork(capture::WorkTarget target)
     {
-        core::Require(!m_Once && target.run == m_Ids.Run(), "invalid Work target");
+        core::Require(CanStartWork() && target.run == m_Ids.Run(), "invalid Work target");
+        m_Reported = false;
         return m_Once.emplace(target);
     }
 
@@ -251,8 +266,9 @@ namespace origo::viewer
         }
     }
 
-    void WindowCapture::Submitted(const render::SceneViewReceipt& frame,
-                                  const render::SceneExecution& execution) noexcept
+    const WindowCapture::Record*
+    WindowCapture::Submitted(const render::SceneViewReceipt& frame,
+                             const render::SceneExecution& execution) noexcept
     {
         const auto graph =
             app::CaptureGraph(m_Queue, frame.publication.point, execution.graph, execution.timing);
@@ -264,7 +280,7 @@ namespace origo::viewer
                 m_Once->Isolate();
             }
             ++m_Rejected;
-            return;
+            return nullptr;
         }
         using Status = render::GeometryWorkObservationStatus;
         const auto work = frame.geometryWorkStatus == Status::Submitted    ? Delivery::Pending
@@ -284,7 +300,9 @@ namespace origo::viewer
         if (!m_Index.Append(row))
         {
             ++m_Rejected;
+            return nullptr;
         }
+        return &row;
     }
 
     void WindowCapture::Update(const Record& row,
@@ -450,12 +468,6 @@ namespace origo::viewer
         Json Describe(const capture::Submission& row)
         {
             const auto& origin = *row.publication;
-            using Skip = capture::AcquireSkip;
-            const char* acquire = row.skipped == Skip::NotReady    ? "not-ready"
-                                  : row.skipped == Skip::Timeout   ? "timeout"
-                                  : row.skipped == Skip::OutOfDate ? "out-of-date"
-                                  : row.output                     ? "acquired"
-                                                                   : "unknown";
             return {{"event", "submission-evidence"},
                     {"run", row.primary.id.run},
                     {"operation", row.primary.id.operation},
@@ -465,10 +477,10 @@ namespace origo::viewer
                     {"sequence", origin.sequence},
                     {"colorRevision", row.colorRevision},
                     {"primary", Describe(row.primary)},
-                    {"acquire", acquire},
+                    {"acquire", AcquireName(row)},
                     {"output", row.output ? Describe(*row.output) : Json(nullptr)},
                     {"presentation", PresentationName(row.presentation)},
-                    {"work", StateName(row.work)},
+                    {"work", DeliveryName(row.work)},
                     {"requested", row.counts ? Json(row.counts->requested) : Json(nullptr)},
                     {"effective", row.counts ? Json(row.counts->effective) : Json(nullptr)}};
         }
@@ -545,12 +557,16 @@ namespace origo::viewer
                 Emit(Describe(row));
             },
             closing);
+        if (m_Once && !m_Reported && (closing || m_Once->State() == capture::BatchState::Released))
+        {
+            if (const auto* reader = m_Once->Find(1))
+            {
+                Emit(DescribeOnce(*m_Once, *reader));
+            }
+            m_Reported = true;
+        }
         if (closing)
         {
-            if (m_Once && m_Once->Find(1))
-            {
-                Emit(DescribeOnce(*m_Once, *m_Once->Find(1)));
-            }
             Emit({{"event", "submission-settlement"},
                   {"run", m_Ids.Run()},
                   {"pending", pending},

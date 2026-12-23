@@ -93,6 +93,7 @@ namespace origo::viewer
         Json record{{"event", "window-publication"},
                     {"scene", receipt.sceneId},
                     {"preset", scene.GetName()},
+                    {"selectedInstance", ObjectId(scene.GetSelected().id)},
                     {"sequence", receipt.sequence},
                     {"geometryWorkStatus", WorkStatusName(frame.geometryWorkStatus)},
                     {"revision", receipt.revision},

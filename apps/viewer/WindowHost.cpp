@@ -10,6 +10,7 @@
 #include "WindowOutput.h"
 #include "WindowSchedule.h"
 #if ORIGO_VIEWER_CAPTURE
+#include "Investigation.h"
 #include "WindowCapture.h"
 #endif
 #if ORIGO_VIEWER_PROFILING
@@ -154,6 +155,12 @@ namespace origo::viewer
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
 #if ORIGO_VIEWER_CAPTURE
+                if (m_Capture && !m_Shot)
+                {
+                    m_Investigation.emplace(*m_Capture, m_Diagnostics,
+                                            options.courtyard ? kCourtyardMapCapacity
+                                                              : kFixtureMapCapacity);
+                }
                 m_Output.SetCapture(m_Capture.get());
                 m_History.SetCapture(m_Capture.get());
 #endif
@@ -338,6 +345,15 @@ namespace origo::viewer
             }
 
 #if ORIGO_VIEWER_CAPTURE
+            [[nodiscard]] bool MeasurementLocked() const
+            {
+#if ORIGO_VIEWER_PROFILING
+                return m_Profiler.Measuring();
+#else
+                return false;
+#endif
+            }
+
             void ReportCapture(bool closing)
             {
                 if (m_Capture)
@@ -356,6 +372,10 @@ namespace origo::viewer
                               {"remainingAttempts", m_OnceAt}});
                     }
                     m_Capture->Report(closing);
+                    if (m_Investigation)
+                    {
+                        m_Investigation->FlushExport();
+                    }
                 }
             }
 #endif
@@ -562,12 +582,14 @@ namespace origo::viewer
                 }
                 auto request = m_WorkEnabled ? m_Work : std::nullopt;
 #if ORIGO_VIEWER_CAPTURE
+                const bool captureGraphs =
+                    m_Investigation && m_Investigation->BeginGraphs(MeasurementLocked());
+                recordScene |= captureGraphs;
+                recordOutput |= captureGraphs;
+                bool upgraded = false;
                 if (m_OnceAt && --m_OnceAt == 0)
                 {
-                    bool locked = false;
-#if ORIGO_VIEWER_PROFILING
-                    locked = m_Profiler.Measuring();
-#endif
+                    const bool locked = MeasurementLocked();
                     const auto offer =
                         m_Capture->InspectWork(*m_Session, *execution, view, request, locked);
                     auto& once = m_Capture->StartWork(offer.target);
@@ -577,6 +599,7 @@ namespace origo::viewer
                     if (once.Seal(offer, 0))
                     {
                         request->inspection = render::GeometryWorkInspection::Detailed;
+                        upgraded = true;
                     }
                 }
 #endif
@@ -603,6 +626,10 @@ namespace origo::viewer
                     {
                         m_Capture->SubmissionFailed(*execution, error->kind);
                     }
+                    if (captureGraphs)
+                    {
+                        m_Investigation->GraphsFailed();
+                    }
 #endif
                     using Kind = render::SceneSessionErrorKind;
                     if (error->kind == Kind::Retry || error->kind == Kind::CancellationPending)
@@ -625,7 +652,11 @@ namespace origo::viewer
 #if ORIGO_VIEWER_CAPTURE
                 if (m_Capture)
                 {
-                    m_Capture->Submitted(frame, *execution);
+                    const auto* row = m_Capture->Submitted(frame, *execution);
+                    if (row && m_Investigation)
+                    {
+                        m_Investigation->Remember(*row, request, upgraded);
+                    }
                 }
 #endif
 #if ORIGO_VIEWER_PROFILING
@@ -677,6 +708,13 @@ namespace origo::viewer
                 }
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
+#if ORIGO_VIEWER_CAPTURE
+                if (captureGraphs)
+                {
+                    m_Investigation->Graphs(*m_Latest,
+                                            submittedOutput ? m_Output.ShareGraph() : nullptr);
+                }
+#endif
 #if ORIGO_VIEWER_PROFILING
                 m_Profiler.FinishOutput(m_Output, submittedOutput ? output : nullptr, *m_Latest,
                                         draws);
@@ -944,6 +982,17 @@ namespace origo::viewer
                                    : devtools::ProfilerDisplay::Hidden);
                 }
                 ReportControl(m_Diagnostics, "Profiler");
+#endif
+#if ORIGO_VIEWER_CAPTURE
+                const devtools::ProfileInspection* inspection = nullptr;
+#if ORIGO_VIEWER_PROFILING
+                inspection = m_Profiler.Inspection();
+#endif
+                if (m_Investigation &&
+                    m_Investigation->Draw(m_OnceAt, MeasurementLocked(), inspection))
+                {
+                    return;
+                }
 #endif
                 ImGui::TextWrapped(
                     "Viewport: left drag orbits, middle/right drag pans, wheel zooms.");
@@ -1354,6 +1403,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_CAPTURE
             uint64_t m_OnceAt;
             std::unique_ptr<WindowCapture> m_Capture;
+            std::optional<Investigation> m_Investigation;
 #endif
             WindowOutput m_Output;
             bool m_Diagnostics;
