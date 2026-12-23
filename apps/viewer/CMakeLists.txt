@@ -91,12 +91,16 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
-    add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp tests/CheckOutputTimeout.cmake)
+    add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp
+        tests/CheckOutputTimeout.cmake tests/check_command_output.py)
     target_link_libraries(origo-viewer-output-tests PRIVATE origo::rendergraph
         origo_rhi_test_support origo_rhi_result_test_support)
     origo_set_msvc_options(origo-viewer-output-tests)
     set_property(TARGET origo-viewer-output-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-output-tests .)
+    add_test(NAME origo-viewer-command-output COMMAND "${Python3_EXECUTABLE}" -B -I -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_command_output.py" "$<TARGET_FILE:origo-viewer>")
+    set_tests_properties(origo-viewer-command-output PROPERTIES LABELS "core;viewer" TIMEOUT 40)
     add_test(NAME origo-viewer-offscreen-settlement COMMAND origo-viewer-output-tests)
     set_tests_properties(origo-viewer-offscreen-settlement PROPERTIES LABELS "core;viewer" TIMEOUT 15)
     add_test(NAME origo-viewer-offscreen-cancel-timeout COMMAND "${CMAKE_COMMAND}"

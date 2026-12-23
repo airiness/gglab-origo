@@ -6,6 +6,17 @@ reports and device acceptance. See [Origo Viewer](../README.md) for usage and bu
 and [Running Origo checks](../../../TESTING.md) for Core, Extended and full-regression
 Acceptance runs. Run commands from the repository root.
 
+## Command output
+
+The standalone Viewer flushes standard output before reporting success. A write or flush
+failure returns 1 and reports the error on standard error. Existing failure and skip codes
+take precedence. The Hub uses the in-process Viewer entry point and handles its own output.
+
+Build `origo-viewer` and run `ctest -R '^origo-viewer-command-output$'` with the build
+directory and configuration. This Core test redirects `--help` to writable and read-only
+file handles and checks that a bad argument keeps its original diagnostic. It needs no GPU.
+Window tests still require both exit code 0 and a final `complete` event with status `passed`.
+
 ## Window and offscreen checks
 
 The window checker uses the two-instance fixture to drive the camera and property controls, compare
