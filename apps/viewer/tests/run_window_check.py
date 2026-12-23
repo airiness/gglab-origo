@@ -893,6 +893,81 @@ def verify_interactive_work(records, delivered):
                 "missing full-capacity Amber observations before and after the edit")
 
 
+def verify_submission_evidence(records):
+    def by_sequence(name, key="sequence"):
+        items = [r for r in records if r["event"] == name]
+        rows = {r[key]: r for r in items}
+        require(len(rows) == len(items), f"duplicate {name}")
+        return rows
+
+    publications = by_sequence("window-publication")
+    outputs = by_sequence("window-output", "sceneSubmissionSequence")
+    skips = by_sequence("window-no-output", "sceneSubmissionSequence")
+    work = by_sequence("geometry-work")
+    profiles = by_sequence("window-profile")
+    evidence = by_sequence("submission-evidence")
+    settled = [r for r in records if r["event"] == "submission-settlement"]
+    require(len(settled) == 1 and settled[0]["rejected"] == settled[0]["pending"] == 0
+            and settled[0]["run"] > 0,
+            "rejected or missing submission evidence")
+    require(evidence and publications.keys() == evidence.keys() == outputs.keys() | skips.keys()
+            and not outputs.keys() & skips.keys(), "missing or unrelated output")
+    identities = set()
+
+    def unique(value):
+        require(value > 0 and value not in identities, "missing or reused execution identity")
+        identities.add(value)
+
+    for sequence, row in evidence.items():
+        source = publications[sequence]
+        require(row["run"] == settled[0]["run"] and row["queue"] == "graphics" and
+                all(row[k] == source[k] for k in ("scene", "revision", "colorRevision")) and
+                row["primary"]["point"] == source["point"], "wrong publication")
+        unique(row["operation"])
+        target = row["output"]
+        if sequence in outputs:
+            actual = outputs[sequence]
+            require(target and row["acquire"] == "acquired" and
+                    row["presentation"] == actual["status"] and
+                    actual["sceneSubmissionPoint"] == source["point"] and
+                    actual["colorRevision"] == source["colorRevision"] and
+                    target["point"] == actual["outputSubmissionPoint"], "wrong output")
+        else:
+            require(target is None and row["presentation"] == "no-output" and
+                    row["acquire"] == skips[sequence]["acquireSkip"], "borrowed output")
+
+        expected = {"Submitted": "available", "None": "not-selected",
+                    "BudgetFull": "budget-full"}[source["geometryWorkStatus"]]
+        require(row["work"] == expected, "wrong Work status")
+        if expected == "available":
+            result = work[sequence]
+            require(result["point"] == source["point"] and
+                    (row["requested"], row["effective"]) ==
+                    (result["requestedCount"], result["effectiveCount"]), "wrong Work result")
+        else:
+            require(sequence not in work and row["requested"] is None and row["effective"] is None,
+                    "invented Work counts")
+        profile = profiles.get(sequence)
+        for graph, role in ((row["primary"], "scene"), (target, "output")):
+            if graph is None:
+                continue
+            unique(graph["graph"])
+            unique(graph["submission"])
+            timed = graph["timing"] == "available"
+            require(graph["timing"] in ("not-selected", "budget-full", "available", "failed") and
+                    (graph["ns"] is not None) == timed, "invalid timing settlement")
+            if profile:
+                require(profile["run"] == row["run"] and profile["operation"] == row["operation"]
+                        and profile[role + "Graph"] == graph["graph"] and
+                        profile[role + "Point"] == graph["point"] and profile[role + "Timed"] == timed,
+                        "graph differs from profiler history")
+                if role == "scene":
+                    require(profile["sceneSubmission"] == graph["submission"] and
+                            (not timed or profile["sceneNs"] == graph["ns"]), "wrong scene timing")
+            elif not profiles:
+                require(graph["timing"] == "not-selected", "invented timing without profiling")
+
+
 def run(args):
     viewer = args.viewer.resolve()
     output = args.output.resolve()
@@ -900,6 +975,8 @@ def run(args):
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     command.extend(work_options(args))
+    if args.capture_submissions:
+        command.append("--capture-submissions")
     if args.window_fps is not None:
         command.extend(("--window-fps", args.window_fps))
     if args.vsync is not None:
@@ -932,6 +1009,11 @@ def run(args):
                     verify_device(driver.event("device"), args.backend, args.adapter)
                 verify_conditions(driver.records, args.window_fps, vsync=args.vsync)
                 delivered = verify_work(driver.records, args.geometry_work)
+                if args.capture_submissions:
+                    verify_submission_evidence(driver.records)
+                else:
+                    require(not any(r["event"] in ("submission-evidence", "submission-settlement")
+                                    for r in driver.records), "unexpected submission capture")
                 if args.courtyard:
                     verify_interactive_work(driver.records, delivered)
             finally:
@@ -970,6 +1052,8 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
+    parser.add_argument("--capture-submissions", action="store_true",
+                        help="check submission identities against native window diagnostics")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
     parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped")
     parser.add_argument("--vsync", choices=("on", "off"))

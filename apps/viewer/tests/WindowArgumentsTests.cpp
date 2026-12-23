@@ -29,6 +29,9 @@ int main()
 try
 {
     Check({"viewer"}, true);
+    Check({"viewer", "--capture-submissions"}, ORIGO_VIEWER_CAPTURE);
+    Check({"viewer", "--capture-submissions", "--offscreen-check"}, false);
+    Check({"viewer", "--capture-submissions", "--measure-display", "hidden"}, false);
     Check({"viewer", "--window-fps", "30", "--raster-fixture"}, true);
     Check({"viewer", "--courtyard-shot", "overview", "--window-fps", "uncapped"}, true);
     for (const auto* vsync : {"on", "off"})

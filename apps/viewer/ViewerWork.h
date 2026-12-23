@@ -10,6 +10,7 @@
 namespace origo::viewer
 {
     class DetailedExport;
+    class WindowCapture;
 
     inline constexpr size_t kFrameSlots = 2;
     inline constexpr size_t kViewerWorkGroups = 2;
@@ -66,6 +67,9 @@ namespace origo::viewer
         [[nodiscard]] size_t PendingCount() const;
         [[nodiscard]] bool IsPending(uint64_t sequence) const;
         [[nodiscard]] const auto& GetLatest() const { return m_Latest; }
+#if ORIGO_VIEWER_CAPTURE
+        void SetCapture(WindowCapture* capture) { m_Capture = capture; }
+#endif
 
     private:
         struct Pending
@@ -82,6 +86,9 @@ namespace origo::viewer
         bool m_Diagnostics;
         Validate m_Validate;
         DetailedExport* m_Detailed;
+#if ORIGO_VIEWER_CAPTURE
+        WindowCapture* m_Capture = nullptr;
+#endif
         std::array<std::optional<Pending>, kViewerWorkGroups> m_Pending;
         std::optional<DeliveredWork> m_Latest;
     };

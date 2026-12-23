@@ -40,6 +40,12 @@ ctest @tests -R '^origo-devtools-composition'
 python -B -m unittest discover -s src/app/tests/graphs
 ```
 
+With `ORIGO_BUILD_CAPTURE=ON`, the independent tests also check the
+[submission values](../../devtools/capture/README.md#in-process-submission-evidence)
+against queue receipts. A graph with output is followed by a graph without output.
+Neither has a scene. The tests reject a point from another queue with the same numeric value.
+Profiler History is optional.
+
 The unsuffixed Core cases use SPIR-V on a controlled device. Backend-suffixed tests use real
 submissions and RGBA8 readback. On Windows, `-window-` tests operate on a private desktop. Use
 `ctest @tests -N -V -R '^origo-(independent-graph|devtools-composition)'` to get the commands with

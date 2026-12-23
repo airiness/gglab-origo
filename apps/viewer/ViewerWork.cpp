@@ -3,6 +3,9 @@
 #include "DetailedExport.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
+#if ORIGO_VIEWER_CAPTURE
+#include "WindowCapture.h"
+#endif
 
 #include <origo/core/Require.h>
 
@@ -115,6 +118,12 @@ namespace origo::viewer
                 std::format("Mismatched geometry work contents #{}", work.publication.sequence));
         }
         const auto& output = pending.output;
+#if ORIGO_VIEWER_CAPTURE
+        if (m_Capture)
+        {
+            m_Capture->Work(work);
+        }
+#endif
         if (m_Diagnostics || m_Detailed)
         {
             auto record = DescribeWork(work);

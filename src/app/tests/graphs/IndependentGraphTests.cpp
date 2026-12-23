@@ -1,6 +1,9 @@
 #include "GraphChecks.h"
 #include <origo/app/ExecutionRun.h>
 #include <origo/rhi/test/TestDevice.h>
+#if ORIGO_TEST_GRAPH_CAPTURE
+#include <origo/app/GraphCapture.h>
+#endif
 #if ORIGO_TEST_GRAPH_PROFILE
 #include <origo/app/GraphProfile.h>
 #endif
@@ -43,6 +46,9 @@ namespace origo::checks
             Trace primary, output;
             std::optional<Source> source;
             std::optional<Status> skipped;
+#if ORIGO_TEST_GRAPH_CAPTURE
+            std::optional<capture::Submission> evidence;
+#endif
             size_t draws = 0;
             Operation(rg::ExecutionIds& ids, rg::GpuTimings& pool, uint64_t op)
                 : primary(ids, op, pool), output(ids, op, pool)
@@ -86,8 +92,24 @@ namespace origo::checks
                 : device(gpu), background(gpu, kExtent, shader)
             {
             }
-            void Publish(const Operation& op, bool window)
+            void Publish(Operation& op, bool window)
             {
+#if ORIGO_TEST_GRAPH_CAPTURE
+                const auto& graphics = device.GetGraphicsQueue();
+                const auto primary = app::CaptureGraph(graphics, op.source->point,
+                                                       op.primary.observation, &op.primary.timing);
+                Require(primary.has_value(), "missing independent submission");
+                auto& evidence = op.evidence.emplace(*primary, op.source->revision);
+                if (op.output.observation.result.point)
+                {
+                    const auto output = app::CaptureGraph(graphics, *last->run.point,
+                                                          op.output.observation, &op.output.timing);
+                    Require(output && graphics.Owns(last->input.point) &&
+                                evidence.BindOutput(*output, last->input.point.GetValue(),
+                                                    last->input.revision, window),
+                            "wrong independent color source");
+                }
+#endif
 #if ORIGO_TEST_GRAPH_PROFILE
                 p::Sample row{};
                 row.key = {ids.Run(), 1, op.primary.observation.operation};
@@ -114,7 +136,7 @@ namespace origo::checks
                 (void)window;
 #endif
             }
-            void Drain(const Operation& a, const Operation& b)
+            void Drain(Operation& a, Operation& b)
             {
                 std::array<const Trace*, 4> traces{&a.primary, &a.output, &b.primary, &b.output};
                 constexpr std::array<std::string_view, 4> names{"Quadrants", "Composite", "Clear",
@@ -132,15 +154,40 @@ namespace origo::checks
                         traces,
                         [&](auto trace) { return trace->observation.result.key == delivery->key; });
                     const auto index = static_cast<size_t>(iter - traces.begin());
+                    const auto measured = delivery->Measure();
                     Require(index < count && !results[index] &&
                                 delivery->point->GetValue() == (*iter)->observation.result.point &&
                                 delivery->plan.passes.size() == 1 &&
                                 delivery->plan.passes.front().name == names[index] &&
-                                std::holds_alternative<rhi::TimestampDelta>(delivery->Measure()),
+                                std::holds_alternative<rhi::TimestampDelta>(measured),
                             "duplicate, foreign or misattributed timing");
+#if ORIGO_TEST_GRAPH_CAPTURE
+                    const auto& graphics = device.GetGraphicsQueue();
+                    const auto ns = std::get<rhi::TimestampDelta>(measured).nanoseconds;
+                    auto& original = index < 2 ? *a.evidence : *b.evidence;
+                    auto& other = index < 2 ? *b.evidence : *a.evidence;
+                    Require(!app::CaptureTiming(other, graphics, *delivery, ns) &&
+                                app::CaptureTiming(original, graphics, *delivery, ns) &&
+                                !app::CaptureTiming(original, graphics, *delivery, ns),
+                            "independent timing misattributed or repeated");
+#endif
                     results[index] = std::move(delivery);
                 }
                 Require(!timings.Pending(), "undrained GPU timing");
+#if ORIGO_TEST_GRAPH_CAPTURE
+                for (const auto* op : {&a, &b})
+                {
+                    const auto& row = *op->evidence;
+                    Require(!row.Pending() && !row.publication && !row.counts &&
+                                row.work == capture::Delivery::NotSelected &&
+                                row.primary.id.point == op->source->point.GetValue() &&
+                                row.primary.nanoseconds &&
+                                (row.output ? row.output->id.point : 0) ==
+                                    op->output.observation.result.point &&
+                                (!row.output || row.output->nanoseconds),
+                            "independent graph borrowed an output, scene or Work");
+                }
+#endif
 #if ORIGO_TEST_GRAPH_PROFILE
                 Require(history.Size() == 2 && history.Pending() == 2,
                         "one row per operation required");
@@ -160,6 +207,15 @@ namespace origo::checks
                     unrelated.Complete(sameValue);
                     foreign = *results[0];
                     foreign.point = sameValue;
+#if ORIGO_TEST_GRAPH_CAPTURE
+                    auto pending = *a.evidence;
+                    pending.primary.timing = capture::Delivery::Pending;
+                    pending.primary.nanoseconds.reset();
+                    Require(!app::CaptureTiming(pending, queue, foreign, 1.0) &&
+                                !app::CaptureGraph(queue, sameValue, a.primary.observation,
+                                                   &a.primary.timing),
+                            "accepted a foreign queue with the same numeric point");
+#endif
                     Require(sameValue.GetValue() == results[0]->point->GetValue() &&
                                 !deliver(history.At(0), foreign),
                             "accepted equal point from a different queue");
@@ -477,6 +533,15 @@ namespace origo::checks
                         seq.history.Find(handle)->presentation == status &&
                         seq.history.Find(handle)->outputGraph.id == id,
                     "presentation replaced submission");
+#endif
+#if ORIGO_TEST_GRAPH_CAPTURE
+            const auto outcome = mode == Case::Expired  ? capture::Presentation::OutOfDate
+                                 : mode == Case::Failed ? capture::Presentation::Failed
+                                                        : capture::Presentation::Presented;
+            Require(op.evidence->Present(app::GraphIdentity(trace.observation.result.key,
+                                                            submitted.point.GetValue()),
+                                         outcome),
+                    "wrong independent presentation");
 #endif
             fixture.Complete(submitted.point);
         }

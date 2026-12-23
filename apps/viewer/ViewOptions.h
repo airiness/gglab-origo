@@ -19,6 +19,9 @@ namespace origo::viewer
         std::optional<bool> vsync;
 #endif
         bool diagnostics = false;
+#if ORIGO_VIEWER_CAPTURE
+        bool captureSubmissions = false;
+#endif
         bool courtyard = true;
         std::optional<double> animationTime;
         std::optional<CourtyardShot> shot;

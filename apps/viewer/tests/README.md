@@ -17,6 +17,26 @@ directory and configuration. This Core test redirects `--help` to writable and r
 file handles and checks that a bad argument keeps its original diagnostic. It needs no GPU.
 Window tests still require both exit code 0 and a final `complete` event with status `passed`.
 
+## Submission evidence
+
+Enable `ORIGO_BUILD_CAPTURE` and `ORIGO_BUILD_VIEWER_WINDOW` in the Viewer build.
+The window settlement test interleaves three submissions, reverses Work delivery
+and checks acquisition skips, failed presentation and a full Work budget.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer origo-viewer-window-tests origo-viewer-window-arguments-tests
+ctest --test-dir $build -C Develop -R '^origo-viewer-window-(settlement|arguments)$' --output-on-failure --no-tests=error
+python -B apps/viewer/tests/run_window_check.py --viewer "$build/Develop/origo-viewer.exe" --backend vulkan --courtyard --geometry-work detailed:8 --capture-submissions --output "$build/window-submissions"
+```
+
+Repeat with a fresh output directory for each backend and with profiling compiled out.
+In a profiling build, replace `--courtyard --geometry-work detailed:8` with
+`--profiler-graphs` for timed graphs or `--profiler` to switch recording during the run.
+The checker pairs each `submission-evidence` event with the original publication, output
+or skip, Work and available profile records. It requires one `submission-settlement`
+with zero rejected and pending items. Omit `--capture-submissions` to check that both
+events stay absent, including in builds with Capture disabled.
+
 ## Window and offscreen checks
 
 The window checker uses the two-instance fixture to drive the camera and property controls, compare

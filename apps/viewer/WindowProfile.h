@@ -18,7 +18,8 @@ namespace origo::viewer
     {
     public:
         WindowProfile(rhi::Device& device, render::RenderScene& scene, const ViewOptions& options,
-                      const nlohmann::json& deviceInfo, const WindowConditions& conditions);
+                      const nlohmann::json& deviceInfo, const WindowConditions& conditions,
+                      WindowCapture* capture = nullptr);
         [[nodiscard]] ViewerProfile* Recorder() { return m_Profile.get(); }
         [[nodiscard]] bool Pending() const { return m_Profile && m_Profile->HasPending(); }
         void Prepare(const WindowConditions& conditions, bool workEnabled, bool changed);
@@ -56,6 +57,7 @@ namespace origo::viewer
 
         rhi::Device& m_Device;
         render::RenderScene& m_Scene;
+        WindowCapture* m_Capture;
         bool m_Diagnostics;
         bool m_FixedShot;
         std::string m_PacingLabel;

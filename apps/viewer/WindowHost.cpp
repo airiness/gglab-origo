@@ -9,6 +9,9 @@
 #include "WindowDiagnostics.h"
 #include "WindowOutput.h"
 #include "WindowSchedule.h"
+#if ORIGO_VIEWER_CAPTURE
+#include "WindowCapture.h"
+#endif
 #if ORIGO_VIEWER_PROFILING
 #include "WindowProfile.h"
 #include "WindowTiming.h"
@@ -115,6 +118,11 @@ namespace origo::viewer
                  const render::SceneShaderArtifacts& shaders, std::span<const std::byte> imgui,
                  const ViewOptions& options, WindowPresentation& presentation)
                 : m_Window(window), m_Device(device), m_Swapchain(swapchain),
+#if ORIGO_VIEWER_CAPTURE
+                  m_Capture(options.captureSubmissions
+                                ? std::make_unique<WindowCapture>(device.GetGraphicsQueue())
+                                : nullptr),
+#endif
                   m_Output(device, swapchain,
                            [this](const auto& output) { OnOutputSettled(output); }),
                   m_Diagnostics(options.diagnostics), m_Presentation(presentation),
@@ -130,7 +138,11 @@ namespace origo::viewer
                                                               options.work.Budget()))),
 #if ORIGO_VIEWER_PROFILING
                   m_Profiler(device, m_Scene.GetScene(), options, presentation.deviceInfo,
+#if ORIGO_VIEWER_CAPTURE
+                             presentation.conditions, m_Capture.get()),
+#else
                              presentation.conditions),
+#endif
 #endif
                   m_Work(options.work.request), m_WorkEnabled(m_Work.has_value()),
                   m_History(device.GetGraphicsQueue(), m_Diagnostics),
@@ -140,6 +152,10 @@ namespace origo::viewer
                   m_DirectionalLight(options.courtyard),
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
+#if ORIGO_VIEWER_CAPTURE
+                m_Output.SetCapture(m_Capture.get());
+                m_History.SetCapture(m_Capture.get());
+#endif
             }
 
             void Run()
@@ -184,6 +200,12 @@ namespace origo::viewer
 #endif
                 }
                 Close(failure);
+#if ORIGO_VIEWER_CAPTURE
+                if (m_Capture)
+                {
+                    m_Capture->Report(true);
+                }
+#endif
                 if (failure)
                 {
                     std::rethrow_exception(failure);
@@ -319,6 +341,12 @@ namespace origo::viewer
 
             void Tick()
             {
+#if ORIGO_VIEWER_CAPTURE
+                if (m_Capture)
+                {
+                    m_Capture->Report();
+                }
+#endif
                 const auto extent = m_Window.GetClientExtent();
                 const rhi::Extent2D client{extent.width, extent.height};
                 const bool minimized = !client.width || !client.height;
@@ -499,6 +527,12 @@ namespace origo::viewer
                     }
                 }
 #endif
+#if ORIGO_VIEWER_CAPTURE
+                if (m_Capture)
+                {
+                    m_Capture->Begin(execution, outputExecution);
+                }
+#endif
                 ApplyEdit();
                 UpdateAnimation();
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
@@ -545,6 +579,12 @@ namespace origo::viewer
                 }
                 m_PublishError.reset();
                 auto frame = Take(std::move(result));
+#if ORIGO_VIEWER_CAPTURE
+                if (m_Capture)
+                {
+                    m_Capture->Submitted(frame, *execution);
+                }
+#endif
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
@@ -1260,6 +1300,9 @@ namespace origo::viewer
             app::Window& m_Window;
             rhi::Device& m_Device;
             rhi::Swapchain& m_Swapchain;
+#if ORIGO_VIEWER_CAPTURE
+            std::unique_ptr<WindowCapture> m_Capture;
+#endif
             WindowOutput m_Output;
             bool m_Diagnostics;
             WindowPresentation& m_Presentation;

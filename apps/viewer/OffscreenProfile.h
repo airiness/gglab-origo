@@ -16,7 +16,7 @@ namespace origo::viewer
     class OffscreenProfile
     {
     public:
-        explicit OffscreenProfile(std::string_view mode);
+        explicit OffscreenProfile(std::string_view mode, rendergraph::ExecutionIds* ids = nullptr);
         ~OffscreenProfile();
 
         void Begin(render::RenderScene& scene);
@@ -58,7 +58,8 @@ namespace origo::viewer
         struct Measurements;
         std::unique_ptr<Measurements> m_Measurements;
         bool m_Reader;
-        rendergraph::ExecutionIds m_Ids;
+        rendergraph::ExecutionIds m_LocalIds;
+        rendergraph::ExecutionIds& m_Ids;
         std::optional<render::SceneExecution> m_Scene;
         std::optional<rendergraph::ExecutionObservation> m_Output;
     };

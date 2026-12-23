@@ -139,6 +139,12 @@ namespace origo::viewer
                 {
                     options.view.diagnostics = true;
                 }
+#if ORIGO_VIEWER_CAPTURE
+                else if (arg == "--capture-submissions")
+                {
+                    options.view.captureSubmissions = true;
+                }
+#endif
                 else if (arg == "--geometry-work")
                 {
                     core::Require(!work.request && ++i < argc,
@@ -314,6 +320,11 @@ namespace origo::viewer
             core::Require(options.action.has_value(),
                           "Viewer built without window support. Select an offscreen action.");
 #endif
+#if ORIGO_VIEWER_CAPTURE
+            core::Require(!options.view.captureSubmissions ||
+                              (!options.action && options.view.displayMeasurement.empty()),
+                          "--capture-submissions requires a window outside display measurement");
+#endif
             if (!options.view.displayMeasurement.empty())
             {
                 core::Require(
@@ -410,6 +421,9 @@ namespace origo::viewer
                        "       --measure-display hidden|compact|expanded samples the fixed "
                        "courtyard window\n"
                        "       --window-diagnostics logs window controls and submissions\n"
+#if ORIGO_VIEWER_CAPTURE
+                       "       --capture-submissions correlates existing window evidence\n"
+#endif
 #else
                        "       Offscreen build. An explicit action is required.\n"
 #endif

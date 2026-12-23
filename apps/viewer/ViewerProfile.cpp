@@ -1,5 +1,8 @@
 #include "ViewerProfile.h"
 #include "ViewerDiagnostics.h"
+#if ORIGO_VIEWER_CAPTURE
+#include "WindowCapture.h"
+#endif
 
 #include <origo/app/GraphProfile.h>
 #include <origo/core/Require.h>
@@ -61,8 +64,11 @@ namespace origo::viewer
 
     ViewerProfile::ViewerProfile(rhi::Device& device, render::RenderScene& scene,
                                  std::string_view mode, size_t members, size_t budgetBytes,
-                                 uint32_t historyGroups)
+                                 uint32_t historyGroups, [[maybe_unused]] WindowCapture* capture)
         : m_Queue(device.GetGraphicsQueue()), m_Scene(scene),
+#if ORIGO_VIEWER_CAPTURE
+          m_Capture(capture), m_Writer("profile", capture ? &capture->Ids() : nullptr),
+#endif
           m_History(m_Writer.Run(), 1,
                     app::ProfileHistoryBudget(historyGroups, kOutstanding, members, budgetBytes),
                     m_Writer.Definitions()),
@@ -335,6 +341,19 @@ namespace origo::viewer
                 {
                     continue;
                 }
+#if ORIGO_VIEWER_CAPTURE
+                if (m_Capture)
+                {
+                    std::optional<double> graphNs;
+                    matched = app::DeliverTiming(m_History, entry.handle, m_Queue, *result, m_Step,
+                                                 CollectionTime(), &graphNs);
+                    if (matched)
+                    {
+                        m_Capture->Timing(*result, graphNs);
+                    }
+                    break;
+                }
+#endif
                 matched = app::DeliverTiming(m_History, entry.handle, m_Queue, *result, m_Step,
                                              CollectionTime());
                 break;

@@ -1,4 +1,24 @@
-# Offline capture packages
+# Capture
+
+## In-process submission evidence
+
+`ORIGO_BUILD_CAPTURE` defaults to OFF and is independent of `ORIGO_BUILD_CAPTURE_IO`.
+The CPU library `origo::capture` exposes [Submission.h](include/origo/capture/Submission.h).
+One value links a primary graph to an optional output on the same graphics queue.
+Hosts verify queue ownership with `origo::graph_capture` and forward the original
+Work and timing deliveries. The value owns no GPU resources or history.
+See the [independent graph](../../app/tests/README.md#independent-graph-and-composition)
+and [Viewer checks](../../../apps/viewer/tests/README.md#submission-evidence).
+
+For the CPU checks alone, run from the repository root in a fresh build directory.
+
+```powershell
+cmake -S . -B build/submissions -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_CAPTURE_IO=OFF -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/submissions --config Release --target origo-submission-tests all_verify_interface_header_sets
+ctest --test-dir build/submissions -C Release -R '^origo-capture-submission$' --output-on-failure --no-tests=error
+```
+
+## Offline capture packages
 
 Use `origo-capture` to archive a published measurement window, Viewer Detailed delivery
 or two-clear RHI run.

@@ -127,6 +127,7 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 option(ORIGO_BUILD_VIEWER "Build the standalone Origo reference viewer" OFF)
+option(ORIGO_BUILD_CAPTURE "Build in-process submission correlation for diagnostic hosts" OFF)
 include(CMakeDependentOption)
 cmake_dependent_option(ORIGO_BUILD_VIEWER_WINDOW "Include the interactive Viewer and its UI"
     ON "ORIGO_BUILD_VIEWER" OFF)

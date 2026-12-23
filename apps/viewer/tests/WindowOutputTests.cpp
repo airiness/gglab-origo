@@ -8,6 +8,9 @@
 #include "../WindowDiagnostics.h"
 #include "../WindowOutput.h"
 #include "../WindowSchedule.h"
+#if ORIGO_VIEWER_CAPTURE
+#include "../WindowCapture.h"
+#endif
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
 #include "../WindowTiming.h"
@@ -283,9 +286,21 @@ namespace origo::viewer
                     timing = profile->Timing();
                 }
 #endif
+#if ORIGO_VIEWER_CAPTURE
+                if (capture)
+                {
+                    capture->Begin(execution, outputExecution);
+                }
+#endif
                 auto frame = Take(session->SubmitView(
                     {.view = view, .includeGraphDiagnostics = true, .geometryWork = request},
                     execution));
+#if ORIGO_VIEWER_CAPTURE
+                if (capture)
+                {
+                    capture->Submitted(frame, *execution);
+                }
+#endif
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
@@ -392,6 +407,9 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> session;
             render::ScenePollResult observations = session->CreatePollBuffer();
             WorkHistory history;
+#if ORIGO_VIEWER_CAPTURE
+            WindowCapture* capture = nullptr;
+#endif
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
             std::optional<devtools::ProfileInspection> inspection;
@@ -920,6 +938,111 @@ namespace origo::viewer
                         run.session->Close().canDestroy && !run.fixture.HasBackendViolations(),
                     "A batch error or unmatched group discarded the next valid observation");
         }
+
+#if ORIGO_VIEWER_CAPTURE
+        void CheckSubmissionEvidence(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            WindowCapture evidence(run.queue);
+            run.capture = &evidence;
+            run.history.SetCapture(&evidence);
+            run.output.SetCapture(&evidence);
+#if ORIGO_VIEWER_PROFILING
+            // Evict A before its final timing delivery. That delivery retires its history slot.
+            constexpr uint32_t kVisible = 1;
+            run.profile =
+                std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph", 0,
+                                                ViewerProfile::kDefaultBudget, kVisible, &evidence);
+#endif
+            const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted);
+            const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted, true);
+            Require(a.receipt.revision == b.receipt.revision &&
+                        a.view.worldToView != b.view.worldToView,
+                    "expected two different views");
+            run.fixture.Complete(*a.output.point);
+#if ORIGO_VIEWER_PROFILING
+            run.profile->Select("off");
+#endif
+            // C starts after recording stops while both earlier Work groups remain outstanding.
+            constexpr size_t kAmber = 4;
+            Require(run.scene.Select(run.scene.GetInstances()[kAmber].id) &&
+                        !run.scene.SetSelectedRasterEnabled(false),
+                    "edit C");
+            auto view =
+                OrbitCamera::ForCourtyardShot(CourtyardShot::Reverse).GetView(kCourtyardShotExtent);
+            render::SceneExecution* scene = nullptr;
+            rendergraph::ExecutionObservation* output = nullptr;
+            evidence.Begin(scene, output);
+            auto frame =
+                Take(run.session->SubmitView({.view = view, .geometryWork = run.request}, scene));
+            Require(frame.geometryWorkStatus == Status::BudgetFull &&
+                        frame.publication.revision > b.receipt.revision,
+                    "expected edited C");
+            evidence.Submitted(frame, *scene);
+            WindowOutput finalOutput(run.device, run.swapchain);
+            finalOutput.SetCapture(&evidence);
+            run.fixture.FailNextPresent();
+            bool failed = false;
+            try
+            {
+                finalOutput.Render(*run.session, std::move(frame), false, nullptr, nullptr, nullptr,
+                                   output);
+            }
+            catch (const std::runtime_error& error)
+            {
+                failed =
+                    std::string_view(error.what()).find("fake present") != std::string_view::npos;
+            }
+            Require(failed && finalOutput.GetLastSubmission(), "expected submitted output C");
+            const auto& c = *finalOutput.GetLastSubmission();
+            run.fixture.Complete(c.point);
+            run.session->PollInto(run.observations);
+            auto& work = run.observations.geometryWork;
+            Require(work.size() == 2, "expected two delayed results");
+            if (work.front().publication.sequence == a.receipt.sequence)
+            {
+                std::swap(work.front(), work.back());
+            }
+#if ORIGO_VIEWER_PROFILING
+            run.profile->Collect(run.observations);
+#endif
+            DispatchObservations(std::move(run.observations), &run.history,
+                                 [](auto&&) { throw std::runtime_error("unexpected probe"); });
+            std::vector<WindowCapture::Record> rows;
+            evidence.Drain([&](const auto& row) { rows.push_back(row); });
+            Require(rows.size() == 3 && !evidence.Rejected() && run.session->Close().canDestroy &&
+                        !run.history.PendingCount() && !run.fixture.HasBackendViolations(),
+                    "lost or duplicated submission evidence");
+            const auto& first = rows[0].submission;
+            const auto& skipped = rows[1].submission;
+            const auto& last = rows[2].submission;
+            Require(first.primary.id.run == skipped.primary.id.run &&
+                        last.primary.id.run == first.primary.id.run &&
+                        first.primary.id.operation < skipped.primary.id.operation &&
+                        skipped.primary.id.operation < last.primary.id.operation &&
+                        first.primary.id.point == a.receipt.point.GetValue() && first.output &&
+                        first.output->id.point == a.output.point->GetValue() &&
+                        first.presentation == capture::Presentation::Presented && first.counts &&
+                        first.counts->requested == 25 &&
+                        skipped.primary.id.point == b.receipt.point.GetValue() &&
+                        skipped.colorRevision == b.output.colorRevision && !skipped.output &&
+                        rows[1].skipped == rhi::AcquireStatus::NotReady && skipped.counts &&
+                        skipped.counts->requested == 25 && last.output &&
+                        last.output->id.point == c.point.GetValue() &&
+                        last.presentation == capture::Presentation::Failed && !last.counts &&
+                        last.work == capture::Delivery::BudgetFull && !last.primary.nanoseconds,
+                    "submission cross-linked a different view, Work or presentation");
+#if ORIGO_VIEWER_PROFILING
+            Require(first.primary.nanoseconds && first.output->nanoseconds &&
+                        skipped.primary.nanoseconds && !run.profile->Pending(),
+                    "stopping the profiler dropped late timings");
+#else
+            Require(!first.primary.nanoseconds && !first.output->nanoseconds &&
+                        !skipped.primary.nanoseconds,
+                    "invented timing without profiling");
+#endif
+        }
+#endif
 
         void CheckDeferredObservations(const render::SceneShaderArtifacts& shaders)
         {
@@ -2032,6 +2155,9 @@ try
     origo::viewer::CheckWindowSchedule();
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
+#if ORIGO_VIEWER_CAPTURE
+    origo::viewer::CheckSubmissionEvidence(shaders.GetArtifacts());
+#endif
 #if ORIGO_VIEWER_PROFILING
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
     origo::viewer::CheckObservationPolicy(shaders.GetArtifacts());

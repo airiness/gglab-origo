@@ -69,6 +69,15 @@ can package and independently check each file after the Viewer exits. The option
 the work request, readback budget and polling schedule unchanged. A rejected delivery
 with complete evidence can produce a file even when the Viewer exits with an error.
 
+## Correlate window submissions
+
+In a window build with `-DORIGO_BUILD_CAPTURE=ON`, pass `--capture-submissions` to log
+each scene submission with its own output, presentation, Work counts and graph durations.
+This adds CPU bookkeeping and JSON output. It requests no Work or GPU timing. Missing
+counts and durations are null. Use `--window-diagnostics` alongside it to compare with
+the original receipts. See [submission checks](tests/README.md#submission-evidence).
+Offscreen runs and display measurements reject this option.
+
 ## Interactive profiler
 
 In a profiling-enabled build, use **Profiler** beside the scene name to open or hide

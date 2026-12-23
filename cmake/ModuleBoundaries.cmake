@@ -27,6 +27,8 @@ function(origo_check_links target)
 endfunction()
 
 origo_check_links(origo_core)
+origo_check_links(origo_capture)
+origo_check_links(origo_graph_capture PUBLIC origo_capture origo_rendergraph)
 origo_check_links(origo_capture_io PUBLIC origo_core
     PRIVATE nlohmann_json nlohmann_json::nlohmann_json bcrypt OpenSSL::Crypto)
 origo_check_links(origo-capture PRIVATE origo_capture_io)
@@ -59,6 +61,9 @@ if(ORIGO_ENABLE_PROFILING AND TARGET origo_profiling)
 endif()
 if(ORIGO_BUILD_VIEWER_WINDOW)
     list(APPEND viewerOptionalLinks origo_app_imgui origo_graph_inspector)
+    if(TARGET origo_graph_capture)
+        list(APPEND viewerOptionalLinks origo_graph_capture)
+    endif()
 endif()
 origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_render_session
     origo_platform_process origo_viewer_geometry nlohmann_json nlohmann_json::nlohmann_json
