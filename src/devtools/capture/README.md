@@ -32,6 +32,14 @@ ctest --test-dir build/archive -C Release -L capture --output-on-failure --no-te
 Core exercises the production exporter with controlled native records, cancellation,
 an altered staged file, an existing destination, two independent readers, wrong references,
 malformed and rehashed data, the maximum 64-bit completion point and a genuine pixel failure.
+
+`origo-capture-relocation` runs without a backend. It moves passing and failing packages of
+all three profiles out of the producer tree, removes their sources and checks both readers.
+It also interrupts a child process after staging, checks both sides of publication, retries
+in a fresh directory and tests missing artifacts, cross-profile references and changed data
+with updated hashes. Keep external expectations when comparing runs. A different adapter
+can still produce an internally consistent archive.
+
 For Extended, enable the desired backends and Capture IO together in a test build. Build
 `origo-rhi-readback-tests` in addition to the capture tests and use the same CTest filter.
 Each enabled backend gets an `origo-capture-clear-<backend>` test. A missing automatically
@@ -236,8 +244,10 @@ Publication rereads the inputs and creates `manifest.json` in one no-replace lin
 operation, then removes the temporary name. Cancellation and failed writes can
 leave an unpublished directory. Use a fresh destination on retry. This guarantees
 a publication boundary for process interruption, without a power-loss durability
-guarantee. Read completed, quiescent snapshots. Inventory names are fixed regular
-files; no path in a report, receipt or native diagnostic is followed. The manifest,
+guarantee. Read completed, quiescent snapshots. Artifacts must be regular files with a
+single link. The only permitted second link to `manifest.json` is `manifest.pending`
+in the same directory, left after publication. Both names must identify the same file.
+The readers never follow paths from reports, receipts or native diagnostics. The manifest,
 pending manifest, Detailed delivery and clear JSON are limited to 256 KiB each. A measurement report,
 native log or NPY is limited to 16 MiB each, by role, not extension. JSON permits
 at most 32 nested containers and 1,000,000 values (including containers) per file,

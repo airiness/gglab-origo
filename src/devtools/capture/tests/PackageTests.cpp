@@ -1,5 +1,6 @@
 #include <origo/capture/Package.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -35,6 +36,12 @@ int main(int argc, char** argv)
 {
     try
     {
+        const bool interrupt = argc > 1 && std::string_view(argv[1]) == "--interrupt";
+        if (interrupt)
+        {
+            --argc;
+            ++argv;
+        }
         Check(argc == 3 || argc == 4);
         const bool detailed = argc == 4 && std::string_view(argv[1]) == "--detailed";
         const bool measurement = argc == 3;
@@ -67,6 +74,13 @@ int main(int argc, char** argv)
             return measurement ? StagedPackage::StageMeasurement(report, root / name)
                                : StagedPackage::StageClear(argv[1], argv[2], root / name);
         };
+        if (interrupt)
+        {
+            // Terminate with the staged object still alive, before the publication link.
+            constexpr int kInterrupted = 23;
+            const auto staged = stage("interrupted");
+            std::_Exit(kInterrupted);
+        }
         (void)stage("cancel");
         MustFail([&] { (void)ReadPackage(root / "cancel"); });
         const auto broken = stage("broken");

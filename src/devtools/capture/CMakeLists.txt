@@ -54,7 +54,8 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-capture-tests tests/PackageTests.cpp tests/check_packages.py tests/check_clear.py
-        tests/check_measurement.py tests/check_handoff.py tests/check_detailed.py tests/check_detailed_gpu.py)
+        tests/check_measurement.py tests/check_handoff.py tests/check_detailed.py tests/check_detailed_gpu.py
+        tests/check_relocation.py)
     target_link_libraries(origo-capture-tests PRIVATE origo::capture_io)
     origo_set_msvc_options(origo-capture-tests)
     origo_source_tree(origo-capture-tests .)
@@ -73,6 +74,11 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_detailed.py"
             "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}")
     set_tests_properties(origo-capture-detailed PROPERTIES LABELS "core;capture" TIMEOUT 90)
+    add_test(NAME origo-capture-relocation
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_relocation.py"
+            "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}"
+            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer-window-fifo-v3.json")
+    set_tests_properties(origo-capture-relocation PROPERTIES LABELS "core;capture" TIMEOUT 90)
     if(TARGET origo-measurement-reports)
         add_test(NAME origo-capture-handoff
             COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_handoff.py"

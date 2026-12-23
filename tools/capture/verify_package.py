@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import stat
@@ -127,9 +128,14 @@ def not_reparse_point(info):
 
 def read(path, limit, *, entry=False):
     info = path.lstat()
-    # Publication links manifest.pending to manifest.json before removing the pending name.
-    require(stat.S_ISREG(info.st_mode) and not_reparse_point(info) and (entry or info.st_nlink == 1)
+    require(stat.S_ISREG(info.st_mode) and not_reparse_point(info)
             and 0 < info.st_size <= limit, "Missing, linked or oversized file " + path.name)
+    if info.st_nlink != 1:
+        # Publication may have stopped before unlinking the temporary name.
+        require(entry and info.st_nlink == 2, "Unexpected hard link " + path.name)
+        pending = path.with_name("manifest.pending").lstat()
+        require(stat.S_ISREG(pending.st_mode) and not_reparse_point(pending)
+                and os.path.samestat(info, pending), "Unexpected manifest link")
     with path.open("rb") as stream:
         data = stream.read(info.st_size)
         require(len(data) == info.st_size and not stream.read(1), "File changed during read")

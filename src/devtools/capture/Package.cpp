@@ -69,11 +69,23 @@ namespace origo::capture
                 });
         }
 
+        static bool HasValidLinks(const fs::path& path, FileRole role)
+        {
+            const auto links = fs::hard_link_count(path);
+            if (links == 1)
+            {
+                return true;
+            }
+            // Interruption can leave both names of the same manifest in this directory.
+            const auto pending = path.parent_path() / "manifest.pending";
+            return role == FileRole::Entry && links == 2 &&
+                   fs::is_regular_file(fs::symlink_status(pending)) &&
+                   fs::equivalent(path, pending);
+        }
+
         std::string ReadFileBytes(const fs::path& path, FileRole role)
         {
-            // The final entry may still share its inode with manifest.pending after interruption.
-            Check(fs::is_regular_file(fs::symlink_status(path)) &&
-                      (role == FileRole::Entry || fs::hard_link_count(path) == 1),
+            Check(fs::is_regular_file(fs::symlink_status(path)) && HasValidLinks(path, role),
                   "Missing or linked file: " + path.filename().string());
             const auto size = fs::file_size(path);
             const bool payload = role == FileRole::ClearData || role == FileRole::Measurement;
