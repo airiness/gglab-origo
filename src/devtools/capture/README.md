@@ -107,6 +107,11 @@ Readers remain valid after the Hold and index are gone.
   `*reader` to `StagedPackage::StageSnapshot` and publish with `Publish()`. Staging
   copies all selected data. The caller can then release the reader before publishing.
 
+With both Capture options enabled, `origo-capture-snapshot` gives two publishers
+the same frozen Work slice. It obstructs the final manifest link for one of
+them. Both readers must reject that directory and accept the other publisher's
+relocated package after all live readers have released their credits.
+
 ## Offline capture packages
 
 Use `origo-capture` to archive a published measurement window, Viewer Detailed delivery
@@ -345,6 +350,10 @@ python -I -S -B $reader late-3 --override-history late-4 late-5 late-6
 
 `overrideHistory.through` stops at the first gap. `verifiedConsumption` includes
 each publication whose own inputs and delivered check agree, even after that gap.
+The scene snapshot tests replay equal consumption from the preceding publication
+without the clear edit. The chain must stop at the gap. A subsequent edit claiming
+the old override as its predecessor passes individual package checks but fails
+the consecutive history check.
 A missing input blocks that comparison while independent headers remain readable.
 Missing required files, damaged digests or contradictory values reject the package.
 This profile cannot reconstruct a whole graph, a mesh or an arbitrary edit journal.

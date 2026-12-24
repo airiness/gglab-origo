@@ -238,10 +238,16 @@ def check(root, tool, reader, producer, *options):
         def package(sequence):
             return moved / f"late-{sequence}"
 
-        def history(expected_gap=None):
+        def history(expected_gap=None, *, broken=False):
             command = [sys.executable, "-B", "-I", "-S", standalone, package(3),
                        "--override-history", package(4), package(5), package(6)]
-            report = json.loads(subprocess.check_output(command, cwd=moved))
+            result = subprocess.run(command, cwd=moved, capture_output=True, text=True)
+            if broken:
+                require(result.returncode == 1 and "Broken override transition" in result.stderr,
+                        (result.stdout, result.stderr))
+                return
+            require(result.returncode == 0, result.stderr)
+            report = json.loads(result.stdout)
             require(report["overrideHistory"] == dict(through="4" if expected_gap else "6",
                     gap=expected_gap, verifiedConsumption=["3", "4", "5", "6"]),
                     "override coverage leaked across a missing edit")
@@ -285,7 +291,31 @@ def check(root, tool, reader, producer, *options):
         require([r["uploadBytes"] for r in reports[2:]] == ["0", "0", "0", "32"]
                 and all(r["edit"] for r in reports[3:]), "zero-upload edits lost")
         history()
-        change_package("late-5", lambda d, m: d["scene"].update(edit=None), lambda p: history("5"))
+        # Identical consumption cannot prove the clear at 5. Claiming the still-live
+        # override from 4 as the predecessor at 6 must also fail across valid packages.
+        previous = reports[3]["section"]["binding"]["overrideMaterial"]
+        require(previous and reports[4]["section"]["binding"]["effectiveMaterial"] == previous
+                and reports[4]["section"]["binding"]["overrideMaterial"] is None,
+                "expected a clear without a material change")
+
+        def replay_consumption(doc, _):
+            scene = doc["scene"]
+            scene["edit"] = None
+            # The list order is local to each execution. Replay only the consumed values.
+            old = reports[3]["results"]["check"]
+            current = scene["results"]["check"]
+            replay = dict(old, listIndex=current["listIndex"])
+            require(replay == current, "consumption control changed more than the edit")
+            scene["results"]["check"] = replay
+
+        change_package("late-5", replay_consumption, lambda p: history("5"))
+
+        def stale_override(path):
+            read(path)
+            history(broken=True)
+        change_package("late-6", lambda d, m: d["scene"]["edit"].update(previous=previous),
+                       stale_override)
+
         def missing_inputs(path):
             report = read(path)
             require(report["sceneReview"]["consumption"] == "missing-inputs"
@@ -314,6 +344,7 @@ def check(root, tool, reader, producer, *options):
         return
 
     if not options:
+        read(moved / "blocked", broken=True)
         record = read(moved / "slice")["execution"]
         require(record["work"]["items"] == [[4, 2, 1, 8], [5, 0, 4, 7]] and
                 record["work"]["first"] == 1 and record["presentation"] == "failed" and

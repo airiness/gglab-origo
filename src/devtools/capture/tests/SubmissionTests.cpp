@@ -30,7 +30,8 @@ namespace
                     z.Present(failed, Presentation::Failed) &&
                     !z.Present(failed, Presentation::Presented),
                 "output did not match its actual producer or settled twice");
-        Require(!y.DeliverWork(a, 10, WorkCounts{25, 8}) &&
+        Require(!y.DeliverWork(a, 12, WorkCounts{25, 8}) &&
+                    !y.DeliverWork(a, 10, WorkCounts{25, 8}) &&
                     !y.DeliverWork(b, 10, WorkCounts{25, 8}) &&
                     !z.DeliverWork(c, 13, WorkCounts{25, 8}),
                 "revision, point or budget substituted for a submitted observation");

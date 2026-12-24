@@ -105,6 +105,20 @@ recorded barriers from CPU copies while keeping the plan intact. Look for
 from Clear to Append and from Append to Finalize. No invalid commands are sent
 to the device. A capture-enabled run alone cannot verify those dependencies.
 
+With Capture enabled, `origo-viewer-window-settlement` also checks two readers
+of one Detailed result. One requests the scene graph and the other requires
+graph timing. Expect seven dispatches, six Work copies (3,248 bytes), two
+markers and one resolve. A failed timestamp read affects only its reader.
+The test backend also reports uncertain execution after enqueue while allocating
+a diagnostic fails. Work, timing and the two counts copies must stay isolated.
+
+For command attribution, compare Statistics capacities 8 and 9 at identical
+dispatch dimensions, then select the two 32-triangle caps of the same cylinder.
+The captured first indices must be 192 and 288. The test changes just the
+Finalize capacity in a copy of the recording and deletes each decisive field
+in turn. Missing values must stay unknown. Run `origo-rendergraph-execution`
+alongside this test to check a slot exchange between equal-length bindings.
+
 ## Frozen execution handoff
 
 With Capture enabled, the window settlement fixture holds a scene whose acquisition

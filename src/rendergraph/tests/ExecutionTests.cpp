@@ -1411,7 +1411,7 @@ namespace
         const auto second = graph.Write(pass, b, write, full, WriteCoverage::FullOverwrite);
         const auto plan = Take(graph.Compile({.sharedBufferUavBindings = true}));
         constexpr std::array capacities{7u, 11u};
-        const auto record = [&](bool capture, bool invalid)
+        const auto record = [&](bool capture, bool invalid, bool exchange = true)
         {
             const auto dispatch = [&](ComputeContext& context)
             {
@@ -1420,9 +1420,11 @@ namespace
                     // Keep declaration and binding order fixed, swapping only the shader slots.
                     const rhi::BufferRange range{i * kHalfBytes, kHalfBytes};
                     constexpr auto kind = rhi::DescriptorKind::StructuredBufferUav;
+                    const bool swap = i && exchange;
                     const std::array views{
-                        ViewBinding{first.token, kind, i ? kRight : kLeft, range, sizeof(Word)},
-                        ViewBinding{second.token, kind, i ? kLeft : kRight, range, sizeof(Word)}};
+                        ViewBinding{first.token, kind, swap ? kRight : kLeft, range, sizeof(Word)},
+                        ViewBinding{second.token, kind, swap ? kLeft : kRight, range,
+                                    sizeof(Word)}};
                     const std::array fields{PushField{"left", kLeft, PushFieldKind::View},
                                             PushField{"right", kRight, PushFieldKind::View},
                                             PushField{"capacity", invalid && i ? kLeft : kCapacity,
@@ -1455,12 +1457,34 @@ namespace
         const auto bad = record(true, true);
         Require(bad.inputStatus == ShaderInputStatus::InvalidLayout && bad.shaderInputs.empty(),
                 "A descriptor index was exported as a scalar or left partial evidence");
+        const auto original = record(true, false, false);
         const auto run = record(true, false);
         Require(run.inputStatus == ShaderInputStatus::Available && run.shaderInputs.size() == 2,
                 "Missing shader inputs after transfer");
         for (size_t i = 0; i < capacities.size(); ++i)
         {
             const auto& inputs = run.shaderInputs[i];
+            const auto& prior = original.shaderInputs.at(i);
+            const auto& recorded = run.commands.at(i);
+            const auto& baseline = original.commands.at(i);
+            Require(recorded.name == "Write" && recorded.name == baseline.name &&
+                        recorded.pass == baseline.pass && recorded.accesses == baseline.accesses &&
+                        std::get<std::array<Word, 3>>(recorded.arguments) ==
+                            std::get<std::array<Word, 3>>(baseline.arguments) &&
+                        prior.commandIndex == i && prior.programId == inputs.programId &&
+                        prior.variantId == inputs.variantId &&
+                        std::get<Word>(prior.fields.at(2).value) == capacities[i],
+                    "Binding control changed dispatch or capacity");
+            for (size_t slot : {0u, 1u})
+            {
+                const auto& oldView = std::get<RecordedView>(prior.fields.at(slot).value);
+                const auto& newView = std::get<RecordedView>(inputs.fields.at(slot).value);
+                Require(prior.fields[slot].name == inputs.fields[slot].name &&
+                            oldView.access == slot && oldView.bytes == newView.bytes &&
+                            oldView.strideBytes == newView.strideBytes &&
+                            oldView.kind == newView.kind,
+                        "Binding control changed a field, range or layout");
+            }
             const auto& left = std::get<RecordedView>(inputs.fields.at(0).value);
             const auto& right = std::get<RecordedView>(inputs.fields.at(1).value);
             Require(inputs.commandIndex == i && inputs.programId == kProgram &&
