@@ -344,7 +344,6 @@ namespace origo::viewer
                 return m_Schedule.Plan(now, Drawable(), cutoff);
             }
 
-#if ORIGO_VIEWER_CAPTURE
             [[nodiscard]] bool MeasurementLocked() const
             {
 #if ORIGO_VIEWER_PROFILING
@@ -354,6 +353,7 @@ namespace origo::viewer
 #endif
             }
 
+#if ORIGO_VIEWER_CAPTURE
             void ReportCapture(bool closing)
             {
                 if (m_Capture)
@@ -553,16 +553,14 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    m_Profiler.BeginOperation(start, m_Presentation.conditions, m_Timing);
+                    const auto role =
+                        m_Profiler.BeginOperation(start, m_Presentation.conditions, m_Timing,
+                                                  m_PendingProbeSequence.has_value());
+                    recordScene = role == devtools::GraphRole::Scene;
+                    recordOutput = role == devtools::GraphRole::Output;
                     execution = profile->Scene();
                     outputExecution = profile->Output();
                     timing = profile->Timing();
-                    if (execution)
-                    {
-                        const auto role = m_Profiler.BeginGraph();
-                        recordScene = role == devtools::GraphRole::Scene;
-                        recordOutput = role == devtools::GraphRole::Output;
-                    }
                 }
 #endif
 #if ORIGO_VIEWER_CAPTURE
@@ -573,6 +571,18 @@ namespace origo::viewer
 #endif
                 ApplyEdit();
                 UpdateAnimation();
+                // BeginOperation can start a measurement. Drop pending one-shot work, including
+                // retries and edit probes, but keep the user's continuous inspection setting.
+                const bool locked = MeasurementLocked();
+                if (locked)
+                {
+                    m_RequestProbe = false;
+                    m_ProbeSection.reset();
+#if ORIGO_VIEWER_CAPTURE
+                    m_PendingOverride.reset();
+#endif
+                }
+                const bool inspect = m_Inspect && !locked;
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
                 auto view = m_Camera.GetView(m_Presentation.conditions.surface.extent);
@@ -582,15 +592,13 @@ namespace origo::viewer
                 }
                 auto request = m_WorkEnabled ? m_Work : std::nullopt;
 #if ORIGO_VIEWER_CAPTURE
-                const bool captureGraphs =
-                    m_Investigation && m_Investigation->BeginGraphs(MeasurementLocked());
+                const bool captureGraphs = m_Investigation && m_Investigation->BeginGraphs(locked);
                 recordScene |= captureGraphs;
                 recordOutput |= captureGraphs;
                 std::optional<render::WorkCaptureRequest> resource;
                 bool upgraded = false;
                 if (m_OnceAt && --m_OnceAt == 0)
                 {
-                    const bool locked = MeasurementLocked();
                     const auto offer =
                         m_Capture->InspectWork(*m_Session, *execution, view, request, locked);
                     auto& once = m_Capture->StartWork(offer.target);
@@ -634,7 +642,7 @@ namespace origo::viewer
                         {
                             .view = view,
                             .probes = probes,
-                            .includeGraphDiagnostics = m_Inspect || recordScene || projectCommands,
+                            .includeGraphDiagnostics = inspect || recordScene || projectCommands,
                             .geometryWork = request,
 #if ORIGO_VIEWER_CAPTURE
                             .workCapture = resource,
@@ -688,7 +696,7 @@ namespace origo::viewer
                         frame, *execution, m_PendingOverride ? &*m_PendingOverride : nullptr);
                     // A temporary graph for command projection has no inspector or
                     // output-graph request. Keep the explicit graph pair independent.
-                    if (binding && !m_Inspect && !recordScene)
+                    if (binding && !inspect && !recordScene)
                     {
                         frame.publication.graphDiagnostics = std::monostate{};
                     }
@@ -715,7 +723,7 @@ namespace origo::viewer
                 m_RequestProbe = m_Latest->probeStatus == render::SceneProbeStatus::BudgetFull;
                 if (m_Latest->probeStatus == render::SceneProbeStatus::Submitted)
                 {
-                    m_RequestedSequence = m_Latest->sequence;
+                    m_PendingProbeSequence = m_Latest->sequence;
                     m_ProbePublication = m_Latest;
                     m_ProbeSection.reset();
                 }
@@ -742,7 +750,7 @@ namespace origo::viewer
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->OutputScope());
 #endif
-                    m_Output.Render(*m_Session, std::move(frame), m_Inspect || recordOutput,
+                    m_Output.Render(*m_Session, std::move(frame), inspect || recordOutput,
                                     m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work,
                                     outputExecution, timing);
                 }
@@ -868,7 +876,13 @@ namespace origo::viewer
                     }
 #endif
                 };
-                return PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
+                auto pending =
+                    PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
+                if (!pending.probesPending)
+                {
+                    m_PendingProbeSequence.reset();
+                }
+                return pending;
             }
 
             void Close(std::exception_ptr& failure)
@@ -1056,11 +1070,13 @@ namespace origo::viewer
                         ImGui::TextUnformatted("Paused while selected");
                     }
                 }
-                if (m_Editor.Draw())
+                const bool locked = MeasurementLocked();
+                if (m_Editor.Draw() && !locked)
                 {
                     m_ProbeSection.reset();
                     m_RequestProbe = true;
                 }
+                ImGui::BeginDisabled(locked);
                 if (ImGui::Button("Read GPU"))
                 {
                     m_RequestProbe = true;
@@ -1072,6 +1088,11 @@ namespace origo::viewer
                     m_RequestProbe = true;
                 }
                 ReportControl(m_Diagnostics, "Inspect graphs");
+                ImGui::EndDisabled();
+                if (locked)
+                {
+                    ImGui::TextDisabled("Measuring: GPU probes and graph recording paused");
+                }
             }
 
             void DrawState()
@@ -1114,12 +1135,10 @@ namespace origo::viewer
                             ? "Probe budget full. Readback queued for a later scene submission."
                             : "Readback requested");
                 }
-                if (m_RequestedSequence &&
-                    (m_Probes.empty() ||
-                     m_Probes.front().publication.sequence != *m_RequestedSequence))
+                if (m_PendingProbeSequence)
                 {
                     ImGui::Text("Probe for scene submission #%llu in flight",
-                                static_cast<unsigned long long>(*m_RequestedSequence));
+                                static_cast<unsigned long long>(*m_PendingProbeSequence));
                 }
                 DrawProbes("Latest", m_Probes);
                 if (!m_EditProbes.empty() &&
@@ -1484,7 +1503,7 @@ namespace origo::viewer
             std::optional<render::ScenePublishReceipt> m_OutputPublication;
             render::SceneRasterStats m_Raster{};
             uint64_t m_ColorRevision = 0;
-            std::optional<uint64_t> m_RequestedSequence;
+            std::optional<uint64_t> m_PendingProbeSequence;
             std::vector<render::SceneProbeResult> m_Probes;
             std::vector<render::SceneProbeResult> m_EditProbes;
             std::array<std::optional<rhi::SyncPoint>, kFrameSlots> m_FramePoints;

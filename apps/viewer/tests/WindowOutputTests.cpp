@@ -17,8 +17,11 @@
 #endif
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
+#include "../WindowProfile.h"
 #include "../WindowTiming.h"
 #include <origo/app/GraphProfile.h>
+#include <imgui.h>
+#include <nlohmann/json.hpp>
 #endif
 
 #include <origo/core/Bytes.h>
@@ -2716,6 +2719,96 @@ namespace origo::viewer
                     "Timing exhaustion blocked work or displaced a previous result");
         }
 
+        void CheckMeasurementProbe(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            ViewerProfile profile(run.device, run.scene.GetScene(), "off");
+            const nlohmann::json device;
+            ViewerMeasurement measurement(device, {}, true, false);
+            WindowConditions conditions{};
+            conditions.surface.extent = kCourtyardShotExtent;
+            measurement.Prepare(profile, run.queue, conditions, false, false);
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            const auto probes = run.scene.GetProbeRequests();
+            const auto version = profile.Version();
+
+            // Locate Start with the same panel layout, then drive the Viewer with diagnostics off.
+            std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
+                ImGui::CreateContext(), ImGui::DestroyContext);
+            auto& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            io.DisplaySize = {1000, 780};
+            io.Fonts->Build();
+            const auto draw = [&](uint64_t sequence, devtools::PanelLayout* layout = nullptr)
+            {
+                ImGui::NewFrame();
+                ImGui::SetNextWindowPos({0, 0});
+                ImGui::SetNextWindowSize(io.DisplaySize);
+                ImGui::Begin("Measurement");
+                if (layout)
+                {
+                    const devtools::MeasurementLimits limits{.history = profile.Records(),
+                                                             .maxMembers =
+                                                                 ViewerProfile::kWindowMembers,
+                                                             .gpu = true};
+                    (void)devtools::MeasurementPanel{}.Draw({limits, nullptr, nullptr, 0, 0, {}},
+                                                            layout);
+                }
+                else
+                {
+                    measurement.Draw(profile, sequence);
+                }
+                const float bottom = ImGui::GetCursorPosY();
+                ImGui::End();
+                ImGui::Render();
+                return bottom;
+            };
+            devtools::PanelLayout layout;
+            const float initial = draw(0, &layout);
+            const auto start = std::ranges::find_if(layout, [](const auto& item)
+                                                    { return item.name == "Start measurement"; });
+            Require(start != layout.end(), "Missing measurement control");
+            const auto [x0, y0, x1, y1] = start->rect;
+            const auto request = [&](uint64_t sequence)
+            {
+                // A refusal appears above the controls and moves the button down.
+                const float offset = draw(sequence) - initial;
+                io.AddMousePosEvent((x0 + x1) / 2, (y0 + y1) / 2 + offset);
+                draw(sequence);
+                io.AddMouseButtonEvent(0, true);
+                draw(sequence);
+                io.AddMouseButtonEvent(0, false);
+                draw(sequence);
+                measurement.Prepare(profile, run.queue, conditions, false, false);
+                return offset;
+            };
+            const auto begin = [&](const render::SceneSettlement& pending)
+            {
+                measurement.StartIfRequested(profile, conditions, std::chrono::steady_clock::now(),
+                                             pending.probesPending);
+            };
+            const auto submitted =
+                Take(run.session->SubmitView({.view = view, .probes = probes})).publication;
+            request(submitted.sequence);
+            const auto pending = run.Poll();
+            begin(pending);
+            const bool refused = !measurement.Active() && profile.Version() == version;
+            run.fixture.Complete(submitted.point);
+            const auto delivered = run.session->Poll();
+            Require(run.session->Close().canDestroy, "Probe session did not close");
+            Require(pending.probesPending, "Expected a probe in flight");
+            Require(refused, "Measurement started before the probe settled");
+            Require(!delivered.settlement.probesPending && delivered.probes.size() == probes.size(),
+                    "Rejected measurement lost the existing probe");
+            begin(delivered.settlement);
+            Require(!measurement.Active(), "Rejected Start replayed after probe completion");
+            Require(request(submitted.sequence) > 0, "Probe refusal was not displayed");
+            begin(delivered.settlement);
+            Require(measurement.Active(), "A fresh Start failed after probe completion");
+            measurement.Close(profile);
+        }
+
         void CheckProfileSwitches(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
@@ -3289,8 +3382,18 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
             profile.Select("all");
             core::Require(inspection.Hold(history.At(0)).Accepted(), "Original graph selection");
+            for (const auto role : {devtools::GraphRole::Scene, devtools::GraphRole::Output})
+            {
+                inspection.RequestGraph(role);
+                core::Require(!BeginProfileGraph(inspection, false) &&
+                                  inspection.Request().stage ==
+                                      devtools::GraphRequest::Stage::Cancelled &&
+                                  !BeginProfileGraph(inspection, true) &&
+                                  inspection.Selected().handle == history.At(0),
+                              "Measurement admitted or deferred a queued graph request");
+            }
             inspection.RequestGraph(devtools::GraphRole::Output);
-            core::Require(inspection.BeginGraph() == devtools::GraphRole::Output,
+            core::Require(BeginProfileGraph(inspection, true) == devtools::GraphRole::Output,
                           "Output request changed graph role");
 #endif
             auto d =
@@ -3423,6 +3526,7 @@ try
     origo::viewer::CheckSnapshots(shaders.GetArtifacts(), nullptr);
 #endif
 #if ORIGO_VIEWER_PROFILING
+    origo::viewer::CheckMeasurementProbe(shaders.GetArtifacts());
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
     origo::viewer::CheckObservationPolicy(shaders.GetArtifacts());
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), false);

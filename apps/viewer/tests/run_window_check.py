@@ -434,6 +434,15 @@ class Driver(WindowDriver):
         click("show history", 39, 473)
         find_mark("pinned counter", [246, 205, 119], 593, 611, 460, 990)
 
+    def click_profile_detail(self, name, x, y):
+        for send in (lambda: self.window.wheel(x, y, 0), lambda: self.window.click(x, y)):
+            self.collect()
+            start = len(self.records)
+            send()
+            self.wait_frames(start, name)
+        self.wait_frames(len(self.records), name)
+        return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
+
     def check_profile_graphs(self, backend):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
@@ -444,14 +453,7 @@ class Driver(WindowDriver):
         self.click("Profiler")
         self.wait("profiler", lambda: self.event("profile-ui"))
 
-        def click(name, x, y):
-            for send in (lambda: self.window.wheel(x, y, 0), lambda: self.window.click(x, y)):
-                self.collect()
-                start = len(self.records)
-                send()
-                self.wait_frames(start, name)
-            self.wait_frames(len(self.records), name)
-            return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
+        click = self.click_profile_detail
 
         def record_next(role, y):
             start = len(self.records)

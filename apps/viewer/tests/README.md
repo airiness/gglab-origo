@@ -543,10 +543,18 @@ three fixed samples of 120 intervals. Check the entire trace for missing outputs
 retries and waits. Never average segment percentiles.
 
 For the measurement lock check enable both Capture options and profiling.
-The script uses a real window under validation. It freezes a result, starts
-a fixed measurement and compares quiet operation, a lookup, and disallowed
-requests. It requires the original frozen result to remain exportable by an
-explicit action after unlock.
+The script uses a real window under validation. It compares quiet operation,
+a summary lookup, disallowed requests, continuous inspection enabled before
+Start, and a Profiler graph request. It checks both warm-ups and all 300 members
+for extra graphs and probes, then checks polling and timing coverage. Scene
+selection and editing stay available. Continuous inspection resumes after
+unlock. Single requests need an explicit retry, including export of the original
+frozen result.
+
+The window settlement test also holds a GPU probe in flight on a controlled
+device. Start must refuse that attempt without changing the recorder. Poll
+still delivers the probe, and a fresh Start can then proceed. Pending scene
+and output graph requests must be cancelled at the measurement boundary.
 
 ```powershell
 $device = @("--viewer", $viewer, "--backend", $backend, "--adapter", $adapter)

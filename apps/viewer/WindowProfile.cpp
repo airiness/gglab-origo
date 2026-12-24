@@ -69,26 +69,32 @@ namespace origo::viewer
         if (m_PendingRecording)
         {
             m_Profile->Configure(*m_PendingRecording);
-            if (!m_Profile->Enabled() &&
-                m_Inspection->Request().stage == devtools::GraphRequest::Stage::Pending)
-            {
-                m_Inspection->CancelGraph();
-            }
             m_PendingRecording.reset();
         }
     }
 
-    void WindowProfile::BeginOperation(app::FrameTime start, const WindowConditions& conditions,
-                                       WindowTiming& timing)
+    std::optional<devtools::GraphRole> BeginProfileGraph(devtools::ProfileInspection& inspection,
+                                                         bool canRecord)
     {
-        m_Measurement.StartIfRequested(*m_Profile, conditions, start);
-        timing.Enable(m_Profile->Enabled());
-        m_Profile->Begin(timing.Start(start));
+        if (canRecord)
+        {
+            return inspection.BeginGraph();
+        }
+        if (inspection.Request().stage == devtools::GraphRequest::Stage::Pending)
+        {
+            inspection.CancelGraph();
+        }
+        return {};
     }
 
-    std::optional<devtools::GraphRole> WindowProfile::BeginGraph()
+    std::optional<devtools::GraphRole>
+    WindowProfile::BeginOperation(app::FrameTime start, const WindowConditions& conditions,
+                                  WindowTiming& timing, bool probesPending)
     {
-        m_RecordingGraph = m_Inspection->BeginGraph();
+        m_Measurement.StartIfRequested(*m_Profile, conditions, start, probesPending);
+        timing.Enable(m_Profile->Enabled());
+        m_Profile->Begin(timing.Start(start));
+        m_RecordingGraph = BeginProfileGraph(*m_Inspection, CanRecordGraph());
         return m_RecordingGraph;
     }
 
