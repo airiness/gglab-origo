@@ -182,10 +182,11 @@ namespace origo::viewer
 
     std::optional<render::SceneError>
     ViewerScene::SetSelectedMaterialOverride(uint32_t section,
-                                             std::optional<render::MaterialId> material)
+                                             std::optional<render::MaterialId> material,
+                                             std::optional<render::SceneOverrideEdit>* accepted)
     {
         auto& instance = EditInstance(m_Selected);
-        if (auto error = m_Scene.SetMaterialOverride(instance.id, section, material))
+        if (auto error = m_Scene.SetMaterialOverride(instance.id, section, material, accepted))
         {
             return error;
         }

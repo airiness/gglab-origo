@@ -85,7 +85,8 @@ Work, presentation and timing results once. Queries never poll, submit or reques
 Configure a separate `RetentionBudget` when constructing the live index. The default
 leaves retention disabled. `Hold(primary, {first, count})` selects one visible execution
 and at most that many Detailed keys starting at a zero-based offset. The default
-selection retains only the summary. A Hold accepts the original deliveries after
+selection retains the summary and any selected scene evidence without Work keys.
+A Hold accepts the original deliveries after
 live eviction. It never restores the live row or starts another observation.
 
 At a host boundary, finish projecting the available source changes before calling
@@ -303,6 +304,50 @@ state. Pending Work has no counts. A successful standalone read verifies structu
 and relationships even if some deliveries were pending at the cutoff. Use
 `origo-capture inspect PACKAGE` for a summary or
 `python -I -B -S capture-reader.pyz PACKAGE` for all selected fields.
+
+### `execution-snapshot/2`
+
+A selected [scene projection](include/origo/capture/SceneEvidence.h) switches
+`StageSnapshot` to `origo.execution/2` in the same file. Executions without one
+still use version 1. Both versions use the same size limits and publication path.
+
+- Set `IndexBudget::sceneBytes` to cover one `sizeof(SceneEvidence)` per live slot.
+  Zero disables this storage. With retention enabled, also budget one per Hold and
+  one per version in `RetentionBudget::bytes`. Sharing a version uses only a reader
+  credit. `Scene(id)` borrows the matching live or held projection until mutation.
+- Supply the projection to `Append` with the original graph and publication.
+  Attach `SceneResults` to the original Work settlement in `Update`. An incomplete
+  Append pair fails as a unit. A Freeze copies the current scene values, including
+  pending states. Reading a version never issues a copy or polls the producer.
+- `scene-commands/1` records the Append and Finalize dispatches and the selected
+  section draw when available. The keys identify the command, pass, program and
+  variant. Access indices are pass-local. View kinds 1, 2 and 3 denote raw SRV,
+  structured SRV and structured UAV. Logical resource versions are graph-local.
+- `work-header/1` records four 32-bit words at offset zero. `counts` selects the
+  Finalize input, `bucket` its output and `append-counts` both sides of Append.
+  Each sample carries the pass, resource and version at the selected boundary.
+- `scene-section/1` records one published section, an optional accepted edit,
+  the selected mapping upload if present, and an optional Detailed check. The
+  scene ID scopes the slot and generation of each object. FP32 values use unsigned
+  bit patterns with a column-major matrix. Upload counts follow the instance,
+  geometry, material and mapping update order. Byte totals include all four tables.
+
+Both readers check the selected relationships, including versions, capacities,
+draw ranges, identities, indices and transformed position. The standalone reader
+reports `sceneReview` for one snapshot. Use a checkpoint followed by consecutive
+publications with one accepted override each on an otherwise static section to
+check a history. For the [Viewer sample](../../../apps/viewer/tests/README.md#binding-inputs)
+run the following from the export directory with an absolute path to the reader.
+
+```powershell
+python -I -S -B $reader late-3 --override-history late-4 late-5 late-6
+```
+
+`overrideHistory.through` stops at the first gap. `verifiedConsumption` includes
+each publication whose own inputs and delivered check agree, even after that gap.
+A missing input blocks that comparison while independent headers remain readable.
+Missing required files, damaged digests or contradictory values reject the package.
+This profile cannot reconstruct a whole graph, a mesh or an arbitrary edit journal.
 
 ### `measurement-window/1`
 

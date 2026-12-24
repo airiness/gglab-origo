@@ -15,6 +15,7 @@ namespace origo::capture
             constexpr std::string_view kClear = "offscreen-clear/1";
             constexpr std::string_view kMeasurement = "measurement-window/1";
             constexpr std::string_view kSnapshot = "execution-snapshot/1";
+            constexpr std::string_view kSceneSnapshot = "execution-snapshot/2";
             constexpr std::string_view kDetailed = "viewer-detailed/1";
             // The fixed inventory bounds total payload as well as individual allocations.
             constexpr std::uintmax_t kMaxPayloadBytes = 16 * 1024 * 1024;
@@ -146,7 +147,7 @@ namespace origo::capture
             {
                 manifest = DescribeMeasurement(package);
             }
-            else if (package.profile == kSnapshot)
+            else if (package.profile == kSnapshot || package.profile == kSceneSnapshot)
             {
                 manifest = DescribeSnapshot(package);
             }
@@ -182,9 +183,10 @@ namespace origo::capture
             {
                 package.artifacts = LoadMeasurement(root / "measurement.json");
             }
-            else if (package.profile == kSnapshot)
+            else if (package.profile == kSnapshot || package.profile == kSceneSnapshot)
             {
-                package.artifacts.push_back(LoadSnapshot(root / "execution.json"));
+                package.artifacts.push_back(
+                    LoadSnapshot(root / "execution.json", package.profile == kSceneSnapshot));
             }
             else
             {
@@ -238,7 +240,7 @@ namespace origo::capture
                                                const fs::path& destination)
     {
         Package package;
-        package.profile = detail::kSnapshot;
+        package.profile = snapshot.scene ? detail::kSceneSnapshot : detail::kSnapshot;
         package.artifacts.push_back(detail::EncodeSnapshot(snapshot));
         return StagedPackage(std::move(package), destination);
     }

@@ -158,6 +158,27 @@ def verify_export(records, directory, event):
         require(all(doc[role]["id"][key] == str(identity[key]) for key in
                     ("run", "operation", "submission", "point", "graph")), "crossed export identity")
     result, = [r for r in records if r["event"] == "geometry-work" and r["sequence"] == row["sequence"]]
+    if result["inspection"] == "Detailed":
+        scene = doc["scene"]
+        job, = [r for r in records if r["event"] == "work-once"]
+        capture = job.get("resource")
+        require(doc["schema"] == "origo.execution/2" and scene["primary"] == doc["primary"]["id"]
+                and scene["inputs"] == scene["commands"] == "available"
+                and scene["section"] and scene["work"] and scene["draw"]
+                and scene["work"]["append"]["capacity"] == result["capacity"]
+                and scene["results"]["counts"] == [result[k] for k in
+                     ("testedInstances", "passedInstances", "requestedCount", "invalidInputs")],
+                "missing frozen shader or producer inputs")
+        if capture:
+            require(scene["target"] == capture["target"] and scene["resource"] == "available",
+                    "frozen resource was not delivered")
+            for boundary in ("before", "after"):
+                sample = scene["results"][boundary]
+                source = capture.get(boundary) if scene["target"] == "append-counts" else (
+                    capture if boundary == capture["position"] else None)
+                require(sample == ({"pass": str(capture["pass"]), "resource": str(capture["resource"]),
+                                       "version": str(source["version"]), "words": source["words"]}
+                                   if source else None), "wrong frozen header")
     keys = ("instanceSlot", "sectionIndex", "instanceGeneration", "geometryGeneration")
     expected = None if result["inspection"] == "Statistics" else [
         [item[k] for k in keys] for item in result["list"][:result["effectiveCount"]]]

@@ -36,7 +36,8 @@ The checker pairs each `submission-evidence` event with the original publication
 or skip, Work and available profile records. It requires one `submission-settlement`
 with zero rejected and pending items. Its [live history](../../../src/devtools/capture/README.md#live-evidence-index)
 keeps up to 64 submissions and 256 changes within a 64 KiB summary budget. Eight
-separate slots hold up to 64 Detailed Work keys each. The checker reconstructs the
+separate slots hold up to 64 Detailed Work keys each. Scene projections have
+a separate fixed reservation reported as `history.sceneReservation`. The checker reconstructs the
 execution window, profile coverage, effective prefixes and evictions from the other
 events. Omit `--capture-submissions` to check that both events stay absent, including
 in builds with Capture disabled.
@@ -160,7 +161,10 @@ then verifies eviction with and without a Hold. Only after the paired prefix
 does it request a graph pair and a single Detailed delivery with the panel hidden.
 Both windows must close successfully with no pending or rejected evidence.
 `query/` and `control/` contain the native logs and manifests. The query directory
-also contains the frozen Statistics and Detailed packages.
+also contains the frozen Statistics and Detailed packages. The Detailed export
+must agree with the submitted commands, section and Work counters. When a resource
+was requested, the checker compares the frozen boundaries to the live delivery.
+Command sampling alone must leave the original inspector graph pair unchanged.
 
 ## Window and offscreen checks
 
@@ -253,6 +257,27 @@ test files and checks the original publication, selected section and GPU consump
 It removes one input or edit at a time and changes both sides of the comparison with
 fresh digests. The temporary files are specific to this test. The checks run with
 Capture, profiling and the window disabled as well.
+
+With the Viewer window, Capture and Capture IO enabled, check the same scene via
+the [execution snapshot](../../../src/devtools/capture/README.md#execution-snapshot2)
+path. The extended cases export two cutoffs for each of six publications, evict
+the first live row before settlement, release Holds, relocate the files after
+producer exit and run both readers. They check missing inputs, an edit gap and
+contradictory packages with recomputed digests.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer-work-tests origo-capture
+ctest --test-dir $build -C Develop -V --no-tests=error -R '^origo-capture-snapshot-scene-(vulkan|d3d12)$'
+```
+
+To retain the packages, set `$output` to a fresh directory and `$backend` to
+`vulkan` or `d3d12`. Use the same validation environment as for the other GPU checks.
+
+```powershell
+New-Item -ItemType Directory -Path $output -ErrorAction Stop | Out-Null
+& "$build/Develop/origo-viewer-work-tests.exe" $backend "$build/Develop/shaders/SceneShaders" --bindings $output
+python -I -S -B "$build/capture-reader.pyz" "$output/late-3" --override-history "$output/late-4" "$output/late-5" "$output/late-6"
+```
 
 ## Courtyard image baseline and acceptance
 

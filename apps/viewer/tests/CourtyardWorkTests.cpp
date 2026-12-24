@@ -1257,7 +1257,8 @@ int wmain(int argc, wchar_t** argv)
 try
 {
     using namespace origo;
-    core::Require(argc == 4, "Expected backend, scene shaders and test shaders or --bindings");
+    core::Require(argc == 4 || (argc == 5 && std::wstring_view(argv[3]) == L"--bindings"),
+                  "Expected backend, scene shaders and test shaders or --bindings");
     const std::wstring_view backend = argv[1];
     core::Require(backend == L"vulkan" || backend == L"d3d12", "Unknown backend");
     auto instance = rhi::tests::Take(rhi::Instance::Create(
@@ -1273,7 +1274,8 @@ try
     {
         const auto programs =
             viewer::SceneShaders::Load(argv[2], true, render::GeometryWorkInspection::Detailed);
-        viewer::test::CheckBindingInputs(device, programs.GetArtifacts());
+        viewer::test::CheckBindingInputs(device, programs.GetArtifacts(),
+                                         argc == 5 ? argv[4] : L"");
         rhi::tests::Check(std::move(device).Shutdown());
         return 0;
     }

@@ -12,11 +12,14 @@ namespace origo::capture
     {
         size_t records, changes, summaryBytes;
         size_t payloadSlots, itemsPerSlot, payloadBytes;
+        // Charge one fixed projection per live row, hold and version to their budgets.
+        size_t sceneBytes = 0;
     };
 
     struct IndexUsage
     {
         size_t reservedSummaryBytes = 0, reservedPayloadBytes = 0;
+        size_t reservedSceneBytes = 0;
         size_t records = 0, peakRecords = 0, payloadBytes = 0, peakPayloadBytes = 0;
         uint64_t evicted = 0, rejected = 0, payloadEvicted = 0, payloadRejected = 0;
         uint64_t evictedThrough = 0, profileGaps = 0;
@@ -107,9 +110,12 @@ namespace origo::capture
         }
 
         // Publish in execution order. Later updates may arrive in any order.
-        [[nodiscard]] bool Append(const Submission& row) noexcept;
+        [[nodiscard]] bool Append(const Submission& row,
+                                  const SceneEvidence* scene = nullptr) noexcept;
         [[nodiscard]] bool Update(const Submission& row,
-                                  std::optional<std::span<const WorkItem>> prefix = {}) noexcept;
+                                  std::optional<std::span<const WorkItem>> prefix = {},
+                                  const SceneResults* results = nullptr) noexcept;
+        [[nodiscard]] const SceneEvidence* Scene(GraphId primary) const noexcept;
         [[nodiscard]] bool SetProfile(GraphId primary,
                                       std::optional<ProfileSummary> summary) noexcept;
         void ProfileGap() noexcept;
@@ -140,6 +146,7 @@ namespace origo::capture
         size_t m_First = 0, m_RecordCapacity, m_ChangeCapacity, m_PayloadSlots, m_ItemsPerSlot;
         IndexUsage m_Usage;
         std::unique_ptr<Entry[]> m_Entries;
+        std::unique_ptr<SceneEvidence[]> m_Scenes;
         std::unique_ptr<IndexChange[]> m_Changes;
         std::unique_ptr<Entry*[]> m_Owners;
         std::unique_ptr<WorkItem[]> m_Work;

@@ -1,4 +1,5 @@
-set(snapshotHeaders include/origo/capture/Submission.h include/origo/capture/ExecutionSnapshot.h)
+set(snapshotHeaders include/origo/capture/Submission.h include/origo/capture/ExecutionSnapshot.h
+    include/origo/capture/SceneEvidence.h)
 set(submissionHeader include/origo/capture/WorkObservation.h
     include/origo/capture/EvidenceIndex.h include/origo/capture/Retention.h)
 set(runtimeSources WorkObservation.cpp Submission.cpp EvidenceIndex.cpp Retention.cpp RetentionStore.h)
@@ -50,7 +51,7 @@ else()
     origo_exclude_sources(tests/ObservationTests.cpp tests/SubmissionTests.cpp tests/EvidenceIndexTests.cpp tests/RetentionTests.cpp)
 endif()
 
-set(captureSources Package.cpp Clear.cpp Measurement.cpp Detailed.cpp SnapshotArchive.cpp Archive.h)
+set(captureSources Package.cpp Clear.cpp Measurement.cpp Detailed.cpp SnapshotArchive.cpp SceneArchive.cpp SceneReview.cpp Archive.h)
 set(captureHeader include/origo/capture/Package.h)
 if(WIN32)
     list(APPEND captureSources Win32Digest.cpp)
@@ -122,6 +123,19 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 "$<TARGET_FILE:origo-viewer-window-tests>" "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders"
                 "$<TARGET_EXISTS:origo_profile_projection>")
             set_tests_properties(origo-capture-snapshot-viewer PROPERTIES LABELS "core;capture;viewer" TIMEOUT 60)
+            if(TARGET origo-viewer-work-tests)
+                add_dependencies(origo-viewer-work-tests origo-capture)
+                foreach(backend IN ITEMS vulkan d3d12)
+                    string(TOUPPER "${backend}" upper)
+                    if(ORIGO_ENABLE_${upper})
+                        set(sceneTest "origo-capture-snapshot-scene-${backend}")
+                        add_test(NAME ${sceneTest} COMMAND ${snapshotCheck}
+                            "$<TARGET_FILE:origo-viewer-work-tests>" --scene "${backend}"
+                            "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+                        set_tests_properties(${sceneTest} PROPERTIES LABELS "extended;capture;viewer;gpu" TIMEOUT 90)
+                    endif()
+                endforeach()
+            endif()
         endif()
     else()
         origo_exclude_sources(tests/SnapshotTests.cpp)

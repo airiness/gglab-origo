@@ -62,7 +62,19 @@ int main(int argc, char** argv)
                               << (row.output ? std::to_string(row.output->id.submission) : "none")
                               << " work=" << (row.counts ? "available" : "unavailable")
                               << " items=" << frozen->items.size()
-                              << " profile=" << (frozen->row.profile ? "summary" : "none") << '\n';
+                              << " profile=" << (frozen->row.profile ? "summary" : "none");
+                    if (const auto& scene = frozen->scene)
+                    {
+                        std::cout << " commands="
+                                  << (scene->work ? 2 : 0) + int(scene->draw.has_value())
+                                  << " headers="
+                                  << int(scene->results.before.has_value()) +
+                                         int(scene->results.after.has_value())
+                                  << " inputs=" << bool(scene->section)
+                                  << " edit=" << bool(scene->edit)
+                                  << " check=" << bool(scene->results.check);
+                    }
+                    std::cout << '\n';
                 }
                 else if (const auto* work = std::get_if<DetailedWork>(&item.description))
                 {

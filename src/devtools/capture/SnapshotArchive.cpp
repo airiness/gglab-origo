@@ -9,6 +9,7 @@ namespace origo::capture::detail
     namespace
     {
         constexpr char kSchema[] = "origo.execution/1";
+        constexpr char kSceneSchema[] = "origo.execution/2";
         constexpr size_t kMaxItems = 1024;
         // Explicit wire names keep the frozen dictionary independent of C++ enum values.
         constexpr std::array kDelivery{"not-selected", "budget-full", "pending", "available",
@@ -151,8 +152,8 @@ namespace origo::capture::detail
             {
                 Check(snapshot.items.empty(), "Items without a payload");
             }
-            return {
-                {"schema", kSchema},
+            Json result = {
+                {"schema", snapshot.scene ? kSceneSchema : kSchema},
                 {"cutoff", std::to_string(snapshot.cutoff)},
                 {"dictionary",
                  {{"time", "ns"},
@@ -173,18 +174,30 @@ namespace origo::capture::detail
                   {"limit", snapshot.selection.count},
                   {"payload", Name(entry.payload, kPayload)},
                   {"items", items}}}};
+            if (snapshot.scene)
+            {
+                ValidateScene(*snapshot.scene, snapshot);
+                result["dictionary"]["scene"] = {{"commands", "scene-commands/1"},
+                                                 {"resource", "work-header/1"},
+                                                 {"inputs", "scene-section/1"},
+                                                 {"fp32", "bits-column-major"}};
+                result["scene"] = EncodeScene(*snapshot.scene);
+            }
+            return result;
         }
     }
 
     Artifact EncodeSnapshot(const ExecutionSnapshot& snapshot)
     {
         Check(snapshot.row.profile || !snapshot.profileCutoff, "Cutoff without a profile");
-        return {"execution", "execution.json", kSchema, Encode(snapshot).dump() + "\n"};
+        return {"execution", "execution.json", snapshot.scene ? kSceneSchema : kSchema,
+                Encode(snapshot).dump() + "\n"};
     }
 
-    Artifact LoadSnapshot(const std::filesystem::path& source)
+    Artifact LoadSnapshot(const std::filesystem::path& source, bool scene)
     {
-        return {"execution", "execution.json", kSchema, ReadFileBytes(source, FileRole::Metadata)};
+        return {"execution", "execution.json", scene ? kSceneSchema : kSchema,
+                ReadFileBytes(source, FileRole::Metadata)};
     }
 
     Json DescribeSnapshot(Package& package)
@@ -260,14 +273,20 @@ namespace origo::capture::detail
                     {Word(item.at(0)), Word(item.at(1)), Word(item.at(2)), Word(item.at(3))});
             }
         }
+        const auto& schema = package.artifacts.at(0).encoding;
+        if (schema == kSceneSchema)
+        {
+            record.scene = DecodeScene(doc.at("scene"));
+        }
         // Regenerate the redundant origin keys, dictionary, nulls and numeric types.
-        Check(Encode({record.row, cutoff, record.profileCutoff, record.selection, record.items})
+        Check(Encode({record.row, cutoff, record.profileCutoff, record.selection, record.items,
+                      record.scene ? &*record.scene : nullptr})
                       .dump() == doc.dump(),
               "Snapshot identity or encoding mismatch");
         package.run = {"native", std::to_string(id.run)};
         package.cutoff = {"evidence-position", cutoff};
         Json summary = {{"id", "snapshot"},
-                        {"target", kSchema},
+                        {"target", schema},
                         {"artifact", "execution"},
                         {"primary", Identity(id)},
                         {"output", row.output ? Identity(row.output->id) : Json(nullptr)},
@@ -279,7 +298,7 @@ namespace origo::capture::detail
                         {"timing", doc.at("primary").at("timing")},
                         {"profile", profile}};
         package.evidence.push_back({"snapshot",
-                                    kSchema,
+                                    schema,
                                     "execution",
                                     {Execution::Submitted, Acquisition::Available,
                                      Coverage::Partial, Verification::Unverified},

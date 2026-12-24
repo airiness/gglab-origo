@@ -104,6 +104,15 @@ namespace origo::capture
         {
             throw std::length_error("Evidence payload budget exceeded");
         }
+        if (budget.sceneBytes)
+        {
+            if (budget.records > budget.sceneBytes / sizeof(SceneEvidence))
+            {
+                throw std::length_error("Scene evidence budget exceeded");
+            }
+            m_Usage.reservedSceneBytes = budget.records * sizeof(SceneEvidence);
+            m_Scenes = std::make_unique<SceneEvidence[]>(budget.records);
+        }
         m_Usage.reservedSummaryBytes = budget.summaryBytes - remaining;
         m_Usage.reservedPayloadBytes = budget.payloadSlots * m_ItemsPerSlot * sizeof(WorkItem);
         // Fixed arrays avoid container growth and alignment padding charged by
@@ -111,7 +120,7 @@ namespace origo::capture
         if (retention.holds || retention.versions || retention.readers || retention.itemsPerHold ||
             retention.bytes)
         {
-            m_Retention.reset(new detail::Retention(m_Run, retention));
+            m_Retention.reset(new detail::Retention(m_Run, retention, bool(m_Scenes)));
         }
         m_Entries = std::make_unique<Entry[]>(m_RecordCapacity);
         m_Changes = std::make_unique<IndexChange[]>(m_ChangeCapacity);
@@ -186,10 +195,28 @@ namespace origo::capture
         }
     }
 
-    bool EvidenceIndex::Append(const Submission& row) noexcept
+    const SceneEvidence* EvidenceIndex::Scene(GraphId id) const noexcept
+    {
+        if (!m_Scenes)
+        {
+            return nullptr;
+        }
+        if (const auto* entry = Locate(id))
+        {
+            const auto& sample = m_Scenes[entry - m_Entries.get()];
+            return sample.primary == id ? &sample : nullptr;
+        }
+        return m_Retention ? m_Retention->Scene(id) : nullptr;
+    }
+
+    bool EvidenceIndex::Append(const Submission& row, const SceneEvidence* scene) noexcept
     {
         const auto& id = row.primary.id;
         if (id.run != m_Run || !Consistent(row) ||
+            (scene && (!m_Scenes || scene->primary != id || scene->publication != row.publication ||
+                       (scene->resource == Delivery::Pending && row.work != Delivery::Pending) ||
+                       scene->results.check || scene->results.before || scene->results.after ||
+                       scene->results.counts)) ||
             (m_Usage.records &&
              At(m_Usage.records - 1).evidence.submission.primary.id.operation >= id.operation))
         {
@@ -207,6 +234,18 @@ namespace origo::capture
         }
         auto& entry = m_Entries[(m_First + m_Usage.records) % m_RecordCapacity];
         entry = {IndexedEvidence{row}};
+        if (m_Scenes)
+        {
+            auto& target = m_Scenes[&entry - m_Entries.get()];
+            if (scene)
+            {
+                target = *scene;
+            }
+            else
+            {
+                target.primary = {};
+            }
+        }
         ++m_Usage.records;
         m_Usage.peakRecords = std::max(m_Usage.peakRecords, m_Usage.records);
         Notify(id.operation, ChangeKind::Published);
@@ -254,13 +293,16 @@ namespace origo::capture
     }
 
     bool EvidenceIndex::Update(const Submission& row,
-                               std::optional<std::span<const WorkItem>> prefix) noexcept
+                               std::optional<std::span<const WorkItem>> prefix,
+                               const SceneResults* results) noexcept
     {
         auto* entry = Locate(row.primary.id);
         const auto* original = entry         ? &entry->evidence.submission
                                : m_Retention ? m_Retention->Find(row.primary.id)
                                              : nullptr;
         if (!original || !Consistent(row) || !Advances(*original, row) ||
+            (results && (original->work != Delivery::Pending || row.work == Delivery::Pending ||
+                         !Scene(row.primary.id))) ||
             (prefix && (!row.counts || original->work != Delivery::Pending ||
                         (row.counts->effective <= m_ItemsPerSlot &&
                          row.counts->effective != prefix->size()))))
@@ -269,12 +311,16 @@ namespace origo::capture
         }
         if (m_Retention)
         {
-            m_Retention->Update(row, prefix);
+            m_Retention->Update(row, prefix, results);
         }
         if (!entry)
         {
             Notify(row.primary.id.operation, ChangeKind::HeldUpdate);
             return true;
+        }
+        if (m_Scenes)
+        {
+            detail::SettleScene(m_Scenes[entry - m_Entries.get()], row, results);
         }
         entry->evidence.submission = row;
         if (prefix)

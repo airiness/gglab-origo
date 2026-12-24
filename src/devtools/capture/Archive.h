@@ -41,6 +41,9 @@ namespace origo::capture::detail
     [[nodiscard]] std::vector<Artifact> LoadDetailed(const std::filesystem::path& source);
     [[nodiscard]] Json DescribeDetailed(Package& package);
     [[nodiscard]] Artifact EncodeSnapshot(const ExecutionSnapshot& snapshot);
-    [[nodiscard]] Artifact LoadSnapshot(const std::filesystem::path& source);
+    [[nodiscard]] Artifact LoadSnapshot(const std::filesystem::path& source, bool scene);
+    [[nodiscard]] Json EncodeScene(SceneEvidence scene);
+    [[nodiscard]] SceneEvidence DecodeScene(Json node);
+    void ValidateScene(const SceneEvidence& scene, const ExecutionSnapshot& snapshot);
     [[nodiscard]] Json DescribeSnapshot(Package& package);
 }

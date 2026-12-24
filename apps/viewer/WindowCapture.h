@@ -84,7 +84,8 @@ namespace origo::viewer
         void Settled(const render::SceneSettlement& settlement) noexcept;
         // The returned entry is borrowed until the next drain.
         const Record* Submitted(const render::SceneViewReceipt& frame,
-                                const render::SceneExecution& execution) noexcept;
+                                const render::SceneExecution& execution,
+                                const render::SceneOverrideEdit* edit = nullptr) noexcept;
         void Skipped(const render::ScenePublishReceipt& scene, rhi::AcquireStatus skip) noexcept;
         void Output(const OutputSubmission& output,
                     const rendergraph::ExecutionObservation& execution,
@@ -113,7 +114,8 @@ namespace origo::viewer
         [[nodiscard]] Record* Find(capture::Publication publication, rhi::SyncPoint point) noexcept;
 
         void Update(const Record& row,
-                    std::optional<std::span<const capture::WorkItem>> prefix = {}) noexcept;
+                    std::optional<std::span<const capture::WorkItem>> prefix = {},
+                    const capture::SceneResults* results = nullptr) noexcept;
 
         const rhi::Queue& m_Queue;
         rendergraph::ExecutionIds m_Ids;

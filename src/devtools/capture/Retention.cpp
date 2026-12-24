@@ -23,7 +23,8 @@ namespace origo::capture
             }
         }
 
-        Retention::Retention(uint64_t run, RetentionBudget budget) : m_Run(run), m_Budget(budget)
+        Retention::Retention(uint64_t run, RetentionBudget budget, bool scenes)
+            : m_Run(run), m_Budget(budget)
         {
             if (!budget.holds || !budget.versions || !budget.readers)
             {
@@ -42,6 +43,12 @@ namespace origo::capture
             charge(budget.holds, sizeof(Held));
             charge(budget.versions, sizeof(Version));
             charge(budget.itemsPerHold, budget.holds * sizeof(WorkItem));
+            if (scenes)
+            {
+                charge(budget.holds, sizeof(SceneEvidence));
+                charge(budget.versions, sizeof(SceneEvidence));
+                m_Scenes = std::make_unique<SceneEvidence[]>(budget.holds + budget.versions);
+            }
             m_Usage.reservedBytes = budget.bytes - remaining;
             m_Holds = std::make_unique<Held[]>(budget.holds);
             m_Versions = std::make_unique<Version[]>(budget.versions);
@@ -101,6 +108,11 @@ namespace origo::capture
                     return reject(RetentionFailure::TooLarge);
                 }
                 slot = {{m_Run, ++m_Serial}, *source, range};
+                if (m_Scenes)
+                {
+                    const auto* sample = index.Scene(id);
+                    m_Scenes[&slot - m_Holds.get()] = sample ? *sample : SceneEvidence{};
+                }
                 if (source->profile)
                 {
                     const auto& profile = *source->profile;
@@ -126,7 +138,7 @@ namespace origo::capture
                     slot.count = *count;
                 }
                 ++m_Usage.holds;
-                Charge(sizeof(Held) + Items(slot).size_bytes());
+                Charge(sizeof(Held) + SceneBytes() + Items(slot).size_bytes());
                 return {slot.key, RetentionFailure::None};
             }
             return reject(RetentionFailure::Busy);
@@ -152,7 +164,7 @@ namespace origo::capture
         {
             if (!held.pins && !held.key.serial)
             {
-                m_Usage.activeBytes -= sizeof(Held) + Items(held).size_bytes();
+                m_Usage.activeBytes -= sizeof(Held) + SceneBytes() + Items(held).size_bytes();
             }
         }
 
@@ -182,14 +194,63 @@ namespace origo::capture
             return nullptr;
         }
 
+        const SceneEvidence* Retention::Scene(GraphId id) const noexcept
+        {
+            if (m_Scenes)
+            {
+                for (size_t i = 0; i < m_Budget.holds; ++i)
+                {
+                    if (m_Holds[i].key.serial && m_Scenes[i].primary == id)
+                    {
+                        return &m_Scenes[i];
+                    }
+                }
+            }
+            return nullptr;
+        }
+
+        void SettleScene(SceneEvidence& scene, const Submission& row,
+                         const SceneResults* results) noexcept
+        {
+            if (scene.primary != row.primary.id || row.work == Delivery::Pending)
+            {
+                return;
+            }
+            if (results)
+            {
+                scene.results = *results;
+            }
+            if (scene.resource == Delivery::Pending)
+            {
+                const bool before = scene.target != ResourceTarget::BucketAfterFinalize;
+                const bool after = scene.target != ResourceTarget::CountsBeforeFinalize;
+                if (scene.results.before.has_value() == before &&
+                    scene.results.after.has_value() == after)
+                {
+                    scene.resource = Delivery::Available;
+                }
+                else
+                {
+                    scene.results.before.reset();
+                    scene.results.after.reset();
+                    scene.resource = Delivery::Failed;
+                }
+            }
+        }
+
         void Retention::Update(const Submission& row,
-                               std::optional<std::span<const WorkItem>> prefix) noexcept
+                               std::optional<std::span<const WorkItem>> prefix,
+                               const SceneResults* results) noexcept
         {
             for (auto& held : std::span{m_Holds.get(), m_Budget.holds})
             {
                 if (!held.key.serial || held.row.submission.primary.id != row.primary.id)
                 {
                     continue;
+                }
+                if (m_Scenes)
+                {
+                    SettleScene(m_Scenes[&held - m_Holds.get()], row, results);
                 }
                 held.row.submission = row;
                 if (!prefix || !held.selection.count)
@@ -261,6 +322,16 @@ namespace origo::capture
                     }
                     version.snapshot = {held->row, cutoff, held->profileCutoff, held->selection,
                                         Items(*held).first(held->count)};
+                    if (m_Scenes)
+                    {
+                        const auto& sample = m_Scenes[held - m_Holds.get()];
+                        if (sample.primary == held->row.submission.primary.id)
+                        {
+                            auto& frozen = m_Scenes[m_Budget.holds + i];
+                            frozen = sample;
+                            version.snapshot.scene = &frozen;
+                        }
+                    }
                     if (held->count)
                     {
                         ++held->pins;
@@ -269,7 +340,7 @@ namespace origo::capture
                     ++version.readers;
                     ++m_Usage.readers;
                     ++m_Usage.versions;
-                    Charge(sizeof(Version));
+                    Charge(sizeof(Version) + SceneBytes());
                     return SnapshotReader(Pin(), i);
                 }
             }
@@ -305,7 +376,7 @@ namespace origo::capture
                 return;
             }
             --m_Usage.versions;
-            m_Usage.activeBytes -= sizeof(Version);
+            m_Usage.activeBytes -= sizeof(Version) + SceneBytes();
             if (version.payload)
             {
                 --version.payload->pins;

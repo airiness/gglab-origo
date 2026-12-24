@@ -3,6 +3,12 @@
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
 
+#if defined(ORIGO_TEST_SNAPSHOT_IO)
+#include "../WindowCapture.h"
+#include <origo/capture/Package.h>
+#include <map>
+#endif
+
 #include <origo/core/Require.h>
 #include <origo/render/test/FixedWorkFixture.h>
 #include <origo/render/test/WorkBudget.h>
@@ -23,13 +29,124 @@ namespace origo::viewer::test
             .inspection = render::GeometryWorkInspection::Detailed, .frustumCulling = false};
         constexpr auto kTimeoutNs = std::chrono::nanoseconds(std::chrono::seconds(5)).count();
 
-        render::ScenePublishReceipt Publish(render::SceneSession& session,
-                                            render::SceneSection target)
+        class Samples
         {
-            auto frame = Take(session.SubmitView({.view = kView,
-                                                  .includeGraphDiagnostics = true,
-                                                  .geometryWork = kWork,
-                                                  .bindingInputs = target}));
+        public:
+#if defined(ORIGO_TEST_SNAPSHOT_IO)
+            Samples(rhi::Device& device, const std::filesystem::path& path)
+                : root(path), pool(device, WindowCapture::kResourceBudget),
+                  recorder(device.GetGraphicsQueue(), 1)
+            {
+            }
+
+            render::SceneViewReceipt Submit(render::SceneSession& session,
+                                            render::SceneViewRequest request,
+                                            const render::SceneOverrideEdit* edit)
+            {
+                if (root.empty())
+                {
+                    return Take(session.SubmitView(request));
+                }
+                render::SceneExecution* execution = nullptr;
+                rendergraph::ExecutionObservation* output = nullptr;
+                recorder.Begin(execution, output);
+                const auto next = session.GetState().sequence + 1;
+                // Exercise each boundary on the original graphics submission.
+                if (next >= 2 && next <= 4)
+                {
+                    using enum render::WorkCaptureTarget;
+                    constexpr std::array targets{CountsAroundAppend, CountsBeforeFinalize,
+                                                 BucketAfterFinalize};
+                    auto base = kWork;
+                    base.inspection = render::GeometryWorkInspection::Statistics;
+                    const auto offer =
+                        recorder.InspectWork(session, *execution, kView, base, false);
+                    auto& once = recorder.StartWork(offer.target);
+                    Require(once.Request(
+                                {offer.target, 1, UINT64_MAX, 0, capture::Companion::Required}) ==
+                                    capture::Decision::Granted &&
+                                once.Seal(offer, 0, capture::Decision::Granted),
+                            "Snapshot companion refused");
+                    request.workCapture = recorder.PrepareResource(targets[next - 2], pool);
+                }
+                auto frame = Take(session.SubmitView(request, execution));
+                if (request.workCapture)
+                {
+                    recorder.ReceiveResource(frame, *request.geometryWork);
+                }
+                const auto* row = recorder.Submitted(frame, *execution, edit);
+                Require(row && row->publication->sequence == next, "Lost sample identity");
+                auto& pending = held[next];
+                pending.key = recorder.Hold(row->primary.id, {0, kSections}).key;
+                pending.early = recorder.Freeze(pending.key);
+                Require(pending.early && pending.early->scene && pending.early->scene->section,
+                        "Missing early scene evidence");
+                return frame;
+            }
+
+            void Settle(const render::GeometryWorkResult& result)
+            {
+                if (root.empty())
+                {
+                    return;
+                }
+                const auto sequence = result.publication.sequence;
+                auto& pending = held.at(sequence);
+                if (sequence == 1)
+                {
+                    Require(!recorder.History().Find(pending.early->row.submission.primary.id),
+                            "Expected eviction before Work delivery");
+                }
+                recorder.Work(result);
+                auto late = recorder.Freeze(pending.key);
+                Require(late && recorder.Release(pending.key) && !recorder.Rejected() &&
+                            late->scene && late->scene->results.check &&
+                            !pending.early->scene->results.check,
+                        "A late check must reach the hold without changing an earlier version");
+                recorder.Report();
+                const auto suffix = std::to_string(sequence);
+                capture::StagedPackage::StageSnapshot(*pending.early, root / ("early-" + suffix))
+                    .Publish();
+                capture::StagedPackage::StageSnapshot(*late, root / ("late-" + suffix)).Publish();
+                held.erase(sequence);
+            }
+
+        private:
+            struct Pending
+            {
+                capture::HoldKey key;
+                capture::SnapshotReader early;
+            };
+            std::filesystem::path root;
+            rendergraph::CapturePool pool;
+            WindowCapture recorder;
+            std::map<uint64_t, Pending> held;
+#else
+            Samples(rhi::Device&, const std::filesystem::path& path)
+            {
+                Require(path.empty(), "Snapshot IO is disabled");
+            }
+
+            render::SceneViewReceipt Submit(render::SceneSession& session,
+                                            render::SceneViewRequest request,
+                                            const render::SceneOverrideEdit*)
+            {
+                return Take(session.SubmitView(request));
+            }
+            void Settle(const render::GeometryWorkResult&) {}
+#endif
+        };
+
+        render::ScenePublishReceipt Publish(Samples& samples, render::SceneSession& session,
+                                            render::SceneSection target,
+                                            const render::SceneOverrideEdit* edit = nullptr)
+        {
+            auto frame = samples.Submit(session,
+                                        {.view = kView,
+                                         .includeGraphDiagnostics = true,
+                                         .geometryWork = kWork,
+                                         .bindingInputs = target},
+                                        edit);
             const auto& receipt = frame.publication;
             const auto& inputs =
                 std::get<std::shared_ptr<const render::SceneBindingInputs>>(receipt.bindingInputs);
@@ -55,7 +172,7 @@ namespace origo::viewer::test
             return receipt;
         }
 
-        void Deliver(render::SceneSession& session, rhi::Queue& queue,
+        void Deliver(Samples& samples, render::SceneSession& session, rhi::Queue& queue,
                      std::span<const render::ScenePublishReceipt> receipts)
         {
             Require(rhi::tests::Take(queue.Wait(receipts.back().point, kTimeoutNs)) ==
@@ -71,13 +188,16 @@ namespace origo::viewer::test
                 Require(MatchesWork(result, receipts[index], kView, kWork, queue) &&
                             result.publication.bindingInputs == receipts[index].bindingInputs,
                         "Delayed work lost the original binding inputs");
+                samples.Settle(result);
                 Emit(DescribeWork(result));
             }
         }
     }
 
-    void CheckBindingInputs(rhi::Device& device, const render::SceneShaderArtifacts& shaders)
+    void CheckBindingInputs(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
+                            const std::filesystem::path& root)
     {
+        Samples samples(device, root);
         auto scene = Take(render::RenderScene::Create({1, 2, 2, kSections}));
         const auto a = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         const auto b = Take(scene.CreateMaterial({{0, 0, 1, 1}}));
@@ -114,14 +234,14 @@ namespace origo::viewer::test
             [&](render::SceneSession& session)
             {
                 auto& queue = device.GetGraphicsQueue();
-                const auto before = Publish(session, target);
+                const auto before = Publish(samples, session, target);
                 Require(!scene.SetInstanceGeometry(target.instance, right), "Rebind geometry");
-                const std::array pair{before, Publish(session, target)};
-                Deliver(session, queue, pair);
+                const std::array pair{before, Publish(samples, session, target)};
+                Deliver(samples, session, queue, pair);
 
                 // Both geometries and materials are resident. Start a new checkpoint
                 // without any edit, then publish each logical change in isolation.
-                Deliver(session, queue, std::array{Publish(session, target)});
+                Deliver(samples, session, queue, std::array{Publish(samples, session, target)});
                 for (const auto material :
                      {std::optional{a}, std::optional<render::MaterialId>{}, std::optional{b}})
                 {
@@ -134,7 +254,8 @@ namespace origo::viewer::test
                                 session.GetState().publishedRevision == previous.publishedRevision,
                             "Override must advance acceptance alone");
                     Emit({{"event", "override-edit"}, {"edit", DescribeEdit(*edit)}});
-                    Deliver(session, queue, std::array{Publish(session, target)});
+                    Deliver(samples, session, queue,
+                            std::array{Publish(samples, session, target, &*edit)});
                 }
             });
     }

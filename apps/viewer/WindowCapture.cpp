@@ -1,5 +1,6 @@
 #include "WindowCapture.h"
 
+#include "SceneEvidence.h"
 #include "ViewerDiagnostics.h"
 #include "WindowOutput.h"
 
@@ -22,7 +23,10 @@ namespace origo::viewer
         // Diagnostic history keeps a short execution window and a smaller cache of prefixes.
         constexpr size_t kPrefixItems = 64;
         constexpr size_t kPrefixSlots = 8;
-        constexpr capture::RetentionBudget kRetention{4, 8, 16, kPrefixItems, 16 * 1024};
+        constexpr size_t kHolds = 4, kVersions = 8;
+        constexpr capture::RetentionBudget kRetention{
+            kHolds, kVersions, 16, kPrefixItems,
+            16 * 1024 + (kHolds + kVersions) * sizeof(capture::SceneEvidence)};
         constexpr size_t kChanges = 256;
         constexpr size_t kSummaryBytes = 64 * 1024;
         constexpr size_t kPrefixBytes = kPrefixSlots * kPrefixItems * sizeof(capture::WorkItem);
@@ -217,7 +221,8 @@ namespace origo::viewer
     WindowCapture::WindowCapture(const rhi::Queue& queue, size_t records)
         : m_Queue(queue), m_Ids(app::NewExecutionRun()),
           m_Index(m_Ids.Run(),
-                  {records, kChanges, kSummaryBytes, kPrefixSlots, kPrefixItems, kPrefixBytes},
+                  {records, kChanges, kSummaryBytes, kPrefixSlots, kPrefixItems, kPrefixBytes,
+                   kHistoryRecords * sizeof(capture::SceneEvidence)},
                   kRetention)
     {
     }
@@ -427,7 +432,8 @@ namespace origo::viewer
 
     const WindowCapture::Record*
     WindowCapture::Submitted(const render::SceneViewReceipt& frame,
-                             const render::SceneExecution& execution) noexcept
+                             const render::SceneExecution& execution,
+                             const render::SceneOverrideEdit* edit) noexcept
     {
         const auto graph =
             app::CaptureGraph(m_Queue, frame.publication.point, execution.graph, execution.timing);
@@ -456,7 +462,25 @@ namespace origo::viewer
         }
         const auto& row = slot->emplace(capture::Submission{
             *graph, frame.color.GetContentRevision(), Origin(frame.publication), work});
-        if (!m_Index.Append(row))
+        std::optional<capture::SceneEvidence> scene;
+        // A rejected required copy may leave no one-shot reader bound to the
+        // fallback. Attribute the refusal to the same attempt, never to a later one.
+        const bool resource = m_Target && m_Once && m_Once->Target().run == graph->id.run &&
+                              m_Once->Target().operation == graph->id.operation;
+        if (resource || !std::holds_alternative<std::monostate>(frame.publication.bindingInputs))
+        {
+            scene = ProjectScene(graph->id, frame.publication, edit);
+            if (resource)
+            {
+                using Target = render::WorkCaptureTarget;
+                using enum capture::ResourceTarget;
+                scene->target = *m_Target == Target::CountsAroundAppend     ? CountsAroundAppend
+                                : *m_Target == Target::CountsBeforeFinalize ? CountsBeforeFinalize
+                                                                            : BucketAfterFinalize;
+                scene->resource = m_Ticket ? Delivery::Pending : Delivery::Failed;
+            }
+        }
+        if (!m_Index.Append(row, scene ? &*scene : nullptr))
         {
             ++m_Rejected;
             return nullptr;
@@ -465,10 +489,11 @@ namespace origo::viewer
     }
 
     void WindowCapture::Update(const Record& row,
-                               std::optional<std::span<const capture::WorkItem>> prefix) noexcept
+                               std::optional<std::span<const capture::WorkItem>> prefix,
+                               const capture::SceneResults* results) noexcept
     {
         // An older, evicted operation can still settle once via Drain.
-        if (m_Index.Tracked(row.primary.id) && !m_Index.Update(row, prefix))
+        if (m_Index.Tracked(row.primary.id) && !m_Index.Update(row, prefix, results))
         {
             ++m_Rejected;
         }
@@ -561,6 +586,11 @@ namespace origo::viewer
             ++m_Rejected;
             return;
         }
+        std::optional<capture::SceneResults> evidence;
+        if (const auto* scene = m_Index.Scene(record->primary.id))
+        {
+            evidence = ProjectResults(*scene, counts ? stats : nullptr, details);
+        }
         const auto receive = [&](std::span<const capture::WorkItem> prefix)
         {
             const auto id = record->primary.id;
@@ -569,6 +599,26 @@ namespace origo::viewer
                 if (m_Ticket)
                 {
                     ReadResource(id);
+                    if (evidence && m_Resource)
+                    {
+                        const auto sample = [&](const WorkHeader& h)
+                        {
+                            return capture::HeaderSample{m_Resource->pass, h.version.resource,
+                                                         h.version.version, h.words};
+                        };
+                        if (m_Resource->target == render::WorkCaptureTarget::BucketAfterFinalize)
+                        {
+                            evidence->after = sample(m_Resource->first);
+                        }
+                        else
+                        {
+                            evidence->before = sample(m_Resource->first);
+                        }
+                        if (m_Resource->after)
+                        {
+                            evidence->after = sample(*m_Resource->after);
+                        }
+                    }
                     if (m_Once->State() == capture::BatchState::Isolated)
                     {
                         return;
@@ -586,7 +636,7 @@ namespace origo::viewer
         if (!details || !counts)
         {
             receive({});
-            Update(*record);
+            Update(*record, {}, evidence ? &*evidence : nullptr);
             return;
         }
         // Only copy the verified effective prefix. An oversized list retains its counts.
@@ -601,18 +651,18 @@ namespace origo::viewer
                            key.geometryGeneration};
             }
             receive(std::span{keys}.first(count));
-            Update(*record, std::span{keys}.first(count));
+            Update(*record, std::span{keys}.first(count), evidence ? &*evidence : nullptr);
         }
         else if (count > keys.size())
         {
             receive({});
-            Update(*record, std::span<const capture::WorkItem>{});
+            Update(*record, std::span<const capture::WorkItem>{}, evidence ? &*evidence : nullptr);
         }
         else
         {
             ++m_Rejected;
             receive({});
-            Update(*record);
+            Update(*record, {}, evidence ? &*evidence : nullptr);
         }
     }
 
@@ -706,6 +756,7 @@ namespace origo::viewer
                     {"profileGaps", use.profileGaps},
                     {"peakRecords", use.peakRecords},
                     {"summaryReservation", use.reservedSummaryBytes},
+                    {"sceneReservation", use.reservedSceneBytes},
                     {"payloadReservation", use.reservedPayloadBytes},
                     {"payloadBytes", use.payloadBytes},
                     {"peakPayloadBytes", use.peakPayloadBytes},

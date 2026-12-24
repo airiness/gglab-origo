@@ -543,7 +543,7 @@ namespace origo::viewer
                 render::SceneExecution* execution = nullptr;
                 rendergraph::ExecutionObservation* outputExecution = nullptr;
                 rendergraph::TimingRequest* timing = nullptr;
-                bool recordScene = false, recordOutput = false;
+                bool recordScene = false, recordOutput = false, projectCommands = false;
 #if ORIGO_VIEWER_PROFILING
                 m_MeasurementSurface.generation = m_Presentation.conditions.surface.generation;
                 auto* profile = m_Profiler.Recorder();
@@ -615,6 +615,14 @@ namespace origo::viewer
                         upgraded = true;
                     }
                 }
+                std::optional<render::SceneSection> binding;
+                if (captureGraphs || upgraded || m_PendingOverride)
+                {
+                    projectCommands = true;
+                    binding = m_PendingOverride ? m_PendingOverride->binding.target
+                                                : render::SceneSection{m_Scene.GetSelected().id,
+                                                                       m_ProbeSection.value_or(0)};
+                }
 #endif
                 auto result = [&]
                 {
@@ -626,10 +634,11 @@ namespace origo::viewer
                         {
                             .view = view,
                             .probes = probes,
-                            .includeGraphDiagnostics = m_Inspect || recordScene,
+                            .includeGraphDiagnostics = m_Inspect || recordScene || projectCommands,
                             .geometryWork = request,
 #if ORIGO_VIEWER_CAPTURE
                             .workCapture = resource,
+                            .bindingInputs = binding,
 #endif
                         },
                         execution);
@@ -675,7 +684,15 @@ namespace origo::viewer
                         m_Capture->ReceiveResource(frame, *request);
                         upgraded = request->inspection == render::GeometryWorkInspection::Detailed;
                     }
-                    const auto* row = m_Capture->Submitted(frame, *execution);
+                    const auto* row = m_Capture->Submitted(
+                        frame, *execution, m_PendingOverride ? &*m_PendingOverride : nullptr);
+                    // A temporary graph for command projection has no inspector or
+                    // output-graph request. Keep the explicit graph pair independent.
+                    if (binding && !m_Inspect && !recordScene)
+                    {
+                        frame.publication.graphDiagnostics = std::monostate{};
+                    }
+                    m_PendingOverride.reset();
                     if (row && m_Investigation)
                     {
                         m_Investigation->Remember(*row, request, upgraded);
@@ -803,8 +820,15 @@ namespace origo::viewer
                     return;
                 }
                 const auto revision = m_Session->GetState().acceptedRevision;
-                if (m_Editor.Apply(m_ProbeSection))
+                std::optional<render::SceneOverrideEdit> accepted;
+                if (m_Editor.Apply(m_ProbeSection, &accepted))
                 {
+#if ORIGO_VIEWER_CAPTURE
+                    if (m_Investigation && accepted && !MeasurementLocked())
+                    {
+                        m_PendingOverride = accepted;
+                    }
+#endif
                     m_Edited |= m_Session->GetState().acceptedRevision != revision;
                     m_RequestProbe = true;
                 }
@@ -1427,6 +1451,7 @@ namespace origo::viewer
             uint64_t m_OnceAt;
             std::optional<rendergraph::CapturePool> m_ResourcePool;
             std::unique_ptr<WindowCapture> m_Capture;
+            std::optional<render::SceneOverrideEdit> m_PendingOverride;
             std::optional<Investigation> m_Investigation;
 #endif
             WindowOutput m_Output;

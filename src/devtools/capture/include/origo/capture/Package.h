@@ -97,6 +97,7 @@ namespace origo::capture
         uint64_t profileCutoff;
         WorkRange selection;
         std::vector<WorkItem> items;
+        std::optional<SceneEvidence> scene{};
     };
 
     struct Evidence

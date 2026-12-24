@@ -1,6 +1,6 @@
 #pragma once
 
-#include <origo/capture/Submission.h>
+#include <origo/capture/SceneEvidence.h>
 
 #include <span>
 
@@ -52,5 +52,7 @@ namespace origo::capture
         uint64_t profileCutoff;
         WorkRange selection;
         std::span<const WorkItem> items;
+        // The reader owns this immutable projection, independently of the live ring.
+        const SceneEvidence* scene = nullptr;
     };
 }

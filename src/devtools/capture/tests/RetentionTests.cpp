@@ -120,6 +120,58 @@ namespace
                 "last reader did not return the payload");
     }
 
+    SnapshotReader CheckSceneEvidence()
+    {
+        auto live = kLive;
+        live.sceneBytes = sizeof(SceneEvidence);
+        auto retention = kRetention;
+        retention.bytes += (retention.holds + retention.versions) * sizeof(SceneEvidence);
+        auto a = Scene(436);
+        const auto id = a.primary.id;
+        SceneEvidence sample{id, *a.publication};
+        sample.target = ResourceTarget::CountsAroundAppend;
+        sample.resource = Delivery::Pending;
+        EvidenceIndex disabled(7, kLive, kRetention);
+        Require(!disabled.Append(a, &sample) && !disabled.Find(id),
+                "Disabled scene storage admitted data");
+        EvidenceIndex index(7, live, retention);
+        Require(index.Usage().reservedSceneBytes == sizeof(SceneEvidence),
+                "Missing live scene charge");
+        --live.sceneBytes;
+        try
+        {
+            EvidenceIndex shortBudget(7, live, retention);
+            throw std::runtime_error("Accepted a short scene budget");
+        }
+        catch (const std::length_error&)
+        {
+        }
+        ++sample.primary.point;
+        Require(!index.Append(a, &sample), "Wrong point attached evidence");
+        sample.primary = id;
+        Require(index.Append(a, &sample), "Scene admission failed");
+        const auto key = index.Hold(id).key;
+        auto early = index.Freeze(key);
+        Require(early && early->scene && index.Append(Scene(440)) && !index.Find(id) &&
+                    !index.Scene(Scene(440).primary.id),
+                "Live ring leaked a sample");
+        SceneResults partial{};
+        partial.before = HeaderSample{1, 2, 3, {}};
+        Require(a.DeliverWork(*a.publication, id.point, WorkCounts{1, 1}) &&
+                    index.Update(a, {}, &partial) && !index.Update(a, {}, &partial),
+                "Duplicate or lost held delivery");
+        auto late = index.Freeze(key);
+        Require(late && index.Release(key) && late->scene &&
+                    late->scene->resource == Delivery::Failed && !late->scene->results.before &&
+                    early->scene->resource == Delivery::Pending && !early->scene->results.before,
+                "Partial copy published or changed an older cutoff");
+        auto shared = late.Share();
+        Require(shared && shared->scene == late->scene &&
+                    index.Retained().activeBytes <= index.Retained().reservedBytes,
+                "Invalid scene retention charge");
+        return shared;
+    }
+
     void CheckLimits()
     {
         EvidenceIndex index(7, kLive, kRetention);
@@ -172,6 +224,9 @@ int main()
     try
     {
         CheckLimits();
+        const auto sceneReader = CheckSceneEvidence();
+        Require(sceneReader->scene->primary == Scene(436).primary.id,
+                "Scene projection borrowed the host");
         CheckRetainedDelivery();
         for (bool timing : {false, true})
         {

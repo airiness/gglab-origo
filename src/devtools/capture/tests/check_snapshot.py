@@ -18,7 +18,9 @@ def check(root, tool, reader, producer, *viewer):
     source, moved = root / "host", root / "moved"
     source.mkdir()
     moved.mkdir()
-    args = [viewer[0], "--snapshots"] if viewer else []
+    scene_case = viewer and viewer[0] == "--scene"
+    args = ([viewer[1], viewer[2], "--bindings"] if scene_case else
+            [viewer[0], "--snapshots"] if viewer else [])
     subprocess.run([producer, *args, source], cwd=source, check=True)
     for path in source.iterdir():
         path.rename(moved / path.name)
@@ -35,7 +37,7 @@ def check(root, tool, reader, producer, *viewer):
             require(report["execution"] == original, "Reader lost snapshot fields")
             return report
 
-    def reject(name, change):
+    def change_package(name, change, check):
         path = moved / name
         manifest = path / "manifest.json"
         artifact = path / "execution.json"
@@ -47,10 +49,92 @@ def check(root, tool, reader, producer, *viewer):
         try:
             artifact.write_bytes(data)
             manifest.write_text(json.dumps(meta), encoding="utf-8")
-            read(path, broken=True)
+            check(path)
         finally:
             artifact.write_bytes(old_data)
             manifest.write_bytes(old_meta)
+
+    def reject(name, change):
+        change_package(name, change, lambda path: read(path, broken=True))
+
+    if scene_case:
+        def package(sequence):
+            return moved / f"late-{sequence}"
+
+        def history(expected_gap=None):
+            command = [sys.executable, "-B", "-I", "-S", standalone, package(3),
+                       "--override-history", package(4), package(5), package(6)]
+            report = json.loads(subprocess.check_output(command, cwd=moved))
+            require(report["overrideHistory"] == dict(through="4" if expected_gap else "6",
+                    gap=expected_gap, verifiedConsumption=["3", "4", "5", "6"]),
+                    "override coverage leaked across a missing edit")
+
+        reports = []
+        for sequence in range(1, 7):
+            first = read(moved / f"early-{sequence}")
+            last = read(package(sequence))
+            a, b = first["execution"], last["execution"]
+            s, t = a["scene"], b["scene"]
+            require(first["profile"] == last["profile"] == "execution-snapshot/2"
+                    and a["schema"] == b["schema"] == "origo.execution/2"
+                    and first["packageId"] != last["packageId"]
+                    and int(first["cutoff"]) < int(last["cutoff"])
+                    and a["primary"] == b["primary"] and a["publication"] == b["publication"]
+                    and b["publication"]["sequence"] == str(sequence), "wrong freeze boundary")
+            require(s == dict(t, results=s["results"], resource=s["resource"])
+                    and s["results"] == dict(before=None, after=None, counts=None, check=None)
+                    and first["sceneReview"]["consumption"] == "pending"
+                    and last["sceneReview"]["consumption"] == "verified",
+                    "delivery crossed the frozen cutoff")
+            resource = {2: "append-counts", 3: "counts", 4: "bucket"}.get(sequence, "none")
+            require(t["target"] == resource and (s["resource"], t["resource"]) ==
+                    (("pending", "available") if resource != "none" else ("not-selected",)*2),
+                    "wrong named capture lifetime")
+            require(t["commands"] == t["inputs"] == "available"
+                    and t["work"]["append"]["capacity"] == 2
+                    and t["work"]["finalize"]["groups"] == [1, 1, 1]
+                    and t["draw"]["firstIndex"] == (3 if sequence == 1 else 6)
+                    and t["section"]["indices"] == ([2, 3, 0] if sequence == 1 else [3, 0, 1])
+                    and t["results"]["counts"] == [1, 1, 2, 0], "wrong producer data")
+            reports.append(t)
+        left, right = [s["section"]["binding"]["geometry"] for s in reports[:2]]
+        require(left["generation"] == right["generation"] and left["slot"] != right["slot"],
+                "geometry slots collapsed")
+        require(reports[1]["results"]["before"]["words"] == [0]*4
+                and reports[1]["results"]["after"]["words"] == [1, 1, 2, 0]
+                and reports[2]["results"]["before"]["words"] == [1, 1, 2, 0]
+                and reports[3]["results"]["after"]["words"] == [2, 2, 0, 0],
+                "unexpected header values")
+        require([r["uploadBytes"] for r in reports[2:]] == ["0", "0", "0", "32"]
+                and all(r["edit"] for r in reports[3:]), "zero-upload edits lost")
+        history()
+        change_package("late-5", lambda d, m: d["scene"].update(edit=None), lambda p: history("5"))
+        def missing_inputs(path):
+            report = read(path)
+            require(report["sceneReview"]["consumption"] == "missing-inputs"
+                    and report["sceneReview"]["resource"] == "available", "wrong dependency scope")
+        change_package("late-2", lambda d, m: d["scene"].update(inputs="failed", section=None),
+                       missing_inputs)
+        for mutate in (
+                lambda s: s["primary"].update(point="1"),
+                lambda s: s["work"]["append"].update(capacity=1),
+                lambda s: s["work"]["finalize"]["counts"].update(resource="999"),
+                lambda s: s.update(draw=None),
+                lambda s: s.update(work=None),
+                lambda s: s["draw"].update(firstIndex=3),
+                lambda s: s["results"]["after"].update(version="1"),
+                lambda s: s["results"].update(after=None),
+                lambda s: s["results"]["before"]["words"].__setitem__(2, 1),
+                lambda s: s["results"]["check"]["geometry"].update(slot=left["slot"]),
+                lambda s: s["results"]["check"]["indices"].__setitem__(0, 2),
+                lambda s: s["section"]["indices"].__setitem__(0, 2),
+                lambda s: s["section"]["objectToWorld"].__setitem__(12, 0),
+                lambda s: s["section"]["upload"].update(sizeBytes="16")):
+            reject("late-2", lambda d, m: mutate(d["scene"]))
+        reject("early-2", lambda d, m: d["scene"].update(results=reports[1]["results"]))
+        history()
+        print("Verified 12 scene snapshots, two coverage gaps and 15 rehashed errors with both readers")
+        return
 
     if not viewer:
         record = read(moved / "slice")["execution"]

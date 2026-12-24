@@ -493,16 +493,28 @@ def verify_detailed(root, manifest):
     return result
 
 
+def read_execution(directory, manifest):
+    extended = manifest["profile"] == "execution-snapshot/2"
+    schema = verify_snapshot.SCENE_SCHEMA if extended else verify_snapshot.SCHEMA
+    roles = (("execution", "execution.json", schema, MAX_METADATA_BYTES),)
+    snapshot = decode(inventory(directory, manifest, roles)["execution"])
+    return verify_snapshot.verify(snapshot, manifest, same)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--strict-validation", action="store_true",
                         help="require native validation evidence (offscreen-clear/1 only)")
+    parser.add_argument("--override-history", nargs="+", type=Path,
+                        help="subsequent static-section snapshots, one override per publication")
     args = parser.parse_args()
     start = time.perf_counter_ns()
     stage = "manifest"
     try:
         manifest = load_manifest(args.directory)
+        if args.override_history:
+            require(manifest["profile"] == "execution-snapshot/2", "Expected a scene checkpoint")
         if manifest["profile"] == "offscreen-clear/1":
             stage = "clear"
             result = verify_clear(args.directory, manifest, args.strict_validation)
@@ -513,13 +525,18 @@ def main():
             stage = "measurement"
             result = verify_measurement(args.directory, manifest)
             passed = result["success"]
-        elif manifest["profile"] == "execution-snapshot/1":
+        elif manifest["profile"] in ("execution-snapshot/1", "execution-snapshot/2"):
             if args.strict_validation:
                 parser.error("--strict-validation applies to offscreen-clear/1 only")
             stage = "snapshot"
-            roles = (("execution", "execution.json", verify_snapshot.SCHEMA, MAX_METADATA_BYTES),)
-            snapshot = decode(inventory(args.directory, manifest, roles)["execution"])
-            result = verify_snapshot.verify(snapshot, manifest, same)
+            result = read_execution(args.directory, manifest)
+            if args.override_history:
+                reports = [result]
+                for path in args.override_history:
+                    entry = load_manifest(path)
+                    require(entry["profile"] == "execution-snapshot/2", "Expected a scene snapshot")
+                    reports.append(read_execution(path, entry))
+                result["overrideHistory"] = verify_snapshot.override_history(reports)
             # Missing deliveries at a valid cutoff are facts, not corrupted evidence.
             passed = True
         elif manifest["profile"] == "viewer-detailed/1":

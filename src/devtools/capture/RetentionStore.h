@@ -11,12 +11,14 @@ namespace origo::capture
 
     namespace detail
     {
-        // Only the host writes live holds. Credits and version lifetimes are also
-        // touched by independent readers, never by the delivery or polling path.
+        void SettleScene(SceneEvidence& scene, const Submission& row,
+                         const SceneResults* results) noexcept;
+
+        // Only the host writes live holds. Independent readers share immutable versions.
         class Retention
         {
         public:
-            Retention(uint64_t run, RetentionBudget budget);
+            Retention(uint64_t run, RetentionBudget budget, bool scenes);
             [[nodiscard]] RetentionUsage Usage() const noexcept;
             [[nodiscard]] HoldResult Hold(const EvidenceIndex& index, GraphId id,
                                           WorkRange range) noexcept;
@@ -26,8 +28,9 @@ namespace origo::capture
             void Drop(size_t version) noexcept;
             [[nodiscard]] const ExecutionSnapshot* Read(size_t version) const noexcept;
             [[nodiscard]] const Submission* Find(GraphId id) const noexcept;
-            void Update(const Submission& row,
-                        std::optional<std::span<const WorkItem>> prefix) noexcept;
+            [[nodiscard]] const SceneEvidence* Scene(GraphId id) const noexcept;
+            void Update(const Submission& row, std::optional<std::span<const WorkItem>> prefix,
+                        const SceneResults* results) noexcept;
             bool Link(GraphId id, ProfileSummary profile) noexcept;
             void ProfileThrough(uint64_t generation, uint64_t position) noexcept;
 
@@ -61,6 +64,11 @@ namespace origo::capture
             std::unique_ptr<Held[]> m_Holds;
             std::unique_ptr<Version[]> m_Versions;
             std::unique_ptr<WorkItem[]> m_Work;
+            std::unique_ptr<SceneEvidence[]> m_Scenes;
+            [[nodiscard]] size_t SceneBytes() const noexcept
+            {
+                return m_Scenes ? sizeof(SceneEvidence) : 0;
+            }
         };
     }
 }
