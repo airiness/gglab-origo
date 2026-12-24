@@ -16,8 +16,6 @@ namespace origo::capture::detail
         constexpr std::size_t kFirstImage = 3; // Receipt, recipe and native log precede the images.
         constexpr std::size_t kPlacedOffsetAlignment = 512;
         constexpr std::size_t kPlacedPitchAlignment = 256;
-        constexpr char kRecipeDigest[] =
-            "7fcac506865a7daa64e445ae8dcd7c2ae48b7c75b971dcb2ed6997de0ad9fb2e";
 
         std::uint64_t Unsigned(const Json& number)
         {
@@ -228,8 +226,8 @@ namespace origo::capture::detail
         const auto report = Parse(files[0].bytes);
         const auto recipe = Parse(files[1].bytes);
         const auto& device = report.at("device");
-        Check(Sha256(files[1].bytes) == kRecipeDigest &&
-                  report.at("recipe").at("sha256") == kRecipeDigest &&
+        Check(Sha256(files[1].bytes) == kClearRecipeDigest &&
+                  report.at("recipe").at("sha256") == kClearRecipeDigest &&
                   report.at("recipe").at("fixture") == recipe.at("fixture") &&
                   Unsigned(report.at("recipe").at("version")) == 1 &&
                   report.at("setup").dump() == recipe.at("setup").dump(),

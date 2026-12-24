@@ -178,6 +178,69 @@ archives its frozen reports, runs both readers and checks late results and rehas
 counterexamples against the original selections. Neither the library nor the CLI links
 the producer. A change to the standalone verification rules rebuilds the Python bundle.
 
+## Fixed offscreen replay recipes
+
+Use the CPU-only `origo-capture` from the build above. Neither command launches a
+host, opens a device, publishes an archive or allocates a Run ID. The input is a
+separate command-line argument. No path, executable, command or flag is taken
+from the recipe. A check reads regular, unlinked files of up to 256 KiB each.
+It never writes back to them.
+
+```powershell
+$tool = "build/archive/Release/origo-capture.exe"
+$recipes = "src/devtools/capture/recipes"
+& $tool list-cases
+& $tool check-recipe "$recipes/courtyard-replay.json" "$recipes/reverse.json"
+ctest --test-dir build/archive -C Release -R '^origo-capture-replay-recipes$' --no-tests=error --output-on-failure
+```
+
+`list-cases` returns `origo.replay-cases/1`. Each item gives an input name for
+discovery, the capabilities for its default observations and a recipe template.
+Add `conditions` to the template. Use [this example](recipes/courtyard-replay.json)
+for the field names. Its adapter is illustrative. Replace it with the actual
+identifier before checking deployment conditions. All cases currently have
+`caseVersion` 1.
+
+| Case | Fixed input | Cutoff and observations |
+|---|---|---|
+| `offscreen-clear` | [red-cyan.json](../../rhi/tests/recipes/red-cyan.json) | Two 7 × 5 color readbacks in submission order |
+| `independent-graph` | [quadrants-clear.json](recipes/quadrants-clear.json) | Two primary graphs, 97 × 61. Quadrants with Composite, then Clear without output. Graph timing and the first Clear pass |
+| `viewer-courtyard` | [reverse.json](recipes/reverse.json) | Initial and unchanged publications at 960 × 720, color and both graph records, Statistics or Detailed, capacity 8 |
+| `viewer-measurement` | [overview.json](recipes/overview.json) | Two warmup publications, then 300 measurement members at 1920 × 1080, all timings and Statistics with automatic capacity |
+
+The `origo.replay/1` template fixes the start, ordered dependency IDs, input
+SHA-256, observation choices, cutoff domain and count, and criterion. Both the
+request and the registry must match the SHA-256 of the original input bytes.
+Changing the input and recomputing the request digest cannot redefine a case.
+The JSON parser rejects duplicate fields. Unknown fields and unregistered
+versions are errors. Counts and capacities require unsigned JSON integers.
+
+- Set `conditions.backend` to `vulkan` or `d3d12`. Use a lowercase
+  `luid:<16 hex digits>` or, on Vulkan, a lowercase dashed UUID.
+  `binding` is `none` for the clear case and otherwise `VulkanMutableV1` or
+  `D3d12DirectV1` for the corresponding backend. Set `configuration` to
+  `Debug`, `Develop` or `Release`. Only `fallback: "none"` is supported.
+- `allow` can narrow the registered override list. `original` requires empty
+  `overrides`. The courtyard also accepts `observations.inspection` set to
+  `detailed` in the baseline. A `diagnostic` request can upgrade `statistics`
+  to `detailed` and requires `work-detailed`. A `variant` can change
+  `configuration` and, for the courtyard, `capacity` from 8 to another integer
+  in [0, 25]. No-op changes, mixed modes and undeclared overrides fail.
+- Optionally add `--environment FILE`. An `origo.replay-environment/1` file
+  contains only `schema`, `conditions`, `dependencies` and `capabilities`.
+  The conditions must match the resolved plan. Both name arrays must contain
+  all required IDs without duplicates. For the example above use the same
+  conditions and dependencies as in the recipe and supply `color-readback`,
+  `graph-diagnostics`, `work-statistics` and `work-detailed`.
+
+A check writes one `origo.replay-check/1` JSON object to stdout. Exit 0 returns
+the original recipe, its digest and the resolved plan. `environment` is
+`not-checked` or `matched-declaration`. Matching declarations cannot prove
+that a binary, shader, adapter or historical run is available or compatible.
+A rejection exits 1 with a code and the offending field or missing requirement.
+Bad command syntax exits 2. `execution` is always `not-started` in a check.
+The existing `inspect` and archive readers still verify recorded evidence separately.
+
 ## Measuring CPU costs
 
 Enable both Capture options and testing. Build `origo-observation-costs`

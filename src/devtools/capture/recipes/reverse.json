@@ -1,0 +1,7 @@
+{
+  "fixture": "viewer-courtyard/1",
+  "shot": "reverse",
+  "extent": [960, 720],
+  "capacity": 8,
+  "publications": ["initial", "unchanged"]
+}

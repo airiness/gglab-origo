@@ -13,6 +13,9 @@ namespace origo::capture::detail
     using Json = nlohmann::json;
     using Digest = std::array<unsigned char, 32>;
 
+    inline constexpr char kClearRecipeDigest[] =
+        "7fcac506865a7daa64e445ae8dcd7c2ae48b7c75b971dcb2ed6997de0ad9fb2e";
+
     enum class FileRole
     {
         Entry,

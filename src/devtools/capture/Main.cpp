@@ -1,7 +1,11 @@
 #include <origo/capture/Package.h>
 
+#include "Replay.h"
+
 #include <chrono>
+#include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string_view>
 
 int main(int argc, char** argv)
@@ -10,6 +14,23 @@ int main(int argc, char** argv)
     using Clock = std::chrono::steady_clock;
     try
     {
+        if (argc == 2 && std::string_view(argv[1]) == "list-cases")
+        {
+            std::cout << detail::ListReplayCases() << '\n';
+            return 0;
+        }
+        if ((argc == 4 || (argc == 6 && std::string_view(argv[4]) == "--environment")) &&
+            std::string_view(argv[1]) == "check-recipe")
+        {
+            std::optional<std::filesystem::path> environment;
+            if (argc == 6)
+            {
+                environment = argv[5];
+            }
+            const auto result = detail::CheckReplayRecipe(argv[2], argv[3], environment);
+            std::cout << result.report << '\n';
+            return result.accepted ? 0 : 1;
+        }
         const auto start = Clock::now();
         if (argc == 5 && std::string_view(argv[1]) == "pack-clear")
         {
@@ -107,7 +128,8 @@ int main(int argc, char** argv)
         }
         else
         {
-            std::cerr << "Usage: origo-capture pack-clear SOURCE RECIPE DESTINATION | "
+            std::cerr << "Usage: origo-capture list-cases | check-recipe RECIPE INPUT "
+                         "[--environment FILE] | pack-clear SOURCE RECIPE DESTINATION | "
                          "pack-measurement SOURCE.json DESTINATION | "
                          "pack-detailed SOURCE.json DESTINATION | inspect PACKAGE\n";
             return 2;

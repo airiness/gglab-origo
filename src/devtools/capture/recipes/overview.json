@@ -1,0 +1,9 @@
+{
+  "fixture": "viewer-measurement/1",
+  "shot": "overview",
+  "extent": [1920, 1080],
+  "capacity": "auto",
+  "warmup": 2,
+  "members": 300,
+  "pollInterval": 1
+}

@@ -51,7 +51,8 @@ else()
     origo_exclude_sources(tests/ObservationTests.cpp tests/SubmissionTests.cpp tests/EvidenceIndexTests.cpp tests/RetentionTests.cpp)
 endif()
 
-set(captureSources Package.cpp Clear.cpp Measurement.cpp Detailed.cpp SnapshotArchive.cpp SceneArchive.cpp SceneReview.cpp Archive.h)
+set(captureSources Package.cpp Clear.cpp Measurement.cpp Detailed.cpp SnapshotArchive.cpp SceneArchive.cpp SceneReview.cpp Archive.h
+    Replay.cpp Replay.h)
 set(captureHeader include/origo/capture/Package.h)
 if(WIN32)
     list(APPEND captureSources Win32Digest.cpp)
@@ -81,7 +82,8 @@ origo_source_tree(origo_capture_io .)
 origo_verify_interface_headers(origo_capture_io)
 set_property(TARGET origo_capture_io PROPERTY FOLDER "Engine/DevTools")
 
-add_executable(origo-capture Main.cpp)
+add_executable(origo-capture Main.cpp recipes/courtyard-replay.json recipes/reverse.json
+    recipes/overview.json recipes/quadrants-clear.json)
 target_link_libraries(origo-capture PRIVATE origo::capture_io)
 origo_set_msvc_options(origo-capture)
 origo_source_tree(origo-capture .)
@@ -150,12 +152,16 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     endif()
     add_executable(origo-capture-tests tests/PackageTests.cpp tests/check_packages.py tests/check_clear.py
         tests/check_measurement.py tests/check_handoff.py tests/check_detailed.py tests/check_detailed_gpu.py
-        tests/check_relocation.py)
+        tests/check_relocation.py tests/check_replay.py)
     target_link_libraries(origo-capture-tests PRIVATE origo::capture_io)
     origo_set_msvc_options(origo-capture-tests)
     origo_source_tree(origo-capture-tests .)
     set_property(TARGET origo-capture-tests PROPERTY FOLDER "Tests/DevTools")
     add_dependencies(origo-capture-tests origo-capture)
+    add_test(NAME origo-capture-replay-recipes
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_replay.py"
+            "$<TARGET_FILE:origo-capture>")
+    set_tests_properties(origo-capture-replay-recipes PROPERTIES LABELS "core;capture" TIMEOUT 60)
     add_test(NAME origo-capture-packages
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_packages.py"
             "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}")
