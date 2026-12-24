@@ -416,17 +416,27 @@ namespace origo::viewer
 
     void WindowCapture::Settled(const render::SceneSettlement& settlement) noexcept
     {
-        if (m_Once)
+        if (settlement.diagnostic &&
+            settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
         {
-            if (settlement.diagnostic &&
-                settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
+            // No further Work can arrive. Leave the GPU tickets isolated with their owner.
+            if (m_Once)
             {
                 m_Once->Isolate();
             }
-            else if (!settlement.cancellationPending)
+            for (auto& record : m_Records)
             {
-                m_Once->Cancelled();
+                if (record && record->publication &&
+                    record->DeliverWork(*record->publication, record->primary.id.point,
+                                        std::nullopt))
+                {
+                    Update(*record);
+                }
             }
+        }
+        else if (m_Once && !settlement.cancellationPending)
+        {
+            m_Once->Cancelled();
         }
     }
 

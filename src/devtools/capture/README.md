@@ -43,8 +43,11 @@ lifetime can use the [live evidence index](#live-evidence-index) to hold a submi
    execution calls `Isolate` without requiring a diagnostic allocation.
 3. Advance deadlines on the same monotonic clock as the deliveries. Forward
    each final Work and companion result once, including failures, even after
-   the last reader leaves. A producer retry transfers nothing. Publication
-   succeeds or fails for each requesting reader independently.
+   the last reader leaves. A producer retry transfers nothing. Each reader
+   records a failure as soon as that item arrives, even while waiting for
+   another item. Expiry and isolation mark only undelivered items as
+   `Expired` and `Unknown` respectively. Publication succeeds or fails for
+   each requesting reader independently.
 4. The producer owns physical storage. Report its last use per queue, including
    later accesses. `Retire` requires all completions, no borrowers and both
    deliveries settled. Command cancellation and device faults remain the

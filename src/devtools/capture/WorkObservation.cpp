@@ -102,12 +102,25 @@ namespace origo::capture
         return false;
     }
 
+    void WorkObservation::MarkUndelivered(WorkJob& job, Decision reason) const noexcept
+    {
+        if (m_WorkPending || job.state == JobState::Requested)
+        {
+            job.work = reason;
+        }
+        if (m_OtherPending && job.companion)
+        {
+            job.companion = reason;
+        }
+    }
+
     void WorkObservation::Expire(uint64_t now) noexcept
     {
         for (auto& job : m_Jobs)
         {
             if (Active(job) && job.demand.deadline && now >= job.demand.deadline)
             {
+                MarkUndelivered(job, Decision::Expired);
                 job.state = JobState::Expired;
             }
         }
@@ -223,14 +236,7 @@ namespace origo::capture
         {
             if (Active(job) && job.state != JobState::Ready)
             {
-                if (m_WorkPending || job.state == JobState::Requested)
-                {
-                    job.work = reason;
-                }
-                if (m_OtherPending && job.companion)
-                {
-                    job.companion = reason;
-                }
+                MarkUndelivered(job, reason);
                 job.state = JobState::Failed;
             }
         }
@@ -271,16 +277,20 @@ namespace origo::capture
     {
         for (auto& job : m_Jobs)
         {
-            if (!job.demand.reader || job.state != JobState::Waiting || m_WorkPending ||
-                (job.companion && m_OtherPending))
+            if (job.state != JobState::Waiting || m_WorkPending)
             {
                 continue;
             }
+            // Record the individual result even if the reader must wait for its companion.
             if (!m_Counts)
             {
                 job.work = Decision::Failed;
             }
-            if (!m_Counts || (Missing(job) && RequiresBoth(job)))
+            if (job.companion && m_OtherPending)
+            {
+                continue;
+            }
+            if (job.work != Decision::Granted || (Missing(job) && RequiresBoth(job)))
             {
                 job.state = JobState::Failed;
             }

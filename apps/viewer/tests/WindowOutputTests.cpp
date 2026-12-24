@@ -422,9 +422,7 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> session;
             render::ScenePollResult observations = session->CreatePollBuffer();
             WorkHistory history;
-#if ORIGO_VIEWER_CAPTURE
             WindowCapture* capture = nullptr;
-#endif
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
             std::optional<devtools::ProfileInspection> inspection;
@@ -2860,10 +2858,30 @@ namespace origo::viewer
         void CheckTerminalObservation(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
+#if ORIGO_VIEWER_CAPTURE
+            WindowCapture recorder(run.queue);
+            run.capture = &recorder;
+            run.history.SetCapture(&recorder);
+            run.output.SetCapture(&recorder);
+#endif
 #if ORIGO_VIEWER_PROFILING
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "all");
+            run.profile = std::make_unique<ViewerProfile>(
+                run.device, run.scene.GetScene(), "all", ViewerProfile::kWindowMembers,
+                ViewerProfile::kDefaultBudget, ViewerProfile::kHistoryGroups, run.capture);
 #endif
             const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
+#if ORIGO_VIEWER_CAPTURE
+            const auto& history = recorder.History();
+            std::array<capture::IndexedEvidence, 1> rows{};
+            Require(history.Browse({history.Head()}, rows).written == 1, "Missing submission");
+            const auto id = rows.front().submission.primary.id;
+            const auto hold = recorder.Hold(id);
+            const auto early = recorder.Freeze(hold.key);
+            Require(hold && early && early->row.submission.output &&
+                        early->row.submission.work == capture::Delivery::Pending &&
+                        id.point == frame.receipt.point.GetValue(),
+                    "Missing pending Work before device loss");
+#endif
             run.fixture.FailReadback(run.fixture.GetReadbackIds().front(),
                                      rhi::RhiErrorKind::DeviceLost);
             run.fixture.Complete(*frame.output.point);
@@ -2881,6 +2899,33 @@ namespace origo::viewer
                         item.outputGraph.id.point == frame.output.point->GetValue(),
                     "Terminal observation failure revoked a queued submission");
 #endif
+#if ORIGO_VIEWER_CAPTURE
+            const auto late = recorder.Freeze(hold.key);
+            const auto* live = history.Find(id);
+            Require(live && late && early->cutoff < late->cutoff &&
+                        early->row.submission == rows.front().submission &&
+                        late->row.submission == live->submission &&
+                        live->submission.work == capture::Delivery::Failed &&
+                        !live->submission.counts && live->submission.primary.id == id &&
+                        live->submission.output &&
+                        live->submission.output->id == early->row.submission.output->id &&
+                        live->submission.output->id.point == frame.output.point->GetValue(),
+                    "Terminal settlement lost a submission or changed an earlier snapshot");
+            const auto cutoff = history.Head();
+            run.Poll();
+            size_t drained = 0;
+            recorder.Drain(
+                [&](const auto& row)
+                {
+                    Require(!row.Pending() && row == late->row.submission,
+                            "Closing reported an undeliverable observation");
+                    ++drained;
+                },
+                true);
+            Require(drained == 1 && history.Head() == cutoff && !recorder.Rejected() &&
+                        recorder.Release(hold.key),
+                    "Repeated terminal settlement changed the history");
+#endif
             Require(fault.diagnostic &&
                         fault.diagnostic->kind == render::SceneSessionErrorKind::Terminal &&
                         !run.history.PendingCount() && !run.history.GetLatest() &&
@@ -2888,6 +2933,103 @@ namespace origo::viewer
                         !run.fixture.HasBackendViolations(),
                     "Device loss must abort rather than deliver the observation");
         }
+
+#if ORIGO_VIEWER_CAPTURE
+        void CheckTerminalWorkBatch(const render::SceneShaderArtifacts& shaders)
+        {
+            using capture::Decision;
+            using capture::Delivery;
+            ObservationSequence run(shaders, RejectFirst);
+            rendergraph::CapturePool pool(run.device, WindowCapture::kResourceBudget);
+            WindowCapture recorder(run.queue);
+            run.capture = &recorder;
+            run.history.SetCapture(&recorder);
+            run.output.SetCapture(&recorder);
+            auto& gpu = run.fixture;
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted, true);
+            gpu.Complete(first.receipt.point);
+
+            // Leave the first group for the same Poll that loses the device reading the second.
+            render::SceneExecution* execution = nullptr;
+            rendergraph::ExecutionObservation* output = nullptr;
+            recorder.Begin(execution, output);
+            render::GeometryWorkRequest request{};
+            const auto offer =
+                recorder.InspectWork(*run.session, *execution, first.view, request, false);
+            auto& once = recorder.StartWork(offer.target);
+            Require(once.Request({offer.target, 1, offer.bytes, 0, capture::Companion::Required}) ==
+                            Decision::Granted &&
+                        once.Seal(offer, 0, Decision::Granted),
+                    "Missing combined observation");
+            request.inspection = render::GeometryWorkInspection::Detailed;
+            const auto resource =
+                recorder.PrepareResource(render::WorkCaptureTarget::CountsAroundAppend, pool);
+            const auto before = gpu.GetReadbackIds().size();
+            {
+                auto frame = Take(run.session->SubmitView(
+                    {.view = first.view, .geometryWork = request, .workCapture = resource},
+                    execution));
+                recorder.ReceiveResource(frame, request);
+                Require(recorder.Submitted(frame, *execution) && once.Bound(),
+                        "Missing submitted Work");
+                recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);
+                run.history.Track(frame, first.view, request);
+                // Detailed reads diagnostics first, before validating any of the arrays.
+                constexpr size_t kDiagnostics = 4;
+                Require(gpu.GetReadbackIds().size() > before + kDiagnostics,
+                        "Missing Detailed diagnostics readback");
+                gpu.FailReadback(gpu.GetReadbackIds()[before + kDiagnostics],
+                                 rhi::RhiErrorKind::DeviceLost);
+                gpu.Complete(frame.publication.point);
+            }
+            const auto id = *once.Bound();
+            const auto hold = recorder.Hold(id);
+            const auto early = recorder.Freeze(hold.key);
+            Require(hold && early && early->scene && early->scene->resource == Delivery::Pending,
+                    "Missing pending companion");
+            bool rejected = false;
+            try
+            {
+                run.Poll();
+            }
+            catch (const std::runtime_error& error)
+            {
+                rejected = std::string_view(error.what()) == "Rejected first observation";
+            }
+            const auto closed = run.session->Close();
+            const auto late = recorder.Freeze(hold.key);
+            const auto* scene = recorder.History().Scene(id);
+            Require(rejected && !run.history.PendingCount() && late && late->scene && scene &&
+                        early->scene->resource == Delivery::Pending &&
+                        scene->resource == Delivery::Failed &&
+                        late->scene->resource == Delivery::Failed &&
+                        late->row.submission.work == Delivery::Failed &&
+                        once.State() == capture::BatchState::Isolated &&
+                        !once.Retire({id.point}, false) && !recorder.LastResource() &&
+                        !recorder.CanStartWork() && recorder.Release(hold.key),
+                    "Terminal Work left pending evidence or recycled the companion");
+            size_t drained = 0;
+            recorder.Drain(
+                [&](const auto& row)
+                {
+                    if (row.primary.id.point == first.receipt.point.GetValue())
+                    {
+                        Require(row.work == Delivery::Available &&
+                                    row.counts == capture::WorkCounts{25, 0},
+                                "Terminal settlement lost the delivered prefix");
+                    }
+                    else
+                    {
+                        Require(row == late->row.submission, "Wrong failed observation");
+                    }
+                    ++drained;
+                });
+            Require(drained == 2 && !recorder.Rejected() && closed.canDestroy &&
+                        closed.status == render::SceneCloseStatus::Faulted &&
+                        !gpu.HasBackendViolations(),
+                    "Terminal batch failed to drain");
+        }
+#endif
     }
 
     void CheckWindowSettlement(const render::SceneShaderArtifacts& shaders)
@@ -3306,6 +3448,9 @@ try
         }
     }
     origo::viewer::CheckTerminalObservation(shaders.GetArtifacts());
+#if ORIGO_VIEWER_CAPTURE
+    origo::viewer::CheckTerminalWorkBatch(shaders.GetArtifacts());
+#endif
     std::cout << "Viewer scene and output submissions settled independently\n";
     return 0;
 }

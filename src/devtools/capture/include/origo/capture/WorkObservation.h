@@ -151,6 +151,7 @@ namespace origo::capture
 
     private:
         void Settle() noexcept;
+        void MarkUndelivered(WorkJob& job, Decision reason) const noexcept;
         void Fail(Decision reason) noexcept;
         WorkTarget m_Target;
         std::array<WorkJob, 8> m_Jobs{};

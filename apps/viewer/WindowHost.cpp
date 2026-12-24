@@ -868,15 +868,7 @@ namespace origo::viewer
                     }
 #endif
                 };
-                auto settlement =
-                    PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
-#if ORIGO_VIEWER_CAPTURE
-                if (m_Capture)
-                {
-                    m_Capture->Settled(settlement);
-                }
-#endif
-                return settlement;
+                return PollObservations(*m_Session, m_Observations, &m_History, receive, observe);
             }
 
             void Close(std::exception_ptr& failure)

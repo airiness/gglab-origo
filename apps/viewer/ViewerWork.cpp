@@ -171,6 +171,14 @@ namespace origo::viewer
                 }
             }
         }
+#if ORIGO_VIEWER_CAPTURE
+        // A terminal batch can still deliver a valid prefix. Settle the rest before
+        // propagating any observer or validation error from this batch.
+        if (m_Capture)
+        {
+            m_Capture->Settled(settlement);
+        }
+#endif
         if (settlement.diagnostic &&
             settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
         {

@@ -112,6 +112,12 @@ markers and one resolve. A failed timestamp read affects only its reader.
 The test backend also reports uncertain execution after enqueue while allocating
 a diagnostic fails. Work, timing and the two counts copies must stay isolated.
 
+The device-loss cases freeze a held submission before and after a failed Work
+readback. The first snapshot stays pending. The live record and the later
+snapshot report failure with the original submission and output identities.
+When the second readback group fails, the first group's result must survive
+even if a validation callback throws. Both Append tickets remain isolated.
+
 For command attribution, compare Statistics capacities 8 and 9 at identical
 dispatch dimensions, then select the two 32-triangle caps of the same cylinder.
 The captured first indices must be 192 and 288. The test changes just the

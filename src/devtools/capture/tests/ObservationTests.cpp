@@ -155,6 +155,52 @@ namespace
             "truncated result was accepted or replaced");
     }
 
+    void CheckDeliveryOrder()
+    {
+        using enum Decision;
+        constexpr LastUse kCompleted{kGraph.point};
+        for (bool workFirst : {true, false})
+        {
+            WorkObservation batch(kView);
+            Require(batch.Request(kReader) == Granted && batch.Request(kBoth) == Granted &&
+                        batch.Seal(kDetailed, 0, Granted) && batch.Submitted(kGraph),
+                    "shared delivery setup");
+            const auto& single = *batch.Find(kReader.reader);
+            const auto& both = *batch.Find(kBoth.reader);
+            Require(workFirst ? batch.Work(kGraph, std::nullopt, {}, 1)
+                              : batch.Other(kGraph, false, 1),
+                    "first delivery failed");
+            Require(both.state == JobState::Waiting &&
+                        (workFirst ? both.work == Failed : both.companion == Failed) &&
+                        single.state == (workFirst ? JobState::Failed : JobState::Waiting) &&
+                        !batch.Retire(kCompleted, false),
+                    "first failure was hidden while waiting for the other delivery");
+            batch.Isolate();
+            Require(both.state == JobState::Failed && both.work == (workFirst ? Failed : Unknown) &&
+                        both.companion == (workFirst ? Unknown : Failed) &&
+                        single.state == JobState::Failed && single.work == both.work &&
+                        !single.companion && !batch.Other(kGraph, true, 2) &&
+                        !batch.Work(kGraph, WorkCounts{}, {}, 2) &&
+                        !batch.Retire(kCompleted, false),
+                    "isolation lost a known result or released an uncertain batch");
+        }
+
+        WorkObservation late(kView);
+        auto expiring = kBoth;
+        expiring.deadline = 2;
+        Require(late.Request(expiring) == Granted && late.Seal(kDetailed, 0, Granted) &&
+                    late.Submitted(kGraph) && late.Work(kGraph, std::nullopt, {}, 1),
+                "late companion setup");
+        const auto& job = *late.Find(expiring.reader);
+        late.Expire(expiring.deadline);
+        Require(job.state == JobState::Expired && job.work == Failed && job.companion == Expired &&
+                    !late.Retire(kCompleted, false) && late.Other(kGraph, true, 3) &&
+                    job.state == JobState::Expired && job.work == Failed &&
+                    job.companion == Expired && late.Retire(kCompleted, false) &&
+                    !late.Retire(kCompleted, false),
+                "expiry or late delivery rewrote the failure or retired the batch twice");
+    }
+
     void CheckFaults()
     {
         for (bool unknown : {false, true})
@@ -196,6 +242,7 @@ try
     CheckReaders();
     CheckFallback();
     CheckWithdrawals();
+    CheckDeliveryOrder();
     CheckFaults();
     return 0;
 }
