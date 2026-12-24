@@ -13,6 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tools/capture"), str(ROOT)]
 import replay
+from tools.d3d12_diagnostics import CLEAR_VALUE_WARNING
 
 CLEAR = "offscreen-clear"
 GRAPH = "independent-graph"
@@ -40,9 +41,67 @@ def compare(tool, left, right, output, expected, *options):
         ref = report[side]
         require(ref["source"] == str(path) and
                 ref["files"]["replay.json"] == replay.digest(path / "replay.json"), side)
+        if ref["review"] == "read":
+            require(ref["strictValidation"] is (ref["validation"]["status"] == "passed") and
+                    ref["conditions"]["validation"] == ref["validation"]["mode"], "Unverified validation mode")
         for entry in ref["packages"]:
             require(entry["manifestSha256"] == replay.digest(path / entry["path"] / "manifest.json"), side)
     return report
+
+
+def check_replay_conflicts(tool, reference, repeat, out):
+    original = json.loads((repeat / "replay.json").read_bytes())
+
+    def reject(label, *, native=None, **changes):
+        candidate = out / label / "candidate"
+        shutil.copytree(repeat, candidate)
+        if native is not None:
+            log = candidate / "native.log"
+            log.write_bytes(native)
+            changes["log"] = dict(original["log"], sha256=replay.digest(log))
+        (candidate / "replay.json").write_bytes(json.dumps(dict(original, **changes)).encode())
+        result = compare(tool, reference, candidate, out / label / "comparison", 1)
+        require(result["right"]["review"] == "invalid" and not result["questions"], label)
+        return result["right"]
+
+    if original["case"] == GRAPH:
+        actual = original["actual"]
+        device = dict(actual["device"], driver={"version": "changed"})
+        changed = reject("driver", actual=dict(actual, device=device))
+        require("native actual" in changed["diagnostic"], "Driver conflict missed in native log")
+        deployment = dict(original["deployment"])
+        del deployment["graph"]
+        missing = reject("deployment", deployment=deployment)
+        require("replay.json#/deployment/graph" in missing["missing"], "Missing graph host not identified")
+
+    # Preserve the recorded status while contradicting the actual native evidence.
+    evidence = dict(original["validation"])
+    if evidence["mode"] == "sync":
+        evidence["observedDeviceLayers"] = []
+    elif evidence["mode"] == "debug-layer":
+        evidence["observedMessageCounts"] = dict(evidence["observedMessageCounts"], device=[False])
+    else:
+        evidence["status"] = "passed"
+    reject("summary", validation=evidence)
+    reject("request", strictValidation=not original["strictValidation"])
+    reject("request-type", strictValidation=int(original["strictValidation"]))
+    if original["case"] == CLEAR:
+        return
+    reject("settings", validationSettings={**original["validationSettings"], "unexpected": "1"})
+    # A matching digest cannot make a native failure into a successful validation.
+    raw = (repeat / "native.log").read_bytes()
+    vulkan = original["conditions"]["backend"] == "vulkan"
+    if original["strictValidation"]:
+        marker = b"VK_LAYER_KHRONOS_validation" if vulkan else b"ORIGO_D3D12_VALIDATION device checked"
+        require(marker in raw, "Missing native validation evidence in control")
+        reject("no-proof", native=raw.replace(marker, b"removed"))
+    if vulkan:
+        diagnostic = b"Validation Error: unexpected access"
+    elif original["strictValidation"]:
+        diagnostic = f"ORIGO_D3D12_VALIDATION device allowed warning {CLEAR_VALUE_WARNING} clear value".encode()
+    else:
+        diagnostic = b"GPU completion unconfirmed"
+    reject("native", native=raw + b"\n" + diagnostic + b"\n")
 
 
 def request(cases, case, api, adapter, config):
@@ -271,6 +330,7 @@ def hardware(args, out, cases, inventory, paths):
 
         pair = compare(paths["tool"], out / name, out / (name + "-repeat"), out / (name + "-pair"), 0)
         require(pair["status"] == "equivalent" and pair["left"]["run"] != pair["right"]["run"], name)
+        check_replay_conflicts(paths["tool"], out / name, out / (name + "-repeat"), out / (name + "-conflicts"))
         if name == GRAPH:
             require(pair["questions"]["graph"]["topology"] ==
                     [["quadrants", "primary"], ["quadrants", "output"], ["clear", "primary"]], name)

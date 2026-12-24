@@ -136,6 +136,40 @@ class Comparison(unittest.TestCase):
         self.assertEqual(a["business"], b["business"])
         self.assertNotEqual(a["observation"], b["observation"])
 
+    def test_measurement_work_follows_local_operation_order(self):
+        from comparison_rules import compare_work
+        from comparison_sources import Side
+
+        # Isolate attribution after verification. Full courtyard windows normally
+        # have identical counters, which would hide a swap between members.
+        def member(operation, count):
+            graph = dict(point="1", state="available")
+            work = (dict(state="read-failed") if count is None else
+                    dict(state="available", requested=count, effective=count, dropped=0, overflow=0))
+            return dict(operation=str(operation), sequence=str(operation), sceneGraph=graph,
+                        outputGraph=graph, work=work)
+
+        def window(members):
+            side = Side(self.root)
+            header = dict.fromkeys(("warmup", "target", "anchor", "requireOutputTime", "deadlineMs",
+                                    "requireSceneTime", "requireWork", "dictionary", "budgetBytes",
+                                    "cpuClock", "collectionClock", "maxAttempts"))
+            header.update(device={}, mode="all", workload=dict(event="courtyard-benchmark", shot="overview",
+                          extent=[1920, 1080], capacity=25, inspection="Statistics"))
+            verdict = dict(members=len(members), targetMembers=len(members), memberSetSha256="", cutoff="1",
+                           stop="complete")
+            side.measured(verdict, dict(header=header, members=members))
+            return side
+
+        left = window([member(2, 7), member(10, None), member(21, 9)])
+        right = window([member(120, None), member(300, 8), member(40, 7)])
+        events = compare_work(left, right, False)["events"]
+        self.assertEqual([events[str(i)]["status"] for i in (1, 2, 3)],
+                         ["equivalent", "insufficient", "different"])
+        self.assertEqual(events["3"]["right"]["effectiveCount"], 8)
+        self.assertEqual(right.ref["window"]["missing"], [
+            dict(index=0, member=2, operation="120", role="work", state="read-failed")])
+
 
 if __name__ == "__main__":
     BUNDLE = Path(sys.argv.pop()).resolve()

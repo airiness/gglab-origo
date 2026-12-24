@@ -393,6 +393,17 @@ to counts and Work, or explicitly requested resources. It cannot recover the
 old host's missing input history. Two standalone Detailed packages compare
 their selected views directly.
 
+For a standalone measurement package, the comparator orders members by numeric
+Operation within that Run. It compares Work by the resulting one-based member
+number. Missing evidence records both this number and the zero-based `index`
+in the original `measurement.json` array.
+
+For a successful replay, `strictValidation` records the request. The comparator
+checks the settings and validation summary against the native log or the
+verified clear receipt. The `validation` condition reports the checked mode
+(`sync`, `debug-layer` or `not-required`). A contradictory summary invalidates
+the source. An absent clear package leaves the mode unknown.
+
 `comparison.json` records the left reference, right candidate, recipe and
 deployment conditions, raw file and manifest digests, Run and submission
 locators, producer checks, comparison rules, thresholds and reproduction

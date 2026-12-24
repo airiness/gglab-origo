@@ -6,14 +6,16 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+from d3d12_diagnostics import D3D12_DEBUG_ENV
 from graph_receipts import verify_graphs
 from replay import collect
 import run_courtyard_capture as courtyard
 from verify_package import (CLEAR_FILES, HEIGHT, MAX_METADATA_BYTES, MAX_PAYLOAD_BYTES, NPY, WIDTH,
-                            decode, digest, inventory, load_manifest, not_reparse_point, read,
+                            check_validation, decode, digest, inventory, load_manifest, not_reparse_point, read,
                             read_execution, require, same, verify_clear, verify_detailed,
                             verify_measurement)
 import viewer_receipts
+from vulkan_layers import layer_settings
 
 
 def directory(path):
@@ -65,6 +67,14 @@ def device(info):
     return dict(backend=info.get("backendKind", info.get("backend")), adapter=identity,
                 driver=adapter.get("driver") or adapter.get("details", {}).get("driverVersion"),
                 configuration=info.get("configuration"), binding=info.get("binding"))
+
+
+def validation_settings(case, backend, strict):
+    if case == "viewer-measurement" and not strict:
+        return {"VK_LOADER_LAYERS_DISABLE": "~all~", D3D12_DEBUG_ENV: "0"}
+    if backend == "d3d12":
+        return {D3D12_DEBUG_ENV: "1" if strict else "0"}
+    return layer_settings("sync") if strict else {}
 
 
 class Side:
@@ -177,8 +187,11 @@ class Side:
             self.conditions["input"] = result["inputSha256"]
         self.ref.update(declaredInput=recipe["inputSha256"], mode=recipe["mode"], overrides=recipe["overrides"], original=recipe["conditions"],
                         effective=plan["conditions"], cutoff=recipe["cutoff"], parameters=plan["parameters"])
+        strict = result["strictValidation"]
+        require(type(strict) is bool, "Invalid strict validation request")
+        self.ref["strictValidation"] = strict
         self.conditions.update(start=recipe["start"], version=recipe["caseVersion"],
-                               observations=plan["observations"], validation=result["strictValidation"])
+                               observations=plan["observations"], validation=None)
         params = plan["parameters"]
         self.conditions.update(extent=params["setup"]["resolution"] if self.case == "offscreen-clear"
                                else params["extent"], fixture=params["fixture"], criterion=recipe["criterion"])
@@ -193,10 +206,14 @@ class Side:
             required.update(("graph", "composite") if self.case == "independent-graph" else ("clear",))
         if plan["conditions"]["backend"] == "d3d12":
             required.add("agility")
-            if result["strictValidation"]:
+            if strict:
                 required.add("debugLayer")
-        require(required <= deployed.keys() and all(v["actualSha256"] == v["sha256"] and
-                len(bytes.fromhex(v["sha256"])) == 32 for v in deployed.values()), "Deployment mismatch")
+        missing = sorted(required - deployed.keys())
+        if missing:
+            self.ref["missing"].extend("replay.json#/deployment/" + key for key in missing)
+            raise ValueError("Missing required deployment entries: " + ", ".join(missing))
+        require(all(v["actualSha256"] == v["sha256"] and len(bytes.fromhex(v["sha256"])) == 32
+                    for v in deployed.values()), "Deployment mismatch")
         self.conditions["deployment"] = {k: v["sha256"] for k, v in deployed.items()
                                          if k not in ("tool", "reader", "debugLayer")}
         selected = result["actual"]
@@ -213,29 +230,37 @@ class Side:
         self.conditions["replayMode"] = recipe["mode"]
         self.ref["actual"] = selected
         self.ref["deployment"] = deployed
-        self.ref["validation"] = result["validation"]
-        if result["strictValidation"]:
-            same(result["validation"]["status"], "passed", "validation")
+        validation = result["validation"]
+        same(validation["status"], "passed" if strict else "not-checked", "validation request")
+        backend = expected["backend"]
+        settings = validation_settings(self.case, backend, strict)
         if self.case == "offscreen-clear":
             same(len(result["packages"]), 1, "clear package count")
             item = self.linked(result, "package", "offscreen-clear/1")
-            if item:
-                verdict, files = item
-                self.clear(verdict, files)
-                same(decode(files["receipt"])["device"], dev, "clear device")
-                same(digest(files["native"]), result["log"]["sha256"], "clear host log")
-                self.native_receipts(result, files["native"].decode(errors="replace"), False)
-                same(decode(files["receipt"])["build"]["sha256"], deployed["clear"]["sha256"],
-                     "clear host deployment")
-            return
-        same(result["log"]["path"], "native.log", "native log path")
-        text = self.file("native.log", result["log"]["sha256"], MAX_PAYLOAD_BYTES).decode(errors="replace")
-        if self.case == "independent-graph":
-            self.independent(result, text)
-        elif self.case in ("viewer-courtyard", "viewer-measurement"):
-            self.viewer(result, text, plan)
+            if not item:
+                return
+            verdict, files = item
+            receipt = self.clear(verdict, files)
+            same(receipt["device"], dev, "clear device")
+            same(receipt["loader"]["environment"], settings, "clear validation settings")
+            same(validation, receipt["validation"], "clear validation")
+            same(result["log"]["path"], "source/" + receipt["loader"]["log"], "clear log path")
+            same(digest(files["native"]), result["log"]["sha256"], "clear host log")
+            self.native_receipts(result, files["native"].decode(errors="replace"), False)
+            same(receipt["build"]["sha256"], deployed["clear"]["sha256"], "clear host deployment")
         else:
-            raise ValueError("Unregistered replay case")
+            same(result["log"]["path"], "native.log", "native log path")
+            text = self.file("native.log", result["log"]["sha256"], MAX_PAYLOAD_BYTES).decode(errors="replace")
+            same(result["validationSettings"], settings, "validation settings")
+            check_validation(backend, text, validation, strict=strict, clear=False)
+            if self.case == "independent-graph":
+                self.independent(result, text)
+            elif self.case in ("viewer-courtyard", "viewer-measurement"):
+                self.viewer(result, text, plan)
+            else:
+                raise ValueError("Unregistered replay case")
+        self.ref["validation"] = validation
+        self.conditions["validation"] = validation["mode"]
 
     def linked(self, result, name, profile):
         entry, = [e for e in result["packages"] if e["path"] == name]
@@ -266,6 +291,7 @@ class Side:
         if not verdict["pixelsPassed"]:
             self.content_errors["image"] = "Clear reference mismatch"
         self.topology = ["red", "cyan"]
+        return source
 
     def native_receipts(self, result, text, graph):
         observed = dict(run=None, submissions=[])
@@ -386,17 +412,21 @@ class Side:
                                              "cpuClock", "collectionClock", "maxAttempts")})
         self.ref["window"] = {k: verdict[k] for k in ("members", "memberSetSha256", "cutoff", "stop")}
         self.ref["window"]["selector"] = "measurement.json#/members"
-        self.ref["window"]["missing"] = [
-            dict(index=i, operation=m["operation"], role=role, state=m[role]["state"])
-            for i, m in enumerate(data["members"]) for role in ("sceneGraph", "outputGraph", "work")
-            if m[role]["state"] != "available"]
-        if not self.ref["steps"]:
-            self.ref["steps"] = [dict(member=i+1, operation=m["operation"], publication=m["sequence"],
-                                      primary=m["sceneGraph"]["point"], output=m["outputGraph"]["point"])
-                                 for i, m in enumerate(data["members"])]
-        for index, member in enumerate(data["members"], 1):
+        missing = self.ref["window"]["missing"] = []
+        standalone = not self.ref["steps"]
+        # Operation orders this Run only. Keep the raw array index for locating missing evidence.
+        ordered = sorted(enumerate(data["members"]), key=lambda item: int(item[1]["operation"]))
+        for ordinal, (index, member) in enumerate(ordered, 1):
+            if standalone:
+                self.ref["steps"].append(dict(member=ordinal, operation=member["operation"],
+                                              publication=member["sequence"], primary=member["sceneGraph"]["point"],
+                                              output=member["outputGraph"]["point"]))
+            for role in ("sceneGraph", "outputGraph", "work"):
+                if member[role]["state"] != "available":
+                    missing.append(dict(index=index, member=ordinal, operation=member["operation"],
+                                        role=role, state=member[role]["state"]))
             w = member["work"]
             if w["state"] == "available":
-                self.work[str(index)] = (dict(requestedCount=w["requested"], effectiveCount=w["effective"],
-                                              droppedCount=w["dropped"], overflow=w["overflow"],
-                                              capacity=workload["capacity"]), False)
+                self.work[str(ordinal)] = (dict(requestedCount=w["requested"], effectiveCount=w["effective"],
+                                                droppedCount=w["dropped"], overflow=w["overflow"],
+                                                capacity=workload["capacity"]), False)

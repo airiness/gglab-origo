@@ -201,18 +201,24 @@ def check_source(report, recipe, text, strict):
     for group, field in (("runtime", "instanceBackend"), ("detail", "backend"), ("driver", "driver")):
         same(device.get(field, {}), details[group], field)
     same(report["loader"]["log"], "loader.log" if backend == "vulkan" else "d3d12.log", "native log")
+    check_validation(backend, text, report["validation"], strict=strict, clear=True)
+    return native[-2:]
+
+
+def check_validation(backend, text, validation, *, strict, clear):
     check_teardown(text)
-    validation = report["validation"]
     if validation == {"mode": "not-required", "status": "not-checked"}:
         require(not strict, "Strict validation evidence required")
         if backend == "vulkan":
             check_diagnostics(text)
+        return
+    if backend == "vulkan":
+        observed = dict(mode="sync", status="passed", observedDeviceLayers=check_layers(text, "sync"))
     else:
-        observed = (dict(mode="sync", status="passed", observedDeviceLayers=check_layers(text, "sync"))
-                    if backend == "vulkan" else d3d12_evidence(text))
-        require(observed["status"] == "passed", "Native validation failed")
-        same(validation, observed, "native validation")
-    return native[-2:]
+        # Only the clear fixture allows the optimized clear value warning.
+        observed = d3d12_evidence(text) if clear else d3d12_evidence(text, allowed_warnings=())
+    require(observed["status"] == "passed", observed.get("error", "Native validation failed"))
+    same(validation, observed, "native validation")
 
 
 def pixels(data, record, backend, index, point, offset, pitch, alignment):

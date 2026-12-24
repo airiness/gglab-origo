@@ -12,7 +12,8 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_replay_run import MISSING, ROOT, compare, invoke, launch, replay, request, require, source
+from check_replay_run import (MISSING, ROOT, check_replay_conflicts, compare, invoke, launch,
+                              replay, request, require, source)
 
 sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 import viewer_receipts
@@ -85,6 +86,37 @@ def progress_checks(out, measurement):
     change(cancelled, "step", 1)
     change(cancelled["primary"], "point", 3)
     change(cancelled, "decision", "terminal")
+
+
+def compare_reordered_window(tool, out):
+    def repack_and_compare(doc, name, expected):
+        source, archive = out / (name + ".json"), out / name
+        source.write_bytes(json.dumps(doc).encode())
+        invoke([tool, "pack-measurement", source, archive])
+        dest = out / ("compare-" + name)
+        invoke([sys.executable, "-B", "-I", "-S", tool.with_name("capture-compare.pyz"),
+                archive, out / "measurement-repeat/measurement", "--question", "counts", "--output", dest],
+               expected)
+        return json.loads((dest / "comparison.json").read_bytes())
+
+    original = out / "measurement"
+    replay_result = json.loads((original / "replay.json").read_bytes())
+    expected = [(a["operation"], a["publication"]["sequence"]) for a in replay_result["attempts"]
+                if a["decision"] == "published" and not a["warmup"]]
+    doc = json.loads((original / "measurement/measurement.json").read_bytes())
+    doc["members"].reverse()
+    report = repack_and_compare(doc, "reversed", 0)
+    left = report["left"]
+    require(left["window"]["memberSetSha256"] == replay_result["progress"]["memberSetSha256"]
+            and [(s["operation"], s["publication"]) for s in left["steps"]] == expected
+            and report["questions"]["counts"]["status"] == "equivalent",
+            "Repacking changed the frozen window or its publication order")
+    # Keep the effective total and the member identities, but invent an extra dropped request.
+    work = doc["members"][-1]["work"]
+    work.update(requested=work["requested"] + 1, dropped=1, overflow=1)
+    changed = repack_and_compare(doc, "changed-work", 1)
+    require(changed["left"]["review"] == "invalid" and changed["left"]["diagnostic"] == "wrong work",
+            "Accepted impossible courtyard Work after repacking")
 
 
 def failed_write(args, out, viewer):
@@ -164,6 +196,7 @@ def check(args, out):
     repeat = pair("original", "repeat", 4)
     require(repeat["alignment"]["status"] == repeat["counts"]["status"] == "equivalent"
             and repeat["work"]["status"] == "insufficient", "Statistics mistaken for Detailed")
+    check_replay_conflicts(paths["tool"], out / "original", out / "repeat", out / "conflicts")
     zero = pair("original", "zero", 3)
     require(zero["counts"]["status"] == "different" and zero["image"]["status"] == "equivalent",
             "Changed capacity undetected")
@@ -186,11 +219,17 @@ def check(args, out):
     limited = pair("original", "partial", 4)
     require(limited["alignment"]["status"] == "insufficient" and limited["counts"]["status"] == "equivalent",
             "Lost input did not narrow scope")
+    other = out / "partial-original"
+    shutil.copytree(out / "original", other)
+    (other / "input.json").unlink()
+    both = compare(paths["tool"], other, partial, out / "compare-missing-inputs", 4, "--question", "alignment")
+    require("input" in both["questions"]["alignment"]["fields"], "Two missing inputs mistaken for a match")
     if inventory["measurement"]:
         measured = pair("measurement", "measurement-repeat", 4)
         performance = measured["performance"]
         require(performance["improvement"] is None and performance["status"] == "insufficient"
                 and all(item["members"] == 300 for item in performance["coverage"]), "Unpaired performance")
+        compare_reordered_window(paths["tool"], out)
 
     absent = launch(args.bundle, request(cases, COURTYARD, api, MISSING, config),
                     out / "absent", "host", args.strict_validation)
