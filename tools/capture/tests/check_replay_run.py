@@ -82,8 +82,24 @@ def launch(bundle, recipe, out, stage="complete", strict=False, env=None, input_
     return report
 
 
-def contracts(args, out, cases, inventory):
+def relocation_plan(root, bundle, files):
+    # External runtime directories can be siblings or ancestors of the build. Keep the
+    # original bundle intact and give every relative path enough room under a fresh root.
+    paths = {key: Path(item["path"]) for key, item in files.items()}
+    depth = max(path.parts.count("..") for path in paths.values())
+    if depth >= len(bundle.parents) or any(path.anchor for path in paths.values()):
+        raise SystemExit("Replay relocation requires paths relative to the bundle on one drive")
+    directory = root / bundle.parent.relative_to(bundle.parents[depth])
+    targets = {key: (directory / path).resolve() for key, path in paths.items()}
+    if any(root not in path.parents for path in targets.values()):
+        raise SystemExit("Replay deployment escapes the relocation directory")
+    return directory / bundle.name, targets
+
+
+def contracts(args, out, cases, inventory, paths):
     bundle = args.bundle
+    root = out / "relocated"
+    moved, targets = relocation_plan(root, bundle, inventory["files"])
     api = inventory["backends"][0]
     config = inventory["configuration"]
     recipe = request(cases, CLEAR, api, MISSING, config)
@@ -102,14 +118,13 @@ def contracts(args, out, cases, inventory):
     require(not (out / "replay.json").exists() and not target.exists(), "Overwrote an existing run")
 
     # A relocated build is incomplete, then contains a wrong image. Never alter the real deployment.
-    copy = out / "relocated"
-    copy.mkdir()
-    moved = Path(shutil.copyfile(bundle, copy / bundle.name))
+    root.mkdir()
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(bundle, moved)
     for key in ("tool", "reader", "clear", "graph", "composite", "agility"):
         if key not in inventory["files"]:
             continue
-        relative = Path(inventory["files"][key]["path"])
-        dest = copy / relative
+        dest = targets[key]
         dest.parent.mkdir(parents=True, exist_ok=True)
         if key in ("clear", "composite", "agility"):
             case = GRAPH if key == "composite" else CLEAR
@@ -120,16 +135,16 @@ def contracts(args, out, cases, inventory):
                 if label == "changed":
                     dest.write_bytes(b"unrelated file")
                 failure = launch(moved, probe, out / (key + "-" + label), "deployment")
-                require(key in failure["error"], failure)
-        shutil.copyfile(bundle.parent / relative, dest)
+                reason = "Missing or linked deployment" if label == "missing" else "Deployment digest mismatch"
+                require(failure["error"] == f"{reason}: {key}", failure)
+        shutil.copy(paths[key], dest)
 
     if "viewer" in inventory["files"]:
         # Use the same incomplete copy to reject a missing camera host, an altered scene
         # shader and a missing Detailed program before selecting any device.
         probe = request(cases, "viewer-courtyard", api, MISSING, config)
         for key in ["viewer"] + inventory["scene"] + inventory["detailed"]:
-            relative = Path(inventory["files"][key]["path"])
-            dest = copy / relative
+            dest = targets[key]
             dest.parent.mkdir(parents=True, exist_ok=True)
             if key in ("viewer", "Geometry", "ConsumeWork"):
                 current = probe
@@ -139,7 +154,7 @@ def contracts(args, out, cases, inventory):
                     current = dict(probe, mode="diagnostic", overrides=dict(inspection="detailed"))
                 failure = launch(moved, current, out / ("unavailable-" + key), "deployment")
                 require(key in failure["error"], failure)
-            shutil.copyfile(bundle.parent / relative, dest)
+            shutil.copy(paths[key], dest)
 
     # A submission can survive a failed wait. Never turn the prefix into a completion.
     lines = ("ORIGO_READBACK device vulkan Develop 00000000-0000-0000-0000-000000000001 - test\n"
@@ -291,7 +306,7 @@ def check(args, out):
     registry = json.loads(invoke([paths["tool"], "list-cases"]))
     cases = {case["template"]["case"]: case for case in registry["cases"]}
     if args.contracts:
-        contracts(args, out, cases, inventory)
+        contracts(args, out, cases, inventory, paths)
     else:
         hardware(args, out, cases, inventory, paths)
 

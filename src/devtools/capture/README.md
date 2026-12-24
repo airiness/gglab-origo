@@ -249,6 +249,18 @@ For the independent graph, also enable Capture, RenderGraph and the shader
 compiler with a compatible shader profile. Profiling is optional. Offline builds
 with both backends disabled keep the reader and recipe checker.
 
+Controlled replay requires `Debug`, `Develop` or `Release`. For a single-config
+generator set `CMAKE_BUILD_TYPE` explicitly. Other configurations omit the
+replay bundle and its host tests. Offline recipe checks remain available.
+An external runtime directory may be outside the build tree. On Windows keep
+all deployed files on the same drive as the bundle so their paths stay relative.
+
+Run `ctest --test-dir <build> -C <config> -R '^origo-capture-replay-(contracts|layout)$' --output-on-failure --no-tests=error`
+to check deployment without starting a GPU host. The layout test moves a
+bundle with sibling and external files into an isolated directory, checks
+the executable permissions and verifies that the source files and an
+outside sentinel are unchanged.
+
 The following PowerShell 7 example uses Vulkan and a fresh output directory.
 Select a UUID or LUID from the adapter listing on the target machine. Use
 lowercase hex digits and prefix a LUID with `luid:`.

@@ -14,7 +14,12 @@ def build(args):
     files = {}
 
     def register(key, path):
-        files[key] = {"path": os.path.relpath(path, args.output.parent).replace(os.sep, "/"),
+        try:
+            relative = os.path.relpath(path, args.output.parent)
+        except ValueError as error:
+            raise SystemExit(f"Replay deployment requires {key} and the bundle on the same drive: "
+                             f"{error}") from None
+        files[key] = {"path": relative.replace(os.sep, "/"),
                       "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
     register("tool", args.tool)
