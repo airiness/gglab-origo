@@ -175,6 +175,29 @@ namespace origo::capture
                    { return job.state == JobState::Waiting && !RequiresBoth(job); });
     }
 
+    bool WorkObservation::RejectWork(Decision reason) noexcept
+    {
+        if (m_State != BatchState::Recording || m_Submits || reason == Decision::Granted)
+        {
+            return false;
+        }
+        for (auto& job : m_Jobs)
+        {
+            if (job.state == JobState::Waiting)
+            {
+                job.work = reason;
+                if (job.companion == Decision::Granted)
+                {
+                    job.companion = Decision::Cancelled;
+                }
+                job.state = JobState::Rejected;
+            }
+        }
+        m_WorkPending = m_OtherPending = false;
+        m_State = BatchState::Released;
+        return true;
+    }
+
     bool WorkObservation::RejectCompanion(Decision reason) noexcept
     {
         if (m_State != BatchState::Recording || !m_OtherPending || m_Submits ||

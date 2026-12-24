@@ -261,8 +261,11 @@ namespace origo::render::detail
                         device.GetMaxBufferSize()))};
                 const auto sources = work.AddComputePasses(frame.graph, frame.imports, frame.passes,
                                                            prepared, std::nullopt);
-                Check(work.AddReadbackPasses(frame.graph, frame.imports, frame.passes, frame.copies,
-                                             device, sources));
+                if (auto failure = work.AddReadbackPasses(frame.graph, frame.imports, frame.passes,
+                                                          frame.copies, device, sources))
+                {
+                    Check(failure->error);
+                }
                 const auto plan = Take(frame.graph.Compile());
                 auto batch =
                     Take(rg::RecordOffscreen(plan, device, frame.imports,

@@ -56,6 +56,8 @@ namespace origo::viewer
                 return capture::Decision::Busy;
             case OverLimit:
                 return capture::Decision::OverLimit;
+            case AllocationFailed:
+                return capture::Decision::AllocationFailed;
             case Unsupported:
                 return capture::Decision::Unsupported;
             }
@@ -276,12 +278,25 @@ namespace origo::viewer
         return {target, pool, m_Once->RequiresCompanionForWork()};
     }
 
-    void WindowCapture::ReceiveResource(render::SceneViewReceipt& frame,
-                                        render::GeometryWorkRequest& actual) noexcept
+    void WindowCapture::ResolveUpgrade(render::SceneViewReceipt& frame,
+                                       render::GeometryWorkRequest& actual) noexcept
     {
         using enum rendergraph::CaptureErrorCode;
         using capture::Decision;
-        if (const auto* error = std::get_if<rendergraph::CaptureDiagnostic>(&frame.workCapture))
+        if (frame.rejectedUpgrade)
+        {
+            actual.inspection = render::GeometryWorkInspection::Statistics;
+            if (m_Once->RejectWork(Admission(*frame.rejectedUpgrade)))
+            {
+                return;
+            }
+        }
+        else if (!m_Target)
+        {
+            return;
+        }
+        else if (const auto* error =
+                     std::get_if<rendergraph::CaptureDiagnostic>(&frame.workCapture))
         {
             const auto reason = error->code == AllocationFailed ? Decision::AllocationFailed
                                 : error->code != BudgetExceeded ? Decision::Unsupported

@@ -244,6 +244,13 @@ namespace origo::render
     {
         detail::SceneGpuView view{input.request.view};
         view.bindingInputs = input.request.bindingInputs;
+        if (input.request.allowStatisticsFallback &&
+            (!input.request.geometryWork ||
+             input.request.geometryWork->inspection != GeometryWorkInspection::Detailed))
+        {
+            return MakeError(
+                {SceneErrorKind::InvalidScene, "publish scene", "allowStatisticsFallback"});
+        }
         if (const auto& capture = input.request.workCapture)
         {
             if (!input.request.geometryWork ||
@@ -357,11 +364,12 @@ namespace origo::render
                 {
                     observation.emplace(geometryWork);
                     observation->capture = requested->request.workCapture;
-                    if (observation->capture && observation->capture->requireForDetailed)
+                    if (requested->request.allowStatisticsFallback ||
+                        (observation->capture && observation->capture->requireForDetailed))
                     {
-                        // Preserve the view, capacity and culling. Only the inspection and
-                        // its programs change if the required resource cannot be reserved.
+                        // Preserve the view, capacity and culling when withdrawing the upgrade.
                         auto base = requested->request;
+                        base.allowStatisticsFallback = false;
                         base.workCapture.reset();
                         base.geometryWork->inspection = GeometryWorkInspection::Statistics;
                         auto fallback =
@@ -421,7 +429,11 @@ namespace origo::render
                     {
                         SceneViewReceipt frame{receipt, SceneColor(std::move(result.color)),
                                                result.raster, workStatus};
-                        if (observation && observation->rejected)
+                        if (observation && observation->rejectedUpgrade)
+                        {
+                            frame.rejectedUpgrade = observation->rejectedUpgrade;
+                        }
+                        else if (observation && observation->rejected)
                         {
                             frame.workCapture = *observation->rejected;
                         }

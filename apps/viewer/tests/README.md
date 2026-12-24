@@ -76,6 +76,24 @@ a reservation refusal before command acquisition. It also checks a one-byte
 budget deficit, a failed map, receiver allocation failures and completed
 Statistics still awaiting Poll.
 
+Run the ticket handoff and upgrade checks in both MSVC configurations. The
+allocation counter spans enqueue through receipt delivery. Check the reported
+`_ITERATOR_DEBUG_LEVEL` and require zero allocations after enqueue for a single
+ticket, a rejected pair, an admitted pair and reuse after discard.
+
+```powershell
+foreach ($config in 'Debug', 'Develop') {
+    cmake --build $build --config $config --target render-scene-session render-scene-session-allocation origo-viewer-window-tests origo-observation-tests
+    ctest --test-dir $build -C $config -V --no-tests=error -R '^(handoff-render-scene-submission-without-allocation|settle-render-scene-detailed-work|origo-viewer-window-settlement|origo-capture-observation)$'
+}
+```
+
+The controlled redraw has room for Detailed at 22 descriptors. At 21, or if a
+Detailed-only readback allocation fails, the optional upgrade must be refused
+before recording. Expect one Statistics submission, 48 bytes in three copies
+and no extra wait. Required Detailed work, shared buffer failures, device loss
+and recording errors retain their normal failure paths.
+
 Run the same reservation cases with the public scene API on the GPU. The
 courtyard checks run independently of the window and Capture build options.
 

@@ -25,6 +25,8 @@ namespace origo::render::detail
 
     struct WorkCopySources
     {
+        // Shader views used exclusively by the fixed reference and consumption passes.
+        uint64_t detailedViews = 0;
         std::optional<rendergraph::BufferVersion> fixed;
         std::optional<rendergraph::BufferVersion> list;
         std::optional<rendergraph::BufferVersion> counts;

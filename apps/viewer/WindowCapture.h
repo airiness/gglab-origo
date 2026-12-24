@@ -77,8 +77,8 @@ namespace origo::viewer
         [[nodiscard]] render::WorkCaptureRequest PrepareResource(render::WorkCaptureTarget target,
                                                                  rendergraph::CapturePool& pool);
         // Resolve the provisional upgrade before tracking the actual submission.
-        void ReceiveResource(render::SceneViewReceipt& frame,
-                             render::GeometryWorkRequest& actual) noexcept;
+        void ResolveUpgrade(render::SceneViewReceipt& frame,
+                            render::GeometryWorkRequest& actual) noexcept;
         void SubmissionFailed(const render::SceneExecution& execution,
                               render::SceneSessionErrorKind error) noexcept;
         void Settled(const render::SceneSettlement& settlement) noexcept;

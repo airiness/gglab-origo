@@ -115,8 +115,8 @@ namespace origo::rendergraph
     CaptureReadback::CaptureReadback(rhi::Device& device, PlannedCapture capture,
                                      std::shared_ptr<detail::CaptureSlot> slot,
                                      rhi::BufferImageLayout layout)
-        : m_Device(&device), m_Capture(std::move(capture)), m_Slot(std::move(slot)),
-          m_Layout(layout)
+        : m_Device(&device), m_Capture(std::make_unique<PlannedCapture>(std::move(capture))),
+          m_Slot(std::move(slot)), m_Layout(layout)
     {
     }
 
@@ -150,7 +150,7 @@ namespace origo::rendergraph
         {
             return std::move(*error);
         }
-        CaptureData result{m_Capture, *m_Point, {}, {}};
+        CaptureData result{GetCapture(), *m_Point, {}, {}};
         {
             const auto mapping = std::get<rhi::ReadbackBufferMapping>(std::move(mapped));
             const auto bytes = mapping.GetBytes();

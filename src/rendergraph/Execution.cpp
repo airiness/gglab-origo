@@ -1406,7 +1406,7 @@ namespace origo::rendergraph::detail
             {
                 const auto index = nextCapture;
                 auto& ticket = m_Batch->m_Recording->captures[index];
-                const auto& capture = ticket.m_Capture;
+                const auto& capture = ticket.GetCapture();
                 const auto scheduled = std::pair{capture.pass, capture.position};
                 if (scheduled > boundary)
                 {

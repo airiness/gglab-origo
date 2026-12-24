@@ -647,6 +647,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_CAPTURE
                             .workCapture = resource,
                             .bindingInputs = binding,
+                            .allowStatisticsFallback = upgraded,
 #endif
                         },
                         execution);
@@ -687,9 +688,9 @@ namespace origo::viewer
 #if ORIGO_VIEWER_CAPTURE
                 if (m_Capture)
                 {
-                    if (resource)
+                    if (upgraded)
                     {
-                        m_Capture->ReceiveResource(frame, *request);
+                        m_Capture->ResolveUpgrade(frame, *request);
                         upgraded = request->inspection == render::GeometryWorkInspection::Detailed;
                     }
                     const auto* row = m_Capture->Submitted(

@@ -595,7 +595,8 @@ namespace origo::render::detail
         {
             ORIGO_PROFILE_SCOPE(execution ? execution->graph.cpu : profiling::Context{},
                                 execution->build);
-            return Assemble(graph, observation && observation->rejected.has_value());
+            return Assemble(graph,
+                            observation && (observation->rejected || observation->rejectedUpgrade));
         }();
         if (!std::holds_alternative<std::monostate>(status))
         {
@@ -802,6 +803,11 @@ namespace origo::render::detail
         const uint64_t required = kResidentDescriptors + working->passes.GetViewCount();
         if (required > capacity)
         {
+            if (observation && observation->statistics && working->workSources &&
+                required - working->workSources->detailedViews <= capacity)
+            {
+                observation->rejectedUpgrade = WorkAdmission::OverLimit;
+            }
             return SceneDescriptorCapacityError{required, capacity};
         }
         // Copies add no shader views. Only charge an observation after the complete
@@ -820,9 +826,18 @@ namespace origo::render::detail
         if (!copyError && working->workSources && observation &&
             observation->reservation.IsGranted())
         {
-            copyError = m_View->work->AddReadbackPasses(graph, working->imports, working->passes,
-                                                        working->copies, m_Gpu.m_Device,
-                                                        *working->workSources);
+            if (auto failure = m_View->work->AddReadbackPasses(
+                    graph, working->imports, working->passes, working->copies, m_Gpu.m_Device,
+                    *working->workSources))
+            {
+                // A failed shared copy, device fault or invalid use must keep its original error.
+                if (observation->statistics && failure->error.kind == rhi::RhiErrorKind::Backend &&
+                    observation->statistics->plan.*failure->role.bytes == 0)
+                {
+                    observation->rejectedUpgrade = WorkAdmission::AllocationFailed;
+                }
+                copyError = std::move(failure->error);
+            }
         }
         if (copyError)
         {
@@ -854,13 +869,30 @@ namespace origo::render::detail
     SceneGpuStatus SceneGpu::Work::Record(WorkObservation* observation, SceneExecution* execution,
                                           bool captureShaderInputs)
     {
-        if (observation && observation->capture)
+        const auto restoreStatistics = [&]
+        {
+            // No list was acquired. The provisional graph is gone, but the frozen
+            // scene and upload frame still belong to this attempt.
+            ORIGO_DEV_ASSERT(observation->statistics && !m_Graph && !m_Batch);
+            observation->reservation.Release();
+            m_View->work = std::move(observation->statistics);
+            observation->statistics.reset();
+            return Record(nullptr, {}, observation, execution, captureShaderInputs);
+        };
+        if (observation && (observation->capture || observation->statistics))
         {
             auto built = Build(observation, execution);
+            if (observation->rejectedUpgrade)
+            {
+                return restoreStatistics();
+            }
             if (!std::holds_alternative<std::monostate>(built))
             {
                 return built;
             }
+        }
+        if (observation && observation->capture)
+        {
             const auto& request = *observation->capture;
             const auto& sources = *m_Graph->workSources;
             const auto record = [&](std::span<const rg::CaptureRequest> copies)
@@ -895,13 +927,8 @@ namespace origo::render::detail
             {
                 return recorded;
             }
-            // Only a capture-specific refusal before Begin can reach this path.
-            // Record dropped the unrecorded graph and its provisional GPU storage.
-            // Keep the frozen scene and upload frame and rebuild once without Detailed.
-            ORIGO_DEV_ASSERT(observation->statistics && !m_Graph && !m_Batch);
             observation->rejected = *rejected;
-            observation->reservation.Release();
-            m_View->work = std::move(observation->statistics);
+            return restoreStatistics();
         }
         return Record(nullptr, {}, observation, execution, captureShaderInputs);
     }
@@ -956,7 +983,7 @@ namespace origo::render::detail
                                  .capturePool = pool,
                                  .captures = captures,
                                  .skippedCapture = pool && observation && observation->capture &&
-                                                           !observation->statistics
+                                                           !observation->capture->requireForDetailed
                                                        ? &observation->rejected
                                                        : nullptr,
                                  .timing = execution ? execution->timing : nullptr,

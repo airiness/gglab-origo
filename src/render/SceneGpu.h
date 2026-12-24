@@ -55,6 +55,7 @@ namespace origo::render::detail
         std::optional<WorkCaptureRequest> capture;
         std::optional<GeometryWork> statistics;
         std::optional<rendergraph::CaptureDiagnostic> rejected;
+        std::optional<WorkAdmission> rejectedUpgrade;
     };
 
     struct SceneSubmissionData

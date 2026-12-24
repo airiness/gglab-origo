@@ -95,6 +95,21 @@ namespace
 
     void CheckFallback()
     {
+        WorkObservation upgrade(kView);
+        Require(!upgrade.RejectWork(Decision::Busy) &&
+                    upgrade.Request(kReader) == Decision::Granted &&
+                    upgrade.Request(kBoth) == Decision::Granted &&
+                    upgrade.Seal(kDetailed, 0, Decision::Granted) &&
+                    !upgrade.RejectWork(Decision::Granted) &&
+                    upgrade.RejectWork(Decision::AllocationFailed) &&
+                    upgrade.Find(1)->state == JobState::Rejected &&
+                    upgrade.Find(2)->state == JobState::Rejected &&
+                    upgrade.Find(1)->work == Decision::AllocationFailed &&
+                    upgrade.Find(2)->work == Decision::AllocationFailed &&
+                    upgrade.Find(2)->companion == Decision::Cancelled &&
+                    !upgrade.NeedsCompanion() && !upgrade.Submitted(kGraph) &&
+                    !upgrade.RejectWork(Decision::Busy) && upgrade.State() == BatchState::Released,
+                "Refused upgrade left a reader waiting for an unrecorded copy");
         for (auto reason : {Decision::Busy, Decision::AllocationFailed})
         {
             WorkObservation strict(kView);

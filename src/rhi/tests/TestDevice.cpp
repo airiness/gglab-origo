@@ -115,11 +115,12 @@ namespace origo::rhi::test
         return m_Impl->gpu.CountCalls(fake::Operation::CreateBuffer);
     }
 
-    void TestDevice::FailNextBufferCreation()
+    void TestDevice::FailNextBufferCreation(size_t skip, RhiErrorKind kind)
     {
         auto& gpu = m_Impl->gpu;
-        gpu.Plan(fake::Operation::CreateBuffer, gpu.CountCalls(fake::Operation::CreateBuffer) + 1,
-                 RhiError{"fake buffer", "buffer allocation failed", {}, RhiErrorKind::Backend});
+        gpu.Plan(fake::Operation::CreateBuffer,
+                 gpu.CountCalls(fake::Operation::CreateBuffer) + skip + 1,
+                 RhiError{"fake buffer", "buffer allocation failed", {}, kind});
     }
 
     void TestDevice::RejectNextSubmit()

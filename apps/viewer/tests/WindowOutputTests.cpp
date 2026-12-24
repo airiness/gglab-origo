@@ -913,7 +913,8 @@ namespace origo::viewer
                 Limit,
                 Busy,
                 Retry,
-                Fail
+                Fail,
+                ReadbackAllocation
             };
             const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
                                   .GetView(kCourtyardShotExtent);
@@ -921,7 +922,7 @@ namespace origo::viewer
                  {Case::Business, Case::Both, Case::Pair, Case::PairBusy, Case::PairReadFailure,
                   Case::ReadFailure, Case::OverLimit, Case::Refused, Case::Shared, Case::Cancel,
                   Case::Unloaded, Case::Locked, Case::Limit, Case::Busy, Case::Retry, Case::Fail,
-                  Case::Late})
+                  Case::Late, Case::ReadbackAllocation})
             {
                 const bool busy = mode == Case::Busy;
                 const bool held =
@@ -1029,7 +1030,9 @@ namespace origo::viewer
                                 "preflight was not provisional");
                     }
                     const bool upgrade = once.Seal(offer, 0, Decision::Granted);
-                    Require(upgrade == (extra || combined) && once.NeedsCompanion() == combined &&
+                    const bool allocation = mode == Case::ReadbackAllocation;
+                    Require(upgrade == (extra || combined || allocation) &&
+                                once.NeedsCompanion() == combined &&
                                 once.RequiresCompanionForWork() ==
                                     (combined && mode != Case::Shared) &&
                                 before == gpu.GetObservationCounts(),
@@ -1049,9 +1052,23 @@ namespace origo::viewer
                         resource = recorder.PrepareResource(
                             pair ? Target::CountsAroundAppend : Target::BucketAfterFinalize, pool);
                     }
-                    auto frame = Take(session.SubmitView(
-                        {.view = view, .geometryWork = request, .workCapture = resource},
-                        execution));
+                    if (allocation)
+                    {
+                        // Keep the view constants and the first Detailed copy. Fail the
+                        // compact list allocation after the reservation is already live.
+                        constexpr size_t kViewBuffers = 1;
+                        constexpr size_t kFixedReadbacks = 1;
+                        gpu.FailNextBufferCreation(kViewBuffers + kFixedReadbacks);
+                    }
+                    auto frame = Take(session.SubmitView({.view = view,
+                                                          .geometryWork = request,
+                                                          .workCapture = resource,
+                                                          .allowStatisticsFallback = upgrade},
+                                                         execution));
+                    Require(allocation
+                                ? frame.rejectedUpgrade == render::WorkAdmission::AllocationFailed
+                                : !frame.rejectedUpgrade,
+                            "unexpected Work upgrade refusal");
                     if (combined && !captured)
                     {
                         const auto* error =
@@ -1066,9 +1083,9 @@ namespace origo::viewer
                     {
                         rhi::test::AllocationCounter counter(
                             gpu, frame.publication.point.GetValue(), handoff);
-                        if (combined)
+                        if (upgrade)
                         {
-                            recorder.ReceiveResource(frame, request);
+                            recorder.ResolveUpgrade(frame, request);
                         }
                         recorder.Submitted(frame, *execution);
                     }
@@ -1083,7 +1100,7 @@ namespace origo::viewer
                     // The first allocation for a pair survives in the pool if the second
                     // reservation fails. Neither capture command may reach the GPU.
                     const size_t discarded =
-                        (combined && !extra ? 6u : 0u) + (mode == Case::PairBusy);
+                        (combined && !extra ? 6u : 0u) + (mode == Case::PairBusy) + allocation;
                     Require(allocated.size() == discarded + (extra ? 6u : 3u) + headers,
                             "wrong provisional allocations");
                     const auto reads = allocated.subspan(discarded);
@@ -1091,7 +1108,9 @@ namespace origo::viewer
                     std::cout << "Work case " << static_cast<int>(mode)
                               << " dispatches=" << gpu.GetDispatchAttempts() - dispatches
                               << " copies=" << copyCount << " bytes=" << delta << '\n';
-                    Require(frame.geometryWorkStatus == Status::Submitted &&
+                    Require(request.inspection ==
+                                    (extra ? Inspection::Detailed : Inspection::Statistics) &&
+                                frame.geometryWorkStatus == Status::Submitted &&
                                 gpu.GetSubmitAttempts() == before.submissions + 1 &&
                                 gpu.GetDispatchAttempts() - dispatches == (extra ? 7u : 3u) &&
                                 gpu.GetBeginAttempts() == begins + 1 &&
@@ -1191,7 +1210,8 @@ namespace origo::viewer
                                          : mode == Case::Fail || readFailure ? JobState::Failed
                                          : mode == Case::Shared || !extra ? JobState::Rejected
                                                                           : JobState::Complete) &&
-                                    (extra || job->work == expected),
+                                    (extra || job->work == (allocation ? Decision::AllocationFailed
+                                                                       : expected)),
                                 "wrong reader state");
                     }
                     if (mode == Case::Shared || mode == Case::Cancel || mode == Case::Late)
@@ -3062,7 +3082,7 @@ namespace origo::viewer
                 auto frame = Take(run.session->SubmitView(
                     {.view = first.view, .geometryWork = request, .workCapture = resource},
                     execution));
-                recorder.ReceiveResource(frame, request);
+                recorder.ResolveUpgrade(frame, request);
                 Require(recorder.Submitted(frame, *execution) && once.Bound(),
                         "Missing submitted Work");
                 recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);

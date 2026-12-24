@@ -124,6 +124,8 @@ namespace origo::capture
         // Select the fallback before recording. Apply a late refusal to the same
         // provisional readers before binding the surviving work to a submission.
         [[nodiscard]] bool RequiresCompanionForWork() const noexcept;
+        // The extra Work could not be built. No companion was recorded either.
+        [[nodiscard]] bool RejectWork(Decision reason) noexcept;
         [[nodiscard]] bool RejectCompanion(Decision reason) noexcept;
         [[nodiscard]] bool Refused(uint64_t graph) noexcept;
         [[nodiscard]] bool Submitted(GraphId graph, LastUse last = {}) noexcept;

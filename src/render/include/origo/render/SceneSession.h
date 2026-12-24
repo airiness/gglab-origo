@@ -41,6 +41,9 @@ namespace origo::render
         std::optional<WorkCaptureRequest> workCapture{};
         // Optional CPU evidence. No probe, readback or graph diagnostics required.
         std::optional<SceneSection> bindingInputs{};
+        // The caller requested Statistics and only an optional observer needs Detailed.
+        // A capture required for Detailed also implies this policy.
+        bool allowStatisticsFallback = false;
     };
 
     // Separate readback storage for the two versions of one in-place access.
@@ -61,6 +64,8 @@ namespace origo::render
         std::variant<std::monostate, rendergraph::CaptureReadback, WorkCapturePair,
                      rendergraph::CaptureDiagnostic>
             workCapture{};
+        // Detailed itself was refused before recording. The submitted work uses Statistics.
+        std::optional<WorkAdmission> rejectedUpgrade{};
     };
 
     struct SceneProbeValue

@@ -23,7 +23,8 @@ namespace origo::render
         NotLoaded,
         Unsupported,
         OverLimit,
-        Busy
+        Busy,
+        AllocationFailed
     };
 
     struct GeometryWorkAvailability

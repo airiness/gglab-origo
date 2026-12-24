@@ -256,8 +256,10 @@ namespace origo::render::detail
         WorkCopySources sources;
         if (plan.stages.fixed)
         {
+            const auto before = passes.GetViewCount();
             sources.fixed = programs.fixed->AddPasses(graph, passes, view, plan.fixedBytes,
                                                       plan.request.frustumCulling);
+            sources.detailedViews += passes.GetViewCount() - before;
         }
         if (plan.stages.compact)
         {
@@ -271,8 +273,10 @@ namespace origo::render::detail
             sources.instanceData = outputs.instanceData;
             if (plan.checkBytes)
             {
+                const auto before = passes.GetViewCount();
                 const auto consumed =
                     programs.consumer->AddPasses(graph, passes, view, geometry, batch);
+                sources.detailedViews += passes.GetViewCount() - before;
                 sources.checks = consumed.checks;
                 sources.itemData = consumed.itemData;
                 sources.diagnostics = consumed.diagnostics;
@@ -281,7 +285,7 @@ namespace origo::render::detail
         return sources;
     }
 
-    std::optional<rhi::RhiError>
+    std::optional<WorkReadbackFailure>
     GeometryWork::AddReadbackPasses(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
                                     ScenePasses& passes, SceneReadbackCopies& copies,
                                     rhi::Device& device, const WorkCopySources& sources) const
@@ -300,7 +304,7 @@ namespace origo::render::detail
                                      role.bufferName, role.passName);
             if (auto* error = std::get_if<rhi::RhiError>(&target))
             {
-                return std::move(*error);
+                return WorkReadbackFailure{std::move(*error), role};
             }
             (work.*role.target).emplace(std::get<SceneReadback>(std::move(target)));
         }

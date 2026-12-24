@@ -38,6 +38,12 @@ namespace origo::render::detail
              uint64_t maxBufferBytes) const;
     };
 
+    struct WorkReadbackFailure
+    {
+        rhi::RhiError error;
+        const WorkReadback& role;
+    };
+
     // Graph construction uses only the request frozen in the validated plan.
     struct GeometryWork
     {
@@ -50,7 +56,7 @@ namespace origo::render::detail
                          const PreparedSceneView& view,
                          const std::optional<GeometrySource>& geometry) const;
 
-        [[nodiscard]] std::optional<rhi::RhiError>
+        [[nodiscard]] std::optional<WorkReadbackFailure>
         AddReadbackPasses(rendergraph::Graph& graph,
                           std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
                           SceneReadbackCopies& copies, rhi::Device& device,

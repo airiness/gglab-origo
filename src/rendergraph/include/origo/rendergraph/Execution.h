@@ -288,7 +288,7 @@ namespace origo::rendergraph
     public:
         CaptureReadback(CaptureReadback&&) noexcept = default;
         CaptureReadback& operator=(CaptureReadback&&) noexcept = default;
-        [[nodiscard]] const PlannedCapture& GetCapture() const { return m_Capture; }
+        [[nodiscard]] const PlannedCapture& GetCapture() const { return *m_Capture; }
         [[nodiscard]] std::optional<rhi::SyncPoint> GetPoint() const { return m_Point; }
         // Read can be retried after GPU completion. On success the returned bytes own their storage.
         [[nodiscard]] std::variant<CaptureData, rhi::RhiError> Read();
@@ -304,7 +304,9 @@ namespace origo::rendergraph
         void Quarantine(rhi::RhiErrorKind kind) noexcept;
 
         rhi::Device* m_Device;
-        PlannedCapture m_Capture;
+        // Moving the plan's vectors can allocate iterator proxies. Give the plan a
+        // stable owner before recording so submitted tickets can move without allocation.
+        std::unique_ptr<PlannedCapture> m_Capture;
         std::shared_ptr<detail::CaptureSlot> m_Slot;
         rhi::BufferImageLayout m_Layout;
         std::optional<rhi::ReadbackRecord> m_Record;

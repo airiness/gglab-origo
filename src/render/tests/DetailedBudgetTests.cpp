@@ -169,6 +169,7 @@ namespace origo::render::test
                     const auto capacity = request.capacity.value_or(maps);
                     const bool detailed = request.inspection == GeometryWorkInspection::Detailed;
                     Require(group->request.inspection == request.inspection &&
+                                group->request.frustumCulling == request.frustumCulling &&
                                 group->materialMapCapacity == maps && group->capacity == capacity &&
                                 stats.observedSequence == sequence && bool(data) == detailed &&
                                 (!data ||
@@ -314,6 +315,130 @@ namespace origo::render::test
             f.Close();
         }
 
+        enum class UpgradeCase
+        {
+            Admitted,
+            DescriptorShortage,
+            MaterialEdit
+        };
+
+        void CheckUpgradePressure(const SceneShaderArtifacts& shaders, uint32_t descriptors,
+                                  UpgradeCase scenario)
+        {
+            const bool fits = scenario == UpgradeCase::Admitted;
+            const bool edit = scenario == UpgradeCase::MaterialEdit;
+            Fixture f(shaders, {kDetailedBytes, 1}, kMaps, descriptors);
+            f.Submit(std::nullopt, Status::None);
+            SceneUpdateCounts uploads{};
+            if (edit)
+            {
+                // The scatter pass pushes an otherwise exact fit over the heap limit.
+                Require(!f.scene.SetMaterialColor(f.material, {0, 1, 0, 1}),
+                        "Material edit failed");
+                uploads[static_cast<size_t>(SceneTable::Material)] = 1;
+            }
+            const auto revision = f.session->GetState().acceptedRevision;
+            auto& gpu = f.backend;
+            rendergraph::CapturePool pool(gpu.GetDevice(), {1, kMetadataBytes});
+            const WorkCaptureRequest capture{WorkCaptureTarget::CountsBeforeFinalize, pool, true};
+            constexpr GeometryWorkRequest detailed{.inspection = GeometryWorkInspection::Detailed,
+                                                   .frustumCulling = false,
+                                                   .capacity = kCubeFaces};
+            const auto begins = gpu.GetBeginAttempts();
+            const auto submissions = gpu.GetSubmitAttempts();
+            const auto dispatches = gpu.GetDispatchAttempts();
+            const auto bytes = gpu.GetRecordedBufferCopyBytes();
+            const auto waits = gpu.GetWaitAttempts();
+            const auto reads = gpu.GetReadbackIds().size();
+            {
+                const auto result = f.session->SubmitView(
+                    {.view = kView, .geometryWork = detailed, .workCapture = capture});
+                const auto* frame = std::get_if<SceneViewReceipt>(&result);
+                Require(frame && frame->publication.sequence == 2 &&
+                            frame->publication.revision == revision &&
+                            frame->publication.uploadCounts == uploads &&
+                            frame->raster.draws == kCubeFaces &&
+                            frame->geometryWorkStatus == Status::Submitted &&
+                            gpu.GetBeginAttempts() == begins + 1 &&
+                            gpu.GetSubmitAttempts() == submissions + 1 &&
+                            gpu.GetWaitAttempts() == waits,
+                        "Optional Detailed blocked the redraw or changed the frozen update");
+                Require(fits ? !frame->rejectedUpgrade &&
+                                   std::holds_alternative<rendergraph::CaptureReadback>(
+                                       frame->workCapture)
+                             : frame->rejectedUpgrade == WorkAdmission::OverLimit &&
+                                   std::holds_alternative<std::monostate>(frame->workCapture),
+                        "Capture receipt disagreed with descriptor capacity");
+                constexpr auto upgradedBytes =
+                    WorkBudget{kMaps, kCubeFaces}.ConsumptionBytes() + kMetadataBytes;
+                constexpr size_t kCompactDispatches = 3;
+                Require(gpu.GetRecordedBufferCopyBytes() - bytes ==
+                                (fits ? upgradedBytes : kStatisticsBytes) &&
+                            gpu.GetDispatchAttempts() - dispatches ==
+                                (fits ? DetailedDispatches(kCubeFaces) : kCompactDispatches) + edit,
+                        "Unexpected physical work for the admitted plan");
+                const auto created = gpu.GetReadbackIds().subspan(reads);
+                const auto copies =
+                    fits ? DetailedCopies(kCubeFaces) : kStatisticsBytes / kMetadataBytes;
+                Require(created.size() == copies + (fits ? 1u : 0u),
+                        "Unexpected upgrade readback count");
+                const WorkReadbackIds ids(created.first(copies), 0, true,
+                                          {.capacity = kCubeFaces, .consume = fits}, !fits);
+                gpu.SetReadbackBytes(ids.diagnostics,
+                                     core::Bytes(SceneAbi::WorkDiagnostics{0, 0, 2, 0}));
+                gpu.Complete(frame->publication.point);
+            }
+            auto expected = detailed;
+            if (!fits)
+            {
+                expected.inspection = GeometryWorkInspection::Statistics;
+            }
+            f.Deliver({{2, expected}});
+            f.Close();
+        }
+
+        void CheckUpgradeErrors(const SceneShaderArtifacts& shaders)
+        {
+            Fixture f(shaders, {kDetailedBytes, 1});
+            f.Submit(std::nullopt, Status::None);
+            auto& gpu = f.backend;
+            const auto begins = gpu.GetBeginAttempts();
+            const auto submissions = gpu.GetSubmitAttempts();
+            const auto waits = gpu.GetWaitAttempts();
+            // The resident redraw creates a view constant buffer, then fixed and
+            // compact readbacks before the first shared copy (counts).
+            constexpr size_t kViewBuffers = 1;
+            constexpr size_t kDetailedCopiesBeforeCounts = 2;
+            const auto reject = [&](size_t skip, bool optional)
+            {
+                gpu.FailNextBufferCreation(skip);
+                const auto result = f.session->SubmitView({.view = kView,
+                                                           .geometryWork = kDetailed,
+                                                           .allowStatisticsFallback = optional});
+                const auto& error = std::get<SceneSessionError>(result);
+                Require(error.kind == SceneSessionErrorKind::InvalidWork &&
+                            std::get<rhi::RhiError>(error.cause).kind ==
+                                rhi::RhiErrorKind::Backend &&
+                            gpu.GetBeginAttempts() == begins &&
+                            gpu.GetSubmitAttempts() == submissions &&
+                            gpu.GetWaitAttempts() == waits && f.session->GetState().sequence == 1 &&
+                            !f.session->InspectGeometryWork(kView, kDetailed).outstandingGroups,
+                        "Required buffer failure was hidden by a retry");
+            };
+            reject(0, true);
+            reject(kViewBuffers, false);
+            reject(kViewBuffers + kDetailedCopiesBeforeCounts, true);
+            gpu.FailNextBufferCreation(kViewBuffers, rhi::RhiErrorKind::DeviceLost);
+            const auto failed = f.session->SubmitView(
+                {.view = kView, .geometryWork = kDetailed, .allowStatisticsFallback = true});
+            const auto closed = f.session->Close();
+            Require(std::get<SceneSessionError>(failed).kind == SceneSessionErrorKind::Terminal &&
+                        closed.status == SceneCloseStatus::Faulted && closed.canDestroy &&
+                        gpu.GetBeginAttempts() == begins &&
+                        gpu.GetSubmitAttempts() == submissions && !gpu.HasBackendViolations(),
+                    "Device loss was retried as Statistics");
+        }
+
         void CheckDescriptors(const SceneShaderArtifacts& shaders)
         {
             // Redraw: null, four permanent tables, one raw view shared by six draws,
@@ -325,6 +450,9 @@ namespace origo::render::test
             constexpr uint32_t kConsumer = 1 + 5;
             constexpr uint32_t kRequired = kResident + kRaster + kFixed + kCompact + kConsumer;
             static_assert(kRequired == 22);
+            CheckUpgradePressure(shaders, kRequired - 1, UpgradeCase::DescriptorShortage);
+            CheckUpgradePressure(shaders, kRequired, UpgradeCase::Admitted);
+            CheckUpgradePressure(shaders, kRequired, UpgradeCase::MaterialEdit);
             {
                 Fixture f(shaders, {kDetailedBytes - 1, 1}, kMaps, kRequired - 1);
                 f.Submit(std::nullopt, Status::None);
@@ -490,6 +618,7 @@ namespace origo::render::test
         CheckResidentDispatches(shaders);
         CheckStorageRange(shaders);
         CheckDescriptors(shaders);
+        CheckUpgradeErrors(shaders);
         CheckObservationLimits(shaders);
         CheckDelayedCapacity(shaders);
     }

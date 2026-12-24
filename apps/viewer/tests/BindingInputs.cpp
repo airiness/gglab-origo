@@ -72,7 +72,7 @@ namespace origo::viewer::test
                 auto frame = Take(session.SubmitView(request, execution));
                 if (request.workCapture)
                 {
-                    recorder.ReceiveResource(frame, *request.geometryWork);
+                    recorder.ResolveUpgrade(frame, *request.geometryWork);
                 }
                 const auto* row = recorder.Submitted(frame, *execution, edit);
                 Require(row && row->publication->sequence == next, "Lost sample identity");
