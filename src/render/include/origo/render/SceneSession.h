@@ -40,6 +40,9 @@ namespace origo::render
         bool includeGraphDiagnostics = false;
         // Independent of direct draws, probes and graph diagnostics.
         std::optional<GeometryWorkRequest> geometryWork{};
+        // One optional copy from this view's Work graph. The device outlives the pool
+        // and the returned readback. The session does not keep the pool after submission.
+        std::optional<WorkCaptureRequest> workCapture{};
     };
 
     struct SceneViewReceipt
@@ -48,6 +51,10 @@ namespace origo::render
         SceneColor color;
         SceneRasterStats raster;
         GeometryWorkObservationStatus geometryWorkStatus = GeometryWorkObservationStatus::None;
+        // A diagnostic belongs to the rejected plan. Only the ticket can be read
+        // after the publication point completes. Discard it if no longer needed.
+        std::variant<std::monostate, rendergraph::CaptureReadback, rendergraph::CaptureDiagnostic>
+            workCapture{};
     };
 
     struct SceneProbeValue

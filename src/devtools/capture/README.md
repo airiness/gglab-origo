@@ -32,6 +32,12 @@ lifetime can use the [live evidence index](#live-evidence-index) to hold a submi
    a true result authorizes an upgrade. A required companion may veto its own
    reader. The host resolves a single identical companion for all interested readers
    and returns an unused provisional reservation when `NeedsCompanion()` is false.
+   If the producer reserves storage during recording preflight, pass
+   `RequiresCompanionForWork()` with the request. A true value allows the producer
+   to restore Statistics on refusal before acquiring a command list. Otherwise
+   keep Detailed for independent or partial readers. Report the final refusal
+   through `RejectCompanion` before binding any surviving readers to the receipt.
+   After submission use `Other` to deliver success or failure at the bound point.
 2. `Refused` retains a graph for a same-batch retry. Only `Submitted` binds a receipt.
    Use `Abort(true)` until cancellation is confirmed by `Cancelled`. Uncertain
    execution calls `Isolate` without requiring a diagnostic allocation.

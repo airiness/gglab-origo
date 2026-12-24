@@ -24,7 +24,7 @@ namespace origo::viewer
         const char* Outcome(const capture::WorkJob& job)
         {
             using enum capture::Decision;
-            switch (job.work)
+            switch (job.work == Granted ? job.companion.value_or(Granted) : job.work)
             {
             case Granted:
                 return job.state == capture::JobState::Complete ? "complete" : "pending";
@@ -38,6 +38,8 @@ namespace origo::viewer
                 return "budget busy";
             case Unsupported:
                 return "requires an active Statistics request";
+            case AllocationFailed:
+                return "allocation failed";
             case Unknown:
                 return "execution unknown";
             default:
@@ -465,6 +467,7 @@ namespace origo::viewer
         ImGui::SeparatorText("Future view only");
         if (Button("Next Detailed", !locked && !onceAt && m_Capture.CanStartWork()))
         {
+            m_NextResource = m_Resource;
             onceAt = 1;
             m_Open = !m_HideOnRequest;
             m_Message.clear();
@@ -481,6 +484,18 @@ namespace origo::viewer
         }
         ImGui::Checkbox("Hide on Detailed request", &m_HideOnRequest);
         ReportControl(m_Diagnostics, "Hide on Detailed request");
+        const auto choose = [&](const char* label, render::WorkCaptureTarget target)
+        {
+            bool selected = m_Resource == target;
+            if (ImGui::Checkbox(label, &selected))
+            {
+                m_Resource = selected ? std::optional{target} : std::nullopt;
+            }
+            ReportControl(m_Diagnostics, label);
+        };
+        choose("Counts before Finalize", render::WorkCaptureTarget::CountsBeforeFinalize);
+        ImGui::SameLine();
+        choose("Bucket after Finalize", render::WorkCaptureTarget::BucketAfterFinalize);
         if (locked)
         {
             ImGui::TextDisabled("Measurement locked");
@@ -498,6 +513,17 @@ namespace origo::viewer
             }
             ImGui::SameLine();
             ImGui::TextWrapped("Detailed %s", Outcome(*once->Find(1)));
+            if (const auto& resource = m_Capture.LastResource())
+            {
+                const auto& words = resource->words;
+                const bool counts =
+                    resource->target == render::WorkCaptureTarget::CountsBeforeFinalize;
+                ImGui::TextWrapped("%s (pass %zu, resource %zu v%zu) %u %u %u %u",
+                                   counts ? "Counts before Finalize" : "Bucket after Finalize",
+                                   resource->pass, resource->version.resource,
+                                   resource->version.version, words[0], words[1], words[2],
+                                   words[3]);
+            }
         }
     }
 

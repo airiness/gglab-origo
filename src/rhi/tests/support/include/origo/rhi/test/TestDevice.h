@@ -50,6 +50,7 @@ namespace origo::rhi::test
         void LimitBufferSize(uint64_t bytes);
         void LimitDispatchGroups(std::array<uint32_t, 3> groups);
         [[nodiscard]] size_t GetBufferCreationAttempts() const;
+        void FailNextBufferCreation();
         void RejectNextSubmit();
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();

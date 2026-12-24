@@ -70,8 +70,24 @@ python -B apps/viewer/tests/run_window_check.py --viewer "$build/Develop/origo-v
 The second run must keep Statistics throughout. Repeat the first run without
 `--capture-work-once` as the ordinary startup control. The controlled window
 test checks actual dispatches and buffer copy ranges on resident courtyard
-geometry, injects a final companion refusal and receiver allocation failures,
-and withholds Poll after GPU completion to verify temporary pressure.
+geometry. It holds a completed readback in a one-slot capture pool to force
+a reservation refusal before command acquisition. It also checks a one-byte
+budget deficit, a failed map, receiver allocation failures and completed
+Statistics still awaiting Poll.
+
+Run the same reservation cases with the public scene API on the GPU. The
+courtyard checks run independently of the window and Capture build options.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer-work-tests origo-viewer-window-tests
+ctest --test-dir $build -C Develop -V --no-tests=error -R '^origo-viewer-(courtyard-work-(vulkan|d3d12)|window-settlement)$'
+```
+
+With 25 visible items, expect 3, 7, 3 and 7 Work dispatches for Statistics,
+a granted combined request, a refused required copy and a refusal with a
+second Detailed reader. The 48 or 3,248 Work bytes exclude the extra 16-byte
+copy. After reading the earlier bucket, the same slot must accept a counts
+capture. Check the pass, version, byte range and original submission point.
 
 ## Frozen execution handoff
 
@@ -111,6 +127,11 @@ Get-ChildItem "$output/query/scene-*" -Directory | ForEach-Object {
     if ($LASTEXITCODE) { throw "Invalid snapshot: $($_.Name)" }
 }
 ```
+
+Add `--resource counts` or `--resource bucket` to the Python command to request
+one header with Detailed. The checker compares all four words to the delivery
+at the same submission and verifies the boundary and the 16-byte range.
+Omit the option to check that a plain request publishes no resource.
 
 Run once with `--profile` to verify selection from a recorded Profiler sample.
 Repeat without that flag on a build with both profiling switches off. The runner

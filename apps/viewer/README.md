@@ -102,6 +102,13 @@ alone. The viewport continues to show the live scene.
   requests an upgrade for the next attempt only. The host still settles the
   request if you hide the panel. Reopen it and use **Open Work** to select the
   bound submission while retained.
+- Before **Next Detailed**, optionally choose **Counts before Finalize** or
+  **Bucket after Finalize**. The request requires both Detailed and the selected
+  16-byte header. The first choice shows tested instances, passed instances,
+  requested items and invalid inputs. The second shows requested, effective,
+  dropped and overflow. The panel and the `work-once` event report the latest
+  result. Frozen snapshots omit the header. If its slot is busy the host keeps
+  Statistics unless another reader independently needs Detailed.
 
 See the [paired window check](tests/README.md#investigation-panel) for a reproducible example.
 

@@ -146,7 +146,8 @@ namespace origo::render::detail
 
         // The reservation count alone is not a completion signal for list writes.
         CompactWorkBatch FinalizeCompact(rg::Graph& graph, ScenePasses& passes,
-                                         const GeometryWork& work, const CompactBuffers& buffers)
+                                         const GeometryWork& work, const CompactBuffers& buffers,
+                                         WorkCopySources& sources)
         {
             const auto& plan = work.plan;
             const rhi::BufferRange countsRange{0, plan.countsBytes};
@@ -158,6 +159,8 @@ namespace origo::render::detail
             const auto storage = graph.CreateBuffer(
                 "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, usage});
             const auto bucket = graph.Write(finish, storage, kUav, bucketRange, kFull);
+            sources.countsInput.emplace(raw, rg::PassBoundary::Before, countsRange);
+            sources.bucketOutput.emplace(bucket.token, rg::PassBoundary::After, bucketRange);
             using Finalize = SceneAbi::FinalizeWorkIndices;
             namespace program = shader::ids::SceneShaders::FinalizeWork;
             static constexpr std::array fields{
@@ -247,7 +250,7 @@ namespace origo::render::detail
         {
             auto cleared = ClearCompact(graph, passes, imports, *programs.compact, plan);
             const auto outputs = AppendCompact(graph, passes, view, *this, cleared);
-            const auto batch = FinalizeCompact(graph, passes, *this, outputs);
+            const auto batch = FinalizeCompact(graph, passes, *this, outputs, sources);
             sources.list = batch.list;
             sources.bucket = batch.bucket;
             sources.counts = outputs.counts;

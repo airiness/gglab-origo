@@ -937,9 +937,13 @@ namespace origo::rendergraph::detail
                 {
                     return std::move(*error);
                 }
-                if (std::holds_alternative<std::monostate>(slot))
+                if (const auto* code = std::get_if<CaptureErrorCode>(&slot))
                 {
-                    return budgetExceeded(m_CapturePlan[index]);
+                    const auto& capture = m_CapturePlan[index];
+                    return CaptureDiagnostic{
+                        *code,         capture.requests.front(),
+                        capture.pass,  capture.version,
+                        capture.range, *code == CaptureErrorCode::BudgetExceeded};
                 }
                 required.slot = std::get<CapturePool::Slot>(std::move(slot));
             }

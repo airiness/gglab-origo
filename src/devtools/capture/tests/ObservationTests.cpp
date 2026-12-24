@@ -103,14 +103,26 @@ namespace
                         strict.Find(2)->companion == reason &&
                         strict.State() == BatchState::Released,
                     "orphaned upgrade");
+            WorkObservation late(kView);
+            Require(!late.RejectCompanion(reason) && late.Request(kBoth) == Decision::Granted &&
+                        late.Seal(kDetailed, 0, Decision::Granted) &&
+                        late.RequiresCompanionForWork() &&
+                        !late.RejectCompanion(Decision::Granted) && late.RejectCompanion(reason) &&
+                        !late.NeedsCompanion() && !late.RejectCompanion(reason) &&
+                        late.Find(2)->state == JobState::Rejected &&
+                        late.Find(2)->companion == reason && late.State() == BatchState::Released &&
+                        !late.Submitted(kGraph),
+                    "late refusal left a conditional reader bound");
             WorkObservation partial(kView);
             Require(partial.Request(kBoth) == Decision::Granted &&
                         partial.Request({kView, 3, 3248, 0, Companion::Required, true}) ==
                             Decision::Granted &&
                         partial.Request({kView, 4, 3248, 0, Companion::Optional}) ==
                             Decision::Granted &&
-                        partial.Seal(kDetailed, 0, reason) && !partial.NeedsCompanion() &&
-                        partial.Submitted(kGraph) && partial.Work(kGraph, WorkCounts{}, {}, 1) &&
+                        partial.Seal(kDetailed, 0, Decision::Granted) &&
+                        !partial.RequiresCompanionForWork() && partial.RejectCompanion(reason) &&
+                        !partial.NeedsCompanion() && partial.Submitted(kGraph) &&
+                        partial.Work(kGraph, WorkCounts{}, {}, 1) &&
                         partial.Find(2)->state == JobState::Rejected && !partial.Items(2) &&
                         partial.Find(3)->state == JobState::Partial && partial.Items(3)->empty() &&
                         partial.Find(4)->state == JobState::Partial,
@@ -128,8 +140,9 @@ namespace
         WorkObservation waiting(kView);
         Require(waiting.Request(kBoth) == Decision::Granted &&
                     waiting.Seal(kDetailed, 1, Decision::Granted) && waiting.Submitted(kGraph) &&
-                    waiting.Cancel(2) && !waiting.Retire({5}, false) &&
-                    waiting.Other(kGraph, true, 2) && !waiting.Retire({5}, false) &&
+                    !waiting.RejectCompanion(Decision::Busy) && waiting.Cancel(2) &&
+                    !waiting.Retire({5}, false) && waiting.Other(kGraph, true, 2) &&
+                    !waiting.Retire({5}, false) &&
                     waiting.Work(kGraph, WorkCounts{1, 1}, kOne, 3) && waiting.Retire({5}, false) &&
                     !waiting.Items(2) && waiting.Find(2)->state == JobState::Cancelled,
                 "last reader cancellation discarded a reliable delivery");

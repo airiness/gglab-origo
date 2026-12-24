@@ -14,6 +14,7 @@
 #include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
+#include <cstring>
 #include <format>
 #include <iostream>
 #include <numbers>
@@ -720,6 +721,158 @@ namespace
         CheckDeliveries(session, queue, rerun, edited, *current);
     }
 
+    void CheckWorkResources(rhi::Device& device, render::SceneSession& session)
+    {
+        namespace rg = rendergraph;
+        using Target = render::WorkCaptureTarget;
+        using Inspection = render::GeometryWorkInspection;
+        using Header = std::array<uint32_t, 4>;
+        const auto view = ShotView(viewer::CourtyardShot::Overview);
+        auto& queue = device.GetGraphicsQueue();
+        rg::CapturePool pool(device, {1, sizeof(Header)});
+        std::optional<rg::CaptureReadback> held;
+        std::optional<Header> original;
+        uint64_t previous = 0;
+        const auto consume = [&](rg::CaptureReadback& ticket, Header expected)
+        {
+            const auto data = rhi::tests::Take(ticket.Read());
+            Require(data.bytes.size() == sizeof(Header) &&
+                        std::memcmp(data.bytes.data(), expected.data(), sizeof(Header)) == 0,
+                    "Finalize bytes disagree with the original Work statistics");
+        };
+        enum class Case
+        {
+            Business,
+            Bucket,
+            Refused,
+            Shared,
+            Counts
+        };
+        for (auto mode : {Case::Business, Case::Bucket, Case::Refused, Case::Shared, Case::Counts})
+        {
+            const bool business = mode == Case::Business;
+            const bool detailed = !business && mode != Case::Refused;
+            const bool counts = mode == Case::Counts;
+            const bool busy = mode == Case::Refused || mode == Case::Shared;
+            std::optional<render::WorkCaptureRequest> copy;
+            if (!business)
+            {
+                copy.emplace(counts ? Target::CountsBeforeFinalize : Target::BucketAfterFinalize,
+                             pool, mode != Case::Shared);
+            }
+            render::GeometryWorkRequest request{.inspection = business ? Inspection::Statistics
+                                                                       : Inspection::Detailed,
+                                                .capacity = kMaps};
+            auto frame = viewer::Take(session.SubmitView({.view = view,
+                                                          .includeGraphDiagnostics = true,
+                                                          .geometryWork = request,
+                                                          .workCapture = copy}));
+            const auto& receipt = frame.publication;
+            const auto& graph = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                receipt.graphDiagnostics);
+            const auto dispatches = std::ranges::count_if(
+                graph.run.commands, [](const auto& command)
+                { return std::holds_alternative<std::array<uint32_t, 3>>(command.arguments); });
+            const auto usage = session.InspectGeometryWork(view, request);
+            const auto copies = !business && !busy ? 1u : 0u;
+            Require(
+                graph.run.captures.size() == copies &&
+                    (!previous || receipt.sequence == previous + 1) &&
+                    frame.raster.draws == kMaps &&
+                    frame.geometryWorkStatus == render::GeometryWorkObservationStatus::Submitted &&
+                    dispatches == (detailed ? 7 : 3) && usage.outstandingGroups == 1 &&
+                    usage.outstandingBytes == (detailed ? 3248 : 48),
+                "conditional capture changed business work or committed a discarded reservation");
+            previous = receipt.sequence;
+            if (busy)
+            {
+                const auto& error = std::get<rg::CaptureDiagnostic>(frame.workCapture);
+                Require(error.code == rg::CaptureErrorCode::BudgetExceeded && error.busy &&
+                            error.pass && error.version,
+                        "expected an occupied capture slot");
+            }
+            if (business || busy)
+            {
+                if (business)
+                {
+                    Require(std::holds_alternative<std::monostate>(frame.workCapture),
+                            "unsolicited copy");
+                }
+                if (detailed)
+                {
+                    render::test::CheckDetailedGraph(frame, kInstances, kMaps, kMaps);
+                }
+                else
+                {
+                    render::test::CheckStatisticsGraph(frame, kInstances, kMaps, kMaps);
+                }
+            }
+            WaitForScene(queue, receipt);
+            const auto poll = session.Poll();
+            request.inspection = detailed ? Inspection::Detailed : Inspection::Statistics;
+            Require(
+                poll.geometryWork.size() == 1 && !poll.settlement.diagnostic &&
+                    viewer::MatchesWork(poll.geometryWork.front(), receipt, view, request, queue) &&
+                    !session.InspectGeometryWork(view, request).outstandingGroups,
+                "lost or repeated the original Work result");
+            const auto& result = poll.geometryWork.front().value;
+            const auto& stats = detailed ? std::get<render::GeometryWorkDetails>(result).statistics
+                                         : std::get<render::GeometryWorkStatistics>(result);
+            const Header bucket{stats.requestedCount, stats.effectiveCount, stats.droppedCount,
+                                stats.overflow};
+            Require(stats.observedSequence == receipt.sequence &&
+                        stats.testedInstances == kInstances && stats.effectiveCount > 0 &&
+                        (!original || bucket == *original),
+                    "capture changed courtyard visibility");
+            std::cout << std::format(
+                "Work resource sequence={} dispatches={} workBytes={} effective={} busy={}\n",
+                receipt.sequence, dispatches, usage.outstandingBytes, stats.effectiveCount, busy);
+            if (business)
+            {
+                original = bucket;
+            }
+            else if (mode == Case::Shared)
+            {
+                consume(*held, *original);
+                held.reset();
+            }
+            else if (!busy)
+            {
+                auto& ticket = std::get<rg::CaptureReadback>(frame.workCapture);
+                const auto& item = ticket.GetCapture();
+                const auto& pass = graph.graph.passes.at(item.pass);
+                const auto& recorded = graph.run.captures.front().capture;
+                Require(recorded.pass == item.pass && recorded.position == item.position &&
+                            recorded.version == item.version && recorded.range == item.range &&
+                            ticket.GetPoint() && queue.Owns(*ticket.GetPoint()) &&
+                            ticket.GetPoint()->GetValue() == receipt.point.GetValue() &&
+                            pass.name == "Finalize work" &&
+                            graph.graph.resources.at(item.version.resource).name ==
+                                (counts ? "Work counts" : "Work bucket") &&
+                            item.position ==
+                                (counts ? rg::PassBoundary::Before : rg::PassBoundary::After) &&
+                            item.range == rg::ResourceRange{rhi::BufferRange{0, sizeof(Header)}} &&
+                            std::ranges::any_of(pass.accesses,
+                                                [&](const auto& access)
+                                                {
+                                                    return counts ? access.input == item.version &&
+                                                                        !access.output
+                                                                  : access.output == item.version;
+                                                }),
+                        "wrong pass, version, range or point for Work capture");
+                if (counts)
+                {
+                    consume(ticket, {stats.testedInstances, stats.passedInstances,
+                                     stats.requestedCount, stats.invalidInputs});
+                }
+                else
+                {
+                    held.emplace(std::move(ticket));
+                }
+            }
+        }
+    }
+
     void CheckPublicDetailed(rhi::Device& device, const std::filesystem::path& shaders)
     {
         using Shot = viewer::CourtyardShot;
@@ -748,6 +901,7 @@ namespace
                     }
                     if (shot == Shot::Overview)
                     {
+                        CheckWorkResources(device, session);
                         const auto frame = viewer::Take(session.SubmitView(
                             {.view = CourtyardView(-0.5f, -10),
                              .includeGraphDiagnostics = true,

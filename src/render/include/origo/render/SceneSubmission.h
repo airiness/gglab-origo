@@ -9,6 +9,7 @@
 #include <origo/rendergraph/GpuTimings.h>
 #include <origo/rhi/Queue.h>
 
+#include <functional>
 #include <variant>
 
 namespace origo::render
@@ -36,6 +37,22 @@ namespace origo::render
         None,
         Submitted,
         BudgetFull
+    };
+
+    // The pass resolves these names to this graph's access and full header range.
+    enum class WorkCaptureTarget
+    {
+        CountsBeforeFinalize,
+        BucketAfterFinalize
+    };
+
+    struct WorkCaptureRequest
+    {
+        WorkCaptureTarget target;
+        std::reference_wrapper<rendergraph::CapturePool> pool;
+        // Only set for a conditional Statistics -> Detailed upgrade. Independent
+        // readers of Detailed keep their work even when the copy cannot be reserved.
+        bool requireForDetailed = false;
     };
 
     // Synchronous observation only. Neither a candidate nor an in-flight result borrows this.

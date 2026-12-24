@@ -370,8 +370,16 @@ namespace
         origo::core::Require(
             missingBytes.code == CaptureErrorCode::BudgetExceeded && missingBytes.request == 0 &&
                 missingSlot.code == CaptureErrorCode::BudgetExceeded && missingSlot.request == 1 &&
-                fixture.GetSubmitAttempts() == 0,
+                !missingBytes.busy && !missingSlot.busy && fixture.GetBeginAttempts() == 0,
             "slot and byte budget errors should identify the missing request before recording");
+
+        fixture.FailNextBufferCreation();
+        const auto failed = std::get<CaptureDiagnostic>(record(pool, 1));
+        origo::core::Require(failed.code == CaptureErrorCode::AllocationFailed && !failed.busy &&
+                                 failed.request == 0 && failed.pass == 0 && failed.version &&
+                                 fixture.GetBeginAttempts() == 0 &&
+                                 fixture.GetSubmitAttempts() == 0,
+                             "capture storage allocation must fail before command acquisition");
 
         auto cancelled = Take<ExecutionBatch>(record(pool, 1));
         origo::core::Require(!cancelled.GetRecordingError() && !cancelled.Cancel() &&
@@ -411,8 +419,8 @@ namespace
         auto completed = Take<ExecutionBatch>(record(pool, 1));
         auto again = Take(completed.Submit());
         fixture.Complete(again.point);
-        origo::core::Require(std::get<CaptureDiagnostic>(record(pool, 1)).code ==
-                                 CaptureErrorCode::BudgetExceeded,
+        const auto occupied = std::get<CaptureDiagnostic>(record(pool, 1));
+        origo::core::Require(occupied.code == CaptureErrorCode::BudgetExceeded && occupied.busy,
                              "GPU completion alone cannot recycle a live observation");
         const auto capture = Take(again.captures.front().Read());
         origo::core::Require(

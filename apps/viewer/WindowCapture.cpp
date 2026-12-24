@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 
 namespace origo::viewer
 {
@@ -70,12 +71,13 @@ namespace origo::viewer
             return list;
         }
 
-        Json DescribeOnce(const capture::WorkObservation& once, const capture::WorkJob& job)
+        Json DescribeOnce(const capture::WorkObservation& once, const capture::WorkJob& job,
+                          const std::optional<WindowCapture::WorkResource>& resource)
         {
             using enum capture::Decision;
             const auto reason = [&]()
             {
-                switch (job.work)
+                switch (job.work == Granted ? job.companion.value_or(Granted) : job.work)
                 {
                 case Granted:
                     return "granted";
@@ -108,18 +110,32 @@ namespace origo::viewer
             };
             const auto& graph = once.Bound();
             const auto prefix = once.Items(job.demand.reader);
-            return {{"event", "work-once"},
-                    {"run", once.Target().run},
-                    {"operation", once.Target().operation},
-                    {"reader", job.demand.reader},
-                    {"capacity", once.Target().capacity},
-                    {"decision", reason()},
-                    {"requiredBytes", once.Bytes() ? Json(once.Bytes()) : Json(nullptr)},
-                    {"submission", graph ? Json(graph->submission) : Json(nullptr)},
-                    {"point", graph ? Json(graph->point) : Json(nullptr)},
-                    {"complete", job.state == capture::JobState::Complete},
-                    {"released", once.State() == capture::BatchState::Released},
-                    {"list", prefix ? DescribeItems(*prefix) : Json(nullptr)}};
+            Json event = {{"event", "work-once"},
+                          {"run", once.Target().run},
+                          {"operation", once.Target().operation},
+                          {"reader", job.demand.reader},
+                          {"capacity", once.Target().capacity},
+                          {"decision", reason()},
+                          {"requiredBytes", once.Bytes() ? Json(once.Bytes()) : Json(nullptr)},
+                          {"submission", graph ? Json(graph->submission) : Json(nullptr)},
+                          {"point", graph ? Json(graph->point) : Json(nullptr)},
+                          {"complete", job.state == capture::JobState::Complete},
+                          {"released", once.State() == capture::BatchState::Released},
+                          {"list", prefix ? DescribeItems(*prefix) : Json(nullptr)}};
+            if (resource && job.companion == Granted && job.state == capture::JobState::Complete)
+            {
+                const bool counts =
+                    resource->target == render::WorkCaptureTarget::CountsBeforeFinalize;
+                event["resource"] = {{"target", counts ? "counts" : "bucket"},
+                                     {"position", counts ? "before" : "after"},
+                                     {"pass", resource->pass},
+                                     {"resource", resource->version.resource},
+                                     {"version", resource->version.version},
+                                     {"offsetBytes", 0},
+                                     {"sizeBytes", sizeof(resource->words)},
+                                     {"words", resource->words}};
+            }
+            return event;
         }
 
     }
@@ -230,7 +246,96 @@ namespace origo::viewer
     {
         core::Require(CanStartWork() && target.run == m_Ids.Run(), "invalid Work target");
         m_Reported = false;
+        m_Target.reset();
+        m_Resource.reset();
         return m_Once.emplace(target);
+    }
+
+    render::WorkCaptureRequest WindowCapture::PrepareResource(render::WorkCaptureTarget target,
+                                                              rendergraph::CapturePool& pool)
+    {
+        core::Require(m_Once && m_Once->NeedsCompanion() && !m_Target, "invalid Work capture");
+        m_Target = target;
+        return {target, pool, m_Once->RequiresCompanionForWork()};
+    }
+
+    void WindowCapture::ReceiveResource(render::SceneViewReceipt& frame,
+                                        render::GeometryWorkRequest& actual) noexcept
+    {
+        using enum rendergraph::CaptureErrorCode;
+        using capture::Decision;
+        if (const auto* error = std::get_if<rendergraph::CaptureDiagnostic>(&frame.workCapture))
+        {
+            const auto reason = error->code == AllocationFailed ? Decision::AllocationFailed
+                                : error->code != BudgetExceeded ? Decision::Unsupported
+                                : error->busy                   ? Decision::Busy
+                                                                : Decision::OverLimit;
+            if (m_Once->RequiresCompanionForWork())
+            {
+                actual.inspection = render::GeometryWorkInspection::Statistics;
+            }
+            if (m_Once->RejectCompanion(reason))
+            {
+                return;
+            }
+        }
+        else if (auto* ticket = std::get_if<rendergraph::CaptureReadback>(&frame.workCapture))
+        {
+            const auto point = ticket->GetPoint();
+            const auto& copy = ticket->GetCapture();
+            const auto position = m_Target == render::WorkCaptureTarget::CountsBeforeFinalize
+                                      ? rendergraph::PassBoundary::Before
+                                      : rendergraph::PassBoundary::After;
+            if (point && m_Queue.Owns(*point) &&
+                point->GetValue() == frame.publication.point.GetValue() &&
+                copy.position == position &&
+                copy.range ==
+                    rendergraph::ResourceRange{rhi::BufferRange{0, kResourceBudget.bytes}})
+            {
+                m_Ticket.emplace(std::move(*ticket));
+                return;
+            }
+        }
+        ++m_Rejected;
+        m_Once->Isolate();
+    }
+
+    void WindowCapture::ReadResource(capture::GraphId id) noexcept
+    {
+        // Work delivery proves completion on this same graphics point. A failed
+        // read only affects interested readers and never resubmits the scene.
+        try
+        {
+            auto read = m_Ticket->Read();
+            if (const auto* data = std::get_if<rendergraph::CaptureData>(&read))
+            {
+                if (data->bytes.size() == kResourceBudget.bytes)
+                {
+                    auto& resource =
+                        m_Resource.emplace(*m_Target, data->capture.pass, data->capture.version);
+                    std::memcpy(resource.words.data(), data->bytes.data(), sizeof(resource.words));
+                }
+            }
+            else
+            {
+                const auto kind = std::get<rhi::RhiError>(read).kind;
+                if (kind == rhi::RhiErrorKind::DeviceLost ||
+                    kind == rhi::RhiErrorKind::ExecutionUnknown)
+                {
+                    m_Once->Isolate();
+                    return;
+                }
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            // No CPU result. Drop the ticket after the completed GPU use.
+        }
+        m_Ticket.reset();
+        if (!m_Once->Other(id, m_Resource.has_value(), ObservationTime()))
+        {
+            ++m_Rejected;
+        }
     }
 
     void WindowCapture::SubmissionFailed(const render::SceneExecution& execution,
@@ -407,6 +512,14 @@ namespace origo::viewer
             const auto id = record->primary.id;
             if (m_Once && m_Once->Bound() == id)
             {
+                if (m_Ticket)
+                {
+                    ReadResource(id);
+                    if (m_Once->State() == capture::BatchState::Isolated)
+                    {
+                        return;
+                    }
+                }
                 // The graphics-only SceneSession has already unmapped and transferred
                 // this group. A reader can keep the CPU prefix without pinning the GPU.
                 if (!m_Once->Work(id, details ? counts : std::nullopt, prefix, ObservationTime()) ||
@@ -561,7 +674,7 @@ namespace origo::viewer
         {
             if (const auto* reader = m_Once->Find(1))
             {
-                Emit(DescribeOnce(*m_Once, *reader));
+                Emit(DescribeOnce(*m_Once, *reader, m_Resource));
             }
             m_Reported = true;
         }

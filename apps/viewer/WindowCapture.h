@@ -22,12 +22,21 @@ namespace origo::viewer
     {
     public:
         static constexpr size_t kHistoryRecords = 64;
+        struct WorkResource
+        {
+            render::WorkCaptureTarget target;
+            rendergraph::PassIndex pass;
+            rendergraph::VersionId version;
+            std::array<uint32_t, 4> words;
+        };
+        static constexpr rendergraph::CaptureBudget kResourceBudget{1, sizeof(WorkResource::words)};
         explicit WindowCapture(const rhi::Queue& queue, size_t records = kHistoryRecords);
         [[nodiscard]] bool CanStartWork() const noexcept
         {
             return !m_Once || (m_Reported && m_Once->State() == capture::BatchState::Released);
         }
         [[nodiscard]] const auto& LastWork() const noexcept { return m_Once; }
+        [[nodiscard]] const auto& LastResource() const noexcept { return m_Resource; }
         [[nodiscard]] capture::HoldResult Hold(capture::GraphId id,
                                                capture::WorkRange range = {}) noexcept
         {
@@ -58,6 +67,11 @@ namespace origo::viewer
                     const render::SceneViewDesc& view,
                     std::optional<render::GeometryWorkRequest> base, bool locked) const;
         [[nodiscard]] capture::WorkObservation& StartWork(capture::WorkTarget target);
+        [[nodiscard]] render::WorkCaptureRequest PrepareResource(render::WorkCaptureTarget target,
+                                                                 rendergraph::CapturePool& pool);
+        // Resolve the provisional upgrade before tracking the actual submission.
+        void ReceiveResource(render::SceneViewReceipt& frame,
+                             render::GeometryWorkRequest& actual) noexcept;
         void SubmissionFailed(const render::SceneExecution& execution,
                               render::SceneSessionErrorKind error) noexcept;
         void Settled(const render::SceneSettlement& settlement) noexcept;
@@ -88,6 +102,7 @@ namespace origo::viewer
         [[nodiscard]] size_t Rejected() const noexcept { return m_Rejected; }
 
     private:
+        void ReadResource(capture::GraphId id) noexcept;
         [[nodiscard]] Record* Find(capture::Publication publication, rhi::SyncPoint point) noexcept;
 
         void Update(const Record& row,
@@ -100,6 +115,9 @@ namespace origo::viewer
         app::ProfileProjection m_Profile{m_Index};
 #endif
         std::optional<capture::WorkObservation> m_Once;
+        std::optional<render::WorkCaptureTarget> m_Target;
+        std::optional<rendergraph::CaptureReadback> m_Ticket;
+        std::optional<WorkResource> m_Resource;
         bool m_Reported = false;
         std::optional<render::SceneExecution> m_Scene;
         std::optional<rendergraph::ExecutionObservation> m_Output;

@@ -17,6 +17,11 @@ namespace origo::capture
         {
             return job.companion && *job.companion != Decision::Granted;
         }
+
+        bool RequiresBoth(const WorkJob& job) noexcept
+        {
+            return job.demand.companion == Companion::Required && !job.demand.allowPartial;
+        }
     }
 
     Decision WorkObservation::Check(const WorkDemand& request, WorkOffer offer,
@@ -130,8 +135,7 @@ namespace origo::capture
             if (job.demand.companion != Companion::None)
             {
                 job.companion = companion;
-                if (Missing(job) && job.demand.companion == Companion::Required &&
-                    !job.demand.allowPartial)
+                if (Missing(job) && RequiresBoth(job))
                 {
                     job.state = JobState::Rejected;
                     continue;
@@ -148,6 +152,41 @@ namespace origo::capture
     bool WorkObservation::NeedsCompanion() const noexcept
     {
         return m_OtherPending;
+    }
+
+    bool WorkObservation::RequiresCompanionForWork() const noexcept
+    {
+        return m_State == BatchState::Recording && !m_Submits && m_OtherPending &&
+               std::ranges::none_of(
+                   m_Jobs, [](const WorkJob& job)
+                   { return job.state == JobState::Waiting && !RequiresBoth(job); });
+    }
+
+    bool WorkObservation::RejectCompanion(Decision reason) noexcept
+    {
+        if (m_State != BatchState::Recording || !m_OtherPending || m_Submits ||
+            reason == Decision::Granted)
+        {
+            return false;
+        }
+        m_WorkPending = !RequiresCompanionForWork();
+        m_OtherPending = false;
+        for (auto& job : m_Jobs)
+        {
+            if (job.state == JobState::Waiting && job.companion)
+            {
+                job.companion = reason;
+                if (RequiresBoth(job))
+                {
+                    job.state = JobState::Rejected;
+                }
+            }
+        }
+        if (!m_WorkPending)
+        {
+            m_State = BatchState::Released;
+        }
+        return true;
     }
 
     bool WorkObservation::Refused(uint64_t graph) noexcept
@@ -241,8 +280,7 @@ namespace origo::capture
             {
                 job.work = Decision::Failed;
             }
-            if (!m_Counts || (Missing(job) && job.demand.companion == Companion::Required &&
-                              !job.demand.allowPartial))
+            if (!m_Counts || (Missing(job) && RequiresBoth(job)))
             {
                 job.state = JobState::Failed;
             }

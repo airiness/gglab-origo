@@ -33,6 +33,8 @@ namespace origo::render::detail
         std::optional<rendergraph::BufferVersion> instanceData;
         std::optional<rendergraph::BufferVersion> checks;
         std::optional<rendergraph::BufferVersion> itemData;
+        std::optional<rendergraph::CaptureRequest> countsInput;
+        std::optional<rendergraph::CaptureRequest> bucketOutput;
     };
 
     struct GeometryWorkReadbacks

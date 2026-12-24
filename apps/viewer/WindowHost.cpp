@@ -586,6 +586,7 @@ namespace origo::viewer
                     m_Investigation && m_Investigation->BeginGraphs(MeasurementLocked());
                 recordScene |= captureGraphs;
                 recordOutput |= captureGraphs;
+                std::optional<render::WorkCaptureRequest> resource;
                 bool upgraded = false;
                 if (m_OnceAt && --m_OnceAt == 0)
                 {
@@ -593,11 +594,23 @@ namespace origo::viewer
                     const auto offer =
                         m_Capture->InspectWork(*m_Session, *execution, view, request, locked);
                     auto& once = m_Capture->StartWork(offer.target);
-                    core::Require(once.Request({offer.target, 1, UINT64_MAX}) ==
+                    const auto resourceTarget =
+                        m_Investigation ? m_Investigation->NextResource() : std::nullopt;
+                    const auto companion =
+                        resourceTarget ? capture::Companion::Required : capture::Companion::None;
+                    core::Require(once.Request({offer.target, 1, UINT64_MAX, 0, companion}) ==
                                       capture::Decision::Granted,
                                   "Work reader not admitted");
-                    if (once.Seal(offer, 0))
+                    if (once.Seal(offer, 0, capture::Decision::Granted))
                     {
+                        if (resourceTarget)
+                        {
+                            if (!m_ResourcePool)
+                            {
+                                m_ResourcePool.emplace(m_Device, WindowCapture::kResourceBudget);
+                            }
+                            resource = m_Capture->PrepareResource(*resourceTarget, *m_ResourcePool);
+                        }
                         request->inspection = render::GeometryWorkInspection::Detailed;
                         upgraded = true;
                     }
@@ -610,10 +623,15 @@ namespace origo::viewer
                                         profile->SceneScope());
 #endif
                     return m_Session->SubmitView(
-                        {.view = view,
-                         .probes = probes,
-                         .includeGraphDiagnostics = m_Inspect || recordScene,
-                         .geometryWork = request},
+                        {
+                            .view = view,
+                            .probes = probes,
+                            .includeGraphDiagnostics = m_Inspect || recordScene,
+                            .geometryWork = request,
+#if ORIGO_VIEWER_CAPTURE
+                            .workCapture = resource,
+#endif
+                        },
                         execution);
                 }();
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
@@ -652,6 +670,11 @@ namespace origo::viewer
 #if ORIGO_VIEWER_CAPTURE
                 if (m_Capture)
                 {
+                    if (resource)
+                    {
+                        m_Capture->ReceiveResource(frame, *request);
+                        upgraded = request->inspection == render::GeometryWorkInspection::Detailed;
+                    }
                     const auto* row = m_Capture->Submitted(frame, *execution);
                     if (row && m_Investigation)
                     {
@@ -1402,6 +1425,7 @@ namespace origo::viewer
             rhi::Swapchain& m_Swapchain;
 #if ORIGO_VIEWER_CAPTURE
             uint64_t m_OnceAt;
+            std::optional<rendergraph::CapturePool> m_ResourcePool;
             std::unique_ptr<WindowCapture> m_Capture;
             std::optional<Investigation> m_Investigation;
 #endif

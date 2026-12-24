@@ -26,6 +26,7 @@ namespace origo::render::detail
         {
         public:
             [[nodiscard]] bool IsGranted() const { return !m_Group.empty(); }
+            void Release() noexcept { m_Group.clear(); }
 
         private:
             friend class GeometryWorkObservations;

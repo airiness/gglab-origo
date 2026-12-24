@@ -552,7 +552,7 @@ namespace origo::render::detail
         {
             ORIGO_PROFILE_SCOPE(execution ? execution->graph.cpu : profiling::Context{},
                                 execution->build);
-            return Assemble(graph);
+            return Assemble(graph, observation && observation->rejected.has_value());
         }();
         if (!std::holds_alternative<std::monostate>(status))
         {
@@ -565,7 +565,7 @@ namespace origo::render::detail
         return SceneError{SceneErrorKind::OutOfMemory, "build scene work", {}};
     }
 
-    SceneGpuStatus SceneGpu::Work::Assemble(std::unique_ptr<FrameGraph>& working)
+    SceneGpuStatus SceneGpu::Work::Assemble(std::unique_ptr<FrameGraph>& working, bool rebuilding)
     {
         const auto handleFailure = [this](SceneGpuStatus failure)
         {
@@ -576,10 +576,13 @@ namespace origo::render::detail
             }
             return failure;
         };
-        auto completion = m_Gpu.CollectCompleted();
-        if (!std::holds_alternative<std::monostate>(completion))
+        if (!rebuilding)
         {
-            return handleFailure(std::move(completion));
+            auto completion = m_Gpu.CollectCompleted();
+            if (!std::holds_alternative<std::monostate>(completion))
+            {
+                return handleFailure(std::move(completion));
+            }
         }
         working = std::make_unique<FrameGraph>(m_Gpu);
         const auto& views = working->views;
@@ -808,6 +811,37 @@ namespace origo::render::detail
     SceneGpuStatus SceneGpu::Work::Record(WorkObservation* observation, SceneExecution* execution,
                                           bool captureShaderInputs)
     {
+        if (observation && observation->capture)
+        {
+            auto built = Build(observation, execution);
+            if (!std::holds_alternative<std::monostate>(built))
+            {
+                return built;
+            }
+            const auto& request = *observation->capture;
+            const auto& sources = *m_Graph->workSources;
+            const auto& copy = request.target == WorkCaptureTarget::CountsBeforeFinalize
+                                   ? sources.countsInput
+                                   : sources.bucketOutput;
+            if (!copy)
+            {
+                return SceneError{SceneErrorKind::InvalidScene, "record scene work", "workCapture"};
+            }
+            auto recorded = Record(&request.pool.get(), std::span{&*copy, 1}, observation,
+                                   execution, captureShaderInputs);
+            const auto* rejected = std::get_if<rg::CaptureDiagnostic>(&recorded);
+            if (!rejected)
+            {
+                return recorded;
+            }
+            // Only a capture-specific refusal before Begin can reach this path.
+            // Record dropped the unrecorded graph and its provisional GPU storage.
+            // Keep the frozen scene and upload frame and rebuild once without Detailed.
+            ORIGO_DEV_ASSERT(observation->statistics && !m_Graph && !m_Batch);
+            observation->rejected = *rejected;
+            observation->reservation.Release();
+            m_View->work = std::move(observation->statistics);
+        }
         return Record(nullptr, {}, observation, execution, captureShaderInputs);
     }
 
@@ -860,6 +894,10 @@ namespace origo::render::detail
                                  .preamble = std::move(borrow),
                                  .capturePool = pool,
                                  .captures = captures,
+                                 .skippedCapture = pool && observation && observation->capture &&
+                                                           !observation->statistics
+                                                       ? &observation->rejected
+                                                       : nullptr,
                                  .timing = execution ? execution->timing : nullptr,
                                  .observation = execution ? &execution->graph : nullptr,
                                  .captureShaderInputs = captureShaderInputs});

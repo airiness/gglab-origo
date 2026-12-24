@@ -243,6 +243,17 @@ namespace origo::render
     SceneSession::Impl::PlanView(RequestedView input) const
     {
         detail::SceneGpuView view{input.request.view};
+        if (const auto& capture = input.request.workCapture)
+        {
+            if (!input.request.geometryWork ||
+                (capture->target != WorkCaptureTarget::CountsBeforeFinalize &&
+                 capture->target != WorkCaptureTarget::BucketAfterFinalize) ||
+                (capture->requireForDetailed &&
+                 input.request.geometryWork->inspection != GeometryWorkInspection::Detailed))
+            {
+                return MakeError({SceneErrorKind::InvalidScene, "publish scene", "workCapture"});
+            }
+        }
         if (!input.request.geometryWork)
         {
             return view;
@@ -343,6 +354,23 @@ namespace origo::render
                 if (view->work)
                 {
                     observation.emplace(geometryWork);
+                    observation->capture = requested->request.workCapture;
+                    if (observation->capture && observation->capture->requireForDetailed)
+                    {
+                        // Preserve the view, capacity and culling. Only the inspection and
+                        // its programs change if the required resource cannot be reserved.
+                        auto base = requested->request;
+                        base.workCapture.reset();
+                        base.geometryWork->inspection = GeometryWorkInspection::Statistics;
+                        auto fallback =
+                            PlanView({base, gpu->GetWorkPrograms(base.geometryWork->inspection)});
+                        if (auto* error = std::get_if<SceneSessionError>(&fallback))
+                        {
+                            return std::move(*error);
+                        }
+                        observation->statistics =
+                            std::get<detail::SceneGpuView>(std::move(fallback)).work;
+                    }
                 }
             }
             if (probeCount)
@@ -388,8 +416,18 @@ namespace origo::render
                     }
                     if (result.color)
                     {
-                        return SceneViewReceipt{receipt, SceneColor(std::move(result.color)),
-                                                result.raster, workStatus};
+                        SceneViewReceipt frame{receipt, SceneColor(std::move(result.color)),
+                                               result.raster, workStatus};
+                        if (observation && observation->rejected)
+                        {
+                            frame.workCapture = *observation->rejected;
+                        }
+                        else if (!result.data->captures.empty())
+                        {
+                            ORIGO_DEV_ASSERT(result.data->captures.size() == 1);
+                            frame.workCapture = std::move(result.data->captures.front());
+                        }
+                        return frame;
                     }
                     return receipt;
                 }

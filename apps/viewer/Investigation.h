@@ -34,6 +34,7 @@ namespace origo::viewer
                     std::shared_ptr<const OutputSubmission> output);
         // Returns true while the existing Viewer panel is displaying the investigation.
         bool Draw(uint64_t& onceAt, bool locked, const devtools::ProfileInspection* profile);
+        [[nodiscard]] auto NextResource() const noexcept { return m_NextResource; }
         void FlushExport();
 
     private:
@@ -72,6 +73,7 @@ namespace origo::viewer
         std::shared_ptr<const OutputSubmission> m_Output;
         bool m_Open = false, m_ShowOutput = false, m_NextGraphs = false, m_Export = false;
         bool m_HideOnRequest = false;
+        std::optional<render::WorkCaptureTarget> m_Resource, m_NextResource;
         std::string m_Message;
     };
 }

@@ -15,7 +15,7 @@ from viewer_test_support import (
 )
 
 
-def investigate(driver, profile):
+def investigate(driver, profile, resource):
     def panel(start=0, **values):
         state = driver.wait(f"investigation {values}", lambda: driver.event(
             "investigation", start, lambda r: all(r[k] == v for k, v in values.items())), timeout=3)
@@ -74,6 +74,8 @@ def investigate(driver, profile):
     panel(driver.click("Open graphs"), sequence=graphs, graph=True, output=False)
     panel(driver.click("Output graph"), sequence=graphs, graph=True, output=True)
     panel(driver.click("Scene graph"), sequence=graphs, graph=True, output=False)
+    if resource:
+        driver.click("Counts before Finalize" if resource == "counts" else "Bucket after Finalize")
     driver.click("Hide on Detailed request")
     request = driver.click("Next Detailed")
     job = driver.wait("one-shot settlement", lambda: driver.event("work-once", request))
@@ -95,7 +97,7 @@ def investigate(driver, profile):
     return detail["sequence"]
 
 
-def verify_investigation(records, sequence):
+def verify_investigation(records, sequence, resource):
     rows = {r["sequence"]: r for r in records if r["event"] == "submission-evidence"}
     ui = [r for r in records if r["event"] == "investigation"]
     require(all(r["operation"] == rows[r["sequence"]]["operation"] and
@@ -118,6 +120,16 @@ def verify_investigation(records, sequence):
             and jobs[0]["operation"] == rows[sequence]["operation"]
             and jobs[0]["submission"] == rows[sequence]["primary"]["submission"],
             "wrong or duplicate one-shot delivery")
+    if resource:
+        copy = jobs[0]["resource"]
+        counts = resource == "counts"
+        fields = (("testedInstances", "passedInstances", "requestedCount", "invalidInputs") if counts
+                  else ("requestedCount", "effectiveCount", "droppedCount", "overflow"))
+        require(copy["target"] == resource and copy["position"] == ("before" if counts else "after")
+                and copy["offsetBytes"] == 0 and copy["sizeBytes"] == 16 and work["effectiveCount"] > 0
+                and copy["words"] == [work[key] for key in fields], "wrong Finalize readback")
+    else:
+        require("resource" not in jobs[0], "unrequested resource capture")
     hidden, = [i for i, r in enumerate(records) if r["event"] == "investigation" and r["hide"]]
     settled = records.index(jobs[0])
     require(records[hidden]["current"] == sequence - 1 and hidden < records.index(work) < settled
@@ -179,8 +191,8 @@ def run(args, active):
             try:
                 sequence = None
                 if active:
-                    sequence = investigate(driver, args.profile)
-                    verify_investigation(driver.records, sequence)
+                    sequence = investigate(driver, args.profile, args.resource)
+                    verify_investigation(driver.records, sequence, args.resource)
                 else:
                     driver.wait("control window", driver.window.find)
                     driver.wait("control prefix", lambda: driver.event("window-output",
@@ -214,7 +226,7 @@ def run(args, active):
             verify_export(driver.records, dest, event)
     validation = validation_evidence(path.read_text(encoding="utf-8", errors="replace"),
                                      args.backend, strict=True)
-    manifest = dict(command=cmd, validation=validation, detailed=sequence,
+    manifest = dict(command=cmd, validation=validation, detailed=sequence, resource=args.resource,
                     sha256=artifact_hashes(viewer, overlay=True, detailed=True))
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return business(driver.records)
@@ -227,6 +239,7 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--resource", choices=("counts", "bucket"))
     options = parser.parse_args()
     try:
         query = run(options, True)

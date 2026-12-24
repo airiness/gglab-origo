@@ -19,7 +19,8 @@ namespace origo::rendergraph
         UnsupportedTarget,
         MissingCopySource,
         BudgetExceeded,
-        UnsupportedSynchronization
+        UnsupportedSynchronization,
+        AllocationFailed
     };
 
     struct CaptureDiagnostic
@@ -29,6 +30,8 @@ namespace origo::rendergraph
         std::optional<PassIndex> pass;
         std::optional<VersionId> version;
         ResourceRange range;
+        // The request fits the configured budget but other owners still hold slots.
+        bool busy = false;
     };
 
     struct PlannedCapture
