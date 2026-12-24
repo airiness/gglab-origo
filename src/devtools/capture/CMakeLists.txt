@@ -106,6 +106,27 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     origo_source_tree(origo-capture-reader "${tools}/capture")
     set_property(TARGET origo-capture-reader PROPERTY FOLDER "Tools")
     add_dependencies(origo-capture origo-capture-reader)
+
+    set(comparator "$<TARGET_FILE_DIR:origo-capture>/capture-compare.pyz")
+    add_custom_target(origo-capture-compare ALL
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${comparator}" --compare
+        SOURCES ${readerSources} "${tools}/capture/compare.py"
+            "${tools}/capture/comparison_sources.py" "${tools}/capture/comparison_rules.py"
+            "${tools}/capture/viewer_receipts.py" "${tools}/capture/graph_receipts.py"
+            "${tools}/capture/replay.py" "${PROJECT_SOURCE_DIR}/src/rhi/tests/readback.py"
+            "${PROJECT_SOURCE_DIR}/src/rhi/tests/offscreen_recipe.py"
+            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer_test_support.py"
+            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/run_courtyard_capture.py"
+            "${tools}/capture/tests/check_compare.py"
+        VERBATIM)
+    add_dependencies(origo-capture-compare origo-capture)
+    origo_source_tree(origo-capture-compare "${tools}/capture")
+    set_property(TARGET origo-capture-compare PROPERTY FOLDER "Tools")
+    if(BUILD_TESTING)
+        add_test(NAME origo-capture-compare COMMAND "${Python3_EXECUTABLE}" -B -I -S
+            "${tools}/capture/tests/check_compare.py" "${comparator}")
+        set_tests_properties(origo-capture-compare PROPERTIES LABELS "core;capture" TIMEOUT 90)
+    endif()
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
@@ -157,7 +178,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     origo_set_msvc_options(origo-capture-tests)
     origo_source_tree(origo-capture-tests .)
     set_property(TARGET origo-capture-tests PROPERTY FOLDER "Tests/DevTools")
-    add_dependencies(origo-capture-tests origo-capture)
+    add_dependencies(origo-capture-tests origo-capture-compare)
     add_test(NAME origo-capture-replay-recipes
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_replay.py"
             "$<TARGET_FILE:origo-capture>")

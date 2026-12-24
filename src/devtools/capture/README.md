@@ -350,6 +350,68 @@ ctest --test-dir $b -C Develop -R '^origo-(viewer-offscreen-retry|capture-replay
   for the controlled retry and negative cases. Strict validation and receipt
   collection change the workload. Keep these results separate from timing baselines.
 
+## Compare runs offline
+
+Build `origo-capture-compare` in the [CPU build](#build-and-test) or use the
+copy built with `origo-capture-replay`. Keep `capture-compare.pyz` next to
+the trusted `origo-capture` executable. The comparator uses the adjacent
+recipe checker for replay inputs. It never launches a GPU host, executes
+a command from the evidence or updates a baseline.
+
+After the [Viewer example](#viewer-replay), run a second experiment and compare
+the recorded publication roles. Each output directory must be new and outside
+the inputs. Its parent must exist.
+
+```powershell
+$compare = "$b/Develop/capture-compare.pyz"
+$left = "$b/new-viewer-courtyard"
+$right = "$b/repeat-viewer-courtyard"
+python -B -I -S "$b/capture-replay-Develop.pyz" "$b/viewer-courtyard.json" src/devtools/capture/recipes/reverse.json --output $right
+if ($LASTEXITCODE) { throw "Replay failed" }
+python -B -I -S $compare $left $right --output "$b/pair" --question alignment --question counts --question graph --question image
+Get-Content -Raw "$b/pair/comparison.json" | ConvertFrom-Json -Depth 64 | Select-Object -ExpandProperty questions
+ctest --test-dir $b -C Develop -R '^origo-capture-compare$' --no-tests=error --output-on-failure
+```
+
+Either operand may also be a relocated capture package. For example, to check
+an old Detailed delivery against a specific publication of another Detailed
+run, use `python -B -I -S $compare $oldPackage $newRun --publication initial --output "$b/view-pair"`.
+Use `unchanged` for the repeated publication. This selection scopes the comparison
+to counts and Work, or explicitly requested resources. It cannot recover the
+old host's missing input history. Two standalone Detailed packages compare
+their selected views directly.
+
+`comparison.json` records the left reference, right candidate, recipe and
+deployment conditions, raw file and manifest digests, Run and submission
+locators, producer checks, comparison rules, thresholds and reproduction
+arguments. Replace the output placeholder with a fresh path. Treat local paths
+and driver details as potentially sensitive when sharing a report.
+
+| Question | Scope |
+| --- | --- |
+| `alignment` | Registered inputs, actual path, effective observations and logical publication roles. The same native Run or a shared archive cannot demonstrate a new execution. |
+| `counts` | Capacity, requested, effective, dropped and overflow from each delivery or frozen member. |
+| `work` | Validate each ordered reservation and consumer locally. Compare multiplicities by fixed courtyard placement and section. Truncated prefixes may retain different members. Statistics alone cannot prove membership. |
+| `graph` | Compare Viewer pass occurrences, commands, access and production relations. Show observation copies and barriers separately. Independent graph snapshots cover primary and optional output roles at both cutoffs. |
+| `resources` | Compare matching 16-byte Work headers at the selected boundary or observed Detailed float4 positions with absolute tolerance 0.000002. An unbound execution snapshot cannot establish scene identity. |
+| `image` | Full clear RGBA8 readbacks or the Viewer sRGB RGB8 composite. Each difference PPM repeats the largest absolute channel error in grayscale. The default limit is zero within a backend. Across backends supply `--max-channel-delta N` (0 to 255) to make a decision. |
+| `performance` | Recompute frozen measurement coverage, exclusions and rank deltas (right minus left). A single pair lacks the cache controls and paired trials needed to establish an improvement. |
+
+With no `--question`, the fixed case selects questions including Work for
+courtyard and performance for measurement. A Statistics-only comparison may
+therefore return 4 even when its counts and pixels match. Request individual
+questions to narrow the claim. Inspect each result even on a nonzero exit.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every requested question qualifies as equivalent, a legal reorder or a legal prefix |
+| 1 | Invalid evidence or tool / output failure |
+| 2 | Invalid invocation or unsafe destination |
+| 3 | A difference or exceeded tolerance |
+| 4 | Insufficient evidence |
+| 5 | Incompatible inputs, identities or scopes |
+| 6 | Unfinished or failed source execution |
+
 ## Measuring CPU costs
 
 Enable both Capture options and testing. Build `origo-observation-costs`

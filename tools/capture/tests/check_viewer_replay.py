@@ -4,6 +4,7 @@ import argparse
 import copy
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_replay_run import MISSING, ROOT, invoke, launch, replay, request, require, source
+from check_replay_run import MISSING, ROOT, compare, invoke, launch, replay, request, require, source
 
 sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 import viewer_receipts
@@ -155,6 +156,42 @@ def check(args, out):
             progress_checks(dest, label == "measurement")
         if label == "original":
             baseline = {p: replay.digest(p) for p in dest.rglob("*") if p.is_file()}
+    def pair(first, second, expected, *options):
+        result = compare(paths["tool"], out / first, out / second, out / ("compare-" + second),
+                         expected, *options)
+        return result["questions"]
+
+    repeat = pair("original", "repeat", 4)
+    require(repeat["alignment"]["status"] == repeat["counts"]["status"] == "equivalent"
+            and repeat["work"]["status"] == "insufficient", "Statistics mistaken for Detailed")
+    zero = pair("original", "zero", 3)
+    require(zero["counts"]["status"] == "different" and zero["image"]["status"] == "equivalent",
+            "Changed capacity undetected")
+    diagnostic = pair("original", "diagnostic", 4)
+    lanes = diagnostic["graph"]["events"]["initial/primary"]["lanes"]
+    require(lanes["business"]["status"] == "equivalent" and lanes["observation"]["status"] == "different",
+            "Observation contaminated business dependencies")
+    # A bare package alone has no cross-run event ordinal. Pick the target explicitly.
+    old = out / "diagnostic/detailed-1"
+    selected = out / "selected"
+    invoke([sys.executable, "-B", "-I", "-S", paths["tool"].with_name("capture-compare.pyz"),
+            old, out / "original", "--publication", "unchanged", "--output", selected], 4)
+    chosen = json.loads((selected / "comparison.json").read_bytes())
+    require(chosen["questions"]["counts"]["status"] == "equivalent" and
+            chosen["questions"]["work"]["status"] == "insufficient"
+            and chosen["right"]["workSelection"]["localEvent"] == "unchanged", "Wrong publication")
+    partial = out / "partial"
+    shutil.copytree(out / "repeat", partial)
+    (partial / "input.json").unlink()
+    limited = pair("original", "partial", 4)
+    require(limited["alignment"]["status"] == "insufficient" and limited["counts"]["status"] == "equivalent",
+            "Lost input did not narrow scope")
+    if inventory["measurement"]:
+        measured = pair("measurement", "measurement-repeat", 4)
+        performance = measured["performance"]
+        require(performance["improvement"] is None and performance["status"] == "insufficient"
+                and all(item["members"] == 300 for item in performance["coverage"]), "Unpaired performance")
+
     absent = launch(args.bundle, request(cases, COURTYARD, api, MISSING, config),
                     out / "absent", "host", args.strict_validation)
     require(absent["run"]["id"] not in runs and not absent["submissions"] and not absent["attempts"]

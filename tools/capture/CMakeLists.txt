@@ -43,7 +43,7 @@ add_custom_target(origo-capture-replay ALL
     SOURCES build_replay.py replay.py graph_receipts.py viewer_receipts.py
         tests/check_replay_run.py tests/check_viewer_replay.py
     VERBATIM)
-add_dependencies(origo-capture-replay ${replayHosts})
+add_dependencies(origo-capture-replay origo-capture-compare ${replayHosts})
 origo_source_tree(origo-capture-replay .)
 set_property(TARGET origo-capture-replay PROPERTY FOLDER "Tools")
 

@@ -307,7 +307,7 @@ def offscreen(cmd, env, cwd, out, shot, args):
                      validation=validation_evidence(text, args.backend, args.strict_validation))
 
 
-def verify_offscreen(records, image, shot, args):
+def verify_offscreen_records(records, shot, args):
     device, = [record for record in records if record["event"] == "device"]
     initial, repeat = [record for record in records if record["event"] == "courtyard-capture"]
     work = verify_courtyard_work(records, args, shot)
@@ -328,9 +328,14 @@ def verify_offscreen(records, image, shot, args):
         require(frame["draws"] == 25 and frame["triangles"] == 4250, "missing courtyard geometry")
         verify_graphs(frame["sceneGraph"], frame["outputGraph"], frame["sceneSubmissionPoint"],
                       frame["outputSubmissionPoint"], frame["colorRevision"], "Offscreen output")
+    return device, [initial, repeat], work
+
+
+def verify_offscreen(records, image, shot, args):
+    device, frames, work = verify_offscreen_records(records, shot, args)
     rgb = read_ppm(image)
     verify_image(rgb)
-    return rgb, {"device": device, "frames": [initial, repeat], **work_evidence(work)}
+    return rgb, {"device": device, "frames": frames, **work_evidence(work)}
 
 
 def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):

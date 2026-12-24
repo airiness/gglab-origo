@@ -30,6 +30,21 @@ def invoke(cmd, code=0):
     return result.stdout
 
 
+def compare(tool, left, right, output, expected, *options):
+    command = [sys.executable, "-B", "-I", "-S", tool.with_name("capture-compare.pyz"),
+               left, right, "--output", output, *options]
+    summary = json.loads(invoke(command, expected))
+    report = json.loads((output / "comparison.json").read_bytes())
+    require(report["status"] == summary["status"], summary)
+    for side, path in (("left", left), ("right", right)):
+        ref = report[side]
+        require(ref["source"] == str(path) and
+                ref["files"]["replay.json"] == replay.digest(path / "replay.json"), side)
+        for entry in ref["packages"]:
+            require(entry["manifestSha256"] == replay.digest(path / entry["path"] / "manifest.json"), side)
+    return report
+
+
 def request(cases, case, api, adapter, config):
     recipe = dict(cases[case]["template"])
     binding = "VulkanMutableV1" if api == "vulkan" else "D3d12DirectV1"
@@ -239,11 +254,28 @@ def hardware(args, out, cases, inventory, paths):
                 invoke([sys.executable, "-I", "-S", args.bundle, dest / "recipe.json", dest / "input.json",
                         "--output", dest], 1)
 
+        pair = compare(paths["tool"], out / name, out / (name + "-repeat"), out / (name + "-pair"), 0)
+        require(pair["status"] == "equivalent" and pair["left"]["run"] != pair["right"]["run"], name)
+        if name == GRAPH:
+            require(pair["questions"]["graph"]["topology"] ==
+                    [["quadrants", "primary"], ["quadrants", "output"], ["clear", "primary"]], name)
+            broken = out / "wrong-output"
+            shutil.copytree(out / (name + "-repeat"), broken)
+            result = json.loads((broken / "replay.json").read_bytes())
+            result["outputs"]["clear"] = "submitted"
+            (broken / "replay.json").write_text(json.dumps(result))
+            wrong = compare(paths["tool"], out / name, broken, out / "output-conflict", 1)
+            require(wrong["right"]["review"] == "invalid", name)
+        else:
+            for image in pair["questions"]["image"]["images"].values():
+                require(image["maxDelta"] == 0 and image["region"] == [0, 0, 7, 5], name)
         absent = request(cases, name, api, MISSING, config)
         failed = launch(args.bundle, absent, out / (name + "-absent"), "host", args.strict_validation)
         require(failed["run"]["id"] not in runs | failed_runs and "actual" not in failed
                 and failed["hostConfiguration"] == config and failed["hostExitCode"] != 0 and not failed["submissions"]
                 and not failed["packages"] and "log" in failed, failed)
+        failure = compare(paths["tool"], out / name, out / (name + "-absent"), out / (name + "-failure"), 6)
+        require(failure["status"] == "execution-failed", name)
         failed_runs.add(failed["run"]["id"])
         if name == GRAPH:
             late = late_failure(args, paths, out / "late-failure")
