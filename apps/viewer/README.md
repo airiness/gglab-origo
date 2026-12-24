@@ -110,8 +110,9 @@ alone. The viewport continues to show the live scene.
 - The host requires Detailed and every selected header. The pair uses two
   separate slots on one submission. A reservation refusal keeps Statistics
   unless another reader independently needs Detailed. The panel and the
-  `work-once` event show the latest complete result. Frozen packages omit
-  the captured bytes.
+  `work-once` event show the latest complete result. A frozen
+  [scene snapshot](../../src/devtools/capture/README.md#execution-snapshot2)
+  retains four 32-bit words per delivered header at its cutoff.
 
 During a fixed Profiler measurement you can still look up evidence and release a
 held reference. The investigation panel disables **Hold**, **Freeze**, **Export

@@ -281,6 +281,28 @@ def check(root, tool, reader, producer, *options):
                     and report["sceneReview"]["resource"] == "available", "wrong dependency scope")
         change_package("late-2", lambda d, m: d["scene"].update(inputs="failed", section=None),
                        missing_inputs)
+
+        # The bucket records requested and effective items, not how many instances passed.
+        for counts in ([1, 0, 2, 0], [3, 3, 2, 0]):
+            reject("late-4", lambda d, m: d["scene"]["results"].update(counts=counts))
+        for dispatch in ("append", "finalize"):
+            def reuse_index(doc, _):
+                scene = doc["scene"]
+                scene["draw"]["key"]["index"] = scene["work"][dispatch]["key"]["index"]
+            reject("late-2", reuse_index)
+
+        # The early snapshot has commands but no delivered counts, items or resource samples.
+        def delivery(state, *, omit_commands=False):
+            def change(doc, meta):
+                doc["work"]["state"] = meta["evidence"][0]["work"] = state
+                if omit_commands:
+                    doc["scene"]["work"] = None
+            return change
+
+        for state in ("budget-full", "failed"):
+            change_package("early-1", delivery(state), read)
+            reject("early-1", delivery(state, omit_commands=True))
+        change_package("early-1", delivery("not-selected", omit_commands=True), read)
         for mutate in (
                 lambda s: s["primary"].update(point="1"),
                 lambda s: s["work"]["append"].update(capacity=1),
@@ -299,7 +321,7 @@ def check(root, tool, reader, producer, *options):
             reject("late-2", lambda d, m: mutate(d["scene"]))
         reject("early-2", lambda d, m: d["scene"].update(results=reports[1]["results"]))
         history()
-        print("Verified 12 scene snapshots, two coverage gaps and 15 rehashed errors with both readers")
+        print("Verified 12 scene snapshots, two coverage gaps and 21 rehashed errors with both readers")
         return
 
     if not options:

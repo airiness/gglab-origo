@@ -156,7 +156,8 @@ namespace origo::capture::detail
               "Wrong command delivery");
         if (scene.commands == Delivery::Available)
         {
-            Check(scene.work || (row.work != Delivery::Pending && !row.counts),
+            // A refused or failed readback leaves the dispatches in the submitted graph.
+            Check(scene.work || row.work == Delivery::NotSelected,
                   "Missing submitted Work commands");
             Check(scene.draw || !scene.section || !scene.section->rasterEnabled,
                   "Missing submitted section draw");
@@ -174,11 +175,22 @@ namespace origo::capture::detail
         if (scene.work)
         {
             ValidateCommands(*scene.work, row);
+            if (scene.draw)
+            {
+                const auto index = scene.draw->key.index;
+                Check(index != scene.work->append.key.index &&
+                          index != scene.work->finalize.key.index,
+                      "Section draw reuses a Work command index");
+            }
         }
         const auto& r = scene.results;
-        Check(!r.counts || (row.counts && (*r.counts)[2] == row.counts->requested &&
-                            (*r.counts)[1] <= (*r.counts)[0]),
-              "Wrong scene counts");
+        if (r.counts)
+        {
+            const auto& [tested, passed, requested, invalid] = *r.counts;
+            Check(row.counts && requested == row.counts->requested && passed <= tested &&
+                      requested >= passed && (passed || !requested),
+                  "Wrong scene counts");
+        }
         ValidateResources(scene, row);
         Check((scene.inputs == Delivery::Available) == bool(scene.section) &&
                   scene.inputs != Delivery::Pending && scene.inputs != Delivery::BudgetFull,

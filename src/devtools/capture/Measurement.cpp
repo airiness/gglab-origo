@@ -206,7 +206,6 @@ namespace origo::capture::detail
             {
                 const auto first = Decimal(workload.at("firstMember"));
                 const auto warmup = Decimal(workload.at("firstWarmup"));
-                Decimal(workload.at("startSequence"));
                 Check(!workload.contains("frames") && !workload.contains("composites") &&
                           !header.at("deadlineMs").is_null() &&
                           header.at("anchor") != "independent-graph" &&
@@ -217,6 +216,26 @@ namespace origo::capture::detail
                           (Decimal(workload.at("workBudgetBytes")) ||
                            header.at("requireWork") == false),
                       "Invalid viewer window boundary or plan");
+                // Only scene-anchored warm-up guarantees that many publications.
+                const auto start = Decimal(workload.at("startSequence"));
+                const auto warmed =
+                    header.at("anchor") == "scene-submission" ? Unsigned(header.at("warmed")) : 0;
+                std::uint64_t scene = 0;
+                auto previous = start;
+                for (const auto& [operation, row] : members)
+                {
+                    if (!Decimal(row->at("sceneGraph").at("point")))
+                    {
+                        continue;
+                    }
+                    const auto current = Decimal(row->at("scene"));
+                    const auto sequence = Decimal(row->at("sequence"));
+                    Check(current && (!scene || current == scene) && sequence > previous &&
+                              sequence - start > warmed,
+                          "Invalid viewer window publication sequence");
+                    scene = current;
+                    previous = sequence;
+                }
                 return;
             }
             const bool timed = header.at("mode") != "cpu";

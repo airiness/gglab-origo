@@ -162,7 +162,17 @@ def verify_source(header, rows, version):
             and (not header["requireWork"] or (workload["inspection"] != "None"
                                               and number(workload["workBudgetBytes"]))),
             "wrong viewer window plan")
-    number(workload["startSequence"])
+    previous = number(workload["startSequence"])
+    if header["anchor"] == "scene-submission":
+        previous += uint(header["warmed"])
+    scene = None
+    for row in rows:
+        if not number(row["sceneGraph"]["point"]):
+            continue
+        current, sequence = number(row["scene"]), number(row["sequence"])
+        require(current and scene in (None, current) and sequence > previous,
+                "invalid viewer window publication sequence")
+        scene, previous = current, sequence
     return host
 
 

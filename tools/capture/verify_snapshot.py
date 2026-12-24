@@ -218,7 +218,8 @@ def headers(scene, work):
     counts = work["counts"]
     if actual is not None:
         tested, passed, requested, _ = words(actual, 4)
-        require(counts and requested == counts["requested"] and tested >= passed, "Wrong counts")
+        require(counts and requested == counts["requested"] and tested >= passed
+                and requested >= passed and (passed or not requested), "Wrong counts")
     require(target in ("none", "counts", "bucket", "append-counts") and state in DELIVERY
             and (target == "none") == (state == "not-selected")
             and (state != "pending" or work["state"] == "pending")
@@ -300,7 +301,7 @@ def verify_scene(doc):
             and scene["inputs"] in ("available", "failed", "not-selected")
             and (scene["inputs"] == "available") == (section is not None), "Invalid selection")
     if scene["commands"] == "available":
-        require(scene["work"] is not None or work["state"] not in ("pending", "available"),
+        require(scene["work"] is not None or work["state"] == "not-selected",
                 "Missing submitted Work commands")
         require(draw is not None or section is None or not section["rasterEnabled"],
                 "Missing submitted section draw")
@@ -310,6 +311,9 @@ def verify_scene(doc):
         fields(draw, "key", "instanceSlot", "sectionIndex", "firstIndex", "firstVertex",
                "vertexCount", "firstInstance", "instanceCount", "geometryData")
         command(draw["key"])
+        if scene["work"] is not None:
+            require(all(draw["key"]["index"] != scene["work"][stage]["key"]["index"]
+                        for stage in ("append", "finalize")), "Section draw reuses a Work command index")
         view(draw["geometryData"], 1)
         for k, v in draw.items():
             if k not in ("key", "geometryData"):

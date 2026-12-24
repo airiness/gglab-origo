@@ -629,11 +629,16 @@ still use version 1. Both versions use the same size limits and publication path
   pending states. Reading a version never issues a copy or polls the producer.
 - `scene-commands/1` records the Append and Finalize dispatches and the selected
   section draw when available. The keys identify the command, pass, program and
-  variant. Access indices are pass-local. View kinds 1, 2 and 3 denote raw SRV,
-  structured SRV and structured UAV. Logical resource versions are graph-local.
+  variant. The three command indices must be distinct within the primary graph.
+  When commands are available, both dispatches remain required even if the
+  readback budget was exhausted or the readback failed. Access indices are
+  pass-local. View kinds 1, 2 and 3 denote raw SRV, structured SRV and structured
+  UAV. Logical resource versions are graph-local.
 - `work-header/1` records four 32-bit words at offset zero. `counts` selects the
   Finalize input, `bucket` its output and `append-counts` both sides of Append.
   Each sample carries the pass, resource and version at the selected boundary.
+  Each passing instance requests at least one item. Zero passing instances
+  must yield zero requests, even when only the bucket was sampled.
 - `scene-section/1` records one published section, an optional accepted edit,
   the selected mapping upload if present, and an optional Detailed check. The
   scene ID scopes the slot and generation of each object. FP32 values use unsigned
@@ -681,6 +686,12 @@ count, stop and `history-position` cutoff are checked against the report. This c
 is the history head at sealing, not the last operation, queue point or deadline.
 Controlled fixtures can reuse a Run. Short IDs only have meaning in their own Run
 and dictionary. A complete artifact is not evidence of complete coverage.
+
+For `viewer-window`, both readers follow numeric operation order. Members with a
+scene submission point must publish the same scene with strictly increasing
+sequences after `startSequence`. With the `scene-submission` anchor, the first
+publication must also follow all completed warm-up submissions. Gaps are valid.
+Attempts without a scene point do not advance the sequence.
 
 `memberSetSha256` hashes the following sequence defined by this profile: sort by
 unsigned numeric operation, reject duplicate operations, and append one ASCII line

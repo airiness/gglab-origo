@@ -1,5 +1,6 @@
 """Exercise the frozen window profile without a Viewer build, device or current producer."""
 
+import copy
 import hashlib
 import json
 import os
@@ -13,6 +14,28 @@ import unittest
 
 MAX_REPORT_BYTES = 16 * 1024 * 1024
 FIFO_KEY = b"9084197206972457703,1,11,16,12,13,14,15\n"
+
+
+def window_pair():
+    # Keep equal timings, but put the later operation first in both file and lexical order.
+    report = json.loads(FIFO.read_bytes())
+    report["header"].update(target=2, attempts=4)
+    first, = report["members"]
+    first["sequence"] = "34"
+    second = copy.deepcopy(first)
+    second.update(operation="101", step="17", sequence="36", color="38", producerColor="38",
+                  producerPoint="70", hostStartNs=str(int(first["hostStartNs"]) + int(first["hostIntervalNs"])))
+    second["sceneGraph"].update(graph="102", submission="103", point="70", page="5", collected="18")
+    second["outputGraph"].update(graph="104", submission="105", point="71", page="6", collected="19")
+    report["members"].insert(0, second)
+    summary = report["summary"]
+    summary["members"] = 2
+    for states in summary["states"].values():
+        state, = states
+        states[state] = 2
+    for metric in ("cpuNs", "sceneNs", "outputNs"):
+        summary[metric].update(count=2, p95Operation="101", maxOperation="101")
+    return report
 
 
 class Measurement(unittest.TestCase):
@@ -79,6 +102,50 @@ class Measurement(unittest.TestCase):
         original = json.loads(self.entry.read_bytes())
         self.assertNotEqual(another.pop("packageId"), original.pop("packageId"))
         self.assertEqual(another, original)
+
+    def test_window_start(self):
+        self.pack(FIFO.read_bytes())
+        report = json.loads(FIFO.read_bytes())
+        for sequence in ("30", "31", "32"):
+            with self.subTest(sequence=sequence):
+                report["members"][0]["sequence"] = sequence
+                self.replace(json.dumps(report).encode())
+                self.reject()
+
+    def test_window_publications(self):
+        report = window_pair()
+        self.pack(json.dumps(report).encode())
+        self.invoke(TOOL, "inspect", self.package)
+        self.read()
+        for change in (dict(sequence="34"), dict(sequence="33"), dict(scene="2")):
+            with self.subTest(change=change):
+                altered = copy.deepcopy(report)
+                altered["members"][0].update(change)
+                self.replace(json.dumps(altered).encode())
+                self.reject()
+
+    def test_window_rejected_operation(self):
+        report = window_pair()
+        report["header"]["anchor"] = "operation"
+        second, first = report["members"]
+        # Neither operation warm-up nor a rejected attempt guarantees a scene submission.
+        second["sequence"] = "31"
+        unsubmitted = dict(graph="0", submission="0", device="0", queue=0, point="0", attempt="rejected",
+                           requested="off", actual="off", issue=0, state="not-selected", failure="none",
+                           collected="0", collectedNs="0")
+        first.update(scene="0", sequence="0", color="0", producerColor="0", producerPoint="0",
+                     presentation="no-output", attempt="rejected", sceneGraph=unsubmitted, outputGraph=unsubmitted)
+        summary = report["summary"]
+        summary.update(complete=False, success=False, missingRequired=1)
+        for name in ("scene", "output"):
+            summary["states"][name] = {"available": 1, "not-selected": 1}
+            summary[name + "Ns"].update(count=1, p50Operation="101")
+        self.pack(json.dumps(report).encode())
+        self.invoke(TOOL, "inspect", self.package)
+        self.read(status=3)
+        second["sequence"] = "30"
+        self.replace(json.dumps(report).encode())
+        self.reject()
 
     def test_deadline_takes_precedence(self):
         report = json.loads(FIFO.read_bytes())
