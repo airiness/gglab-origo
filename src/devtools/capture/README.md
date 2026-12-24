@@ -150,6 +150,14 @@ Core exercises the production exporter with controlled native records, cancellat
 an altered staged file, an existing destination, two independent readers, wrong references,
 malformed and rehashed data, the maximum 64-bit completion point and a genuine pixel failure.
 
+On Windows, `origo-capture` takes native wide paths and writes path text as UTF-8.
+Run `origo-capture-replay-recipes` and `origo-capture-relocation` on a system with
+a non-UTF-8 ANSI code page to exercise the command-line boundary. The tests vary
+one path at a time, compare the resolved plan and package contents with ASCII
+controls, and check the reported names for missing files and directories.
+With the replay bundle deployed, `origo-capture-replay-contracts` also checks
+the frozen inputs in a Unicode output directory before host startup.
+
 To test frozen executions, enable both Capture options and build `origo-snapshot-tests`
 and `origo-retention-tests` along with the CPU test targets above. With a windowed Viewer,
 also build `origo-viewer-window-tests`. Run `ctest -R '^origo-capture-(retention|snapshot.*)$'`

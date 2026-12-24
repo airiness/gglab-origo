@@ -52,7 +52,7 @@ else()
 endif()
 
 set(captureSources Package.cpp Clear.cpp Measurement.cpp Detailed.cpp SnapshotArchive.cpp SceneArchive.cpp SceneReview.cpp Archive.h
-    Replay.cpp Replay.h)
+    Replay.cpp Replay.h PathEncoding.h)
 set(captureHeader include/origo/capture/Package.h)
 if(WIN32)
     list(APPEND captureSources Win32Digest.cpp)

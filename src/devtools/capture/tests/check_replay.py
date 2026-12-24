@@ -143,6 +143,22 @@ def exercise(tool, root):
     check(example, data, env, ("missing-capability", "work-detailed"))
     upgraded = changes(env, capabilities=env["capabilities"] + ["work-detailed"])
     require(check(example, data, upgraded) == plan, "declared capabilities changed the plan")
+
+    # Vary one native path at a time. Include a non-BMP character even on East Asian code pages.
+    def from_files(recipe, source, environment, expected=0):
+        return invoke("check-recipe", recipe, source, "--environment", environment, expected=expected)
+
+    files = dict(recipe=root / "request.json", source=root / "input.json", environment=root / "environment.json")
+    control = from_files(**files)
+    for role, original in files.items():
+        moved = root / ("验证 🧪 " + original.name)
+        moved.write_bytes(original.read_bytes())
+        require(from_files(**{**files, role: moved}) == control, f"Path changed verdict for {role}")
+    bad_env = root / "错误 🧪.json"
+    bad_env.write_bytes(b"{")
+    invalid = from_files(**changes(files, environment=bad_env), expected=1)
+    require((invalid["code"], invalid["field"]) == ("invalid-json", "environment"), invalid)
+
     detailed = changes(base, observations=plan["observations"])
     check(detailed, data, env, ("missing-capability", "work-detailed"))
     for capacity in (0, 25):

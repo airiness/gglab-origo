@@ -165,7 +165,11 @@ def contracts(args, out, cases, inventory, paths):
     recipe = request(cases, CLEAR, api, MISSING, config)
     different = "Release" if config != "Release" else "Debug"
     bad = dict(recipe, conditions=dict(recipe["conditions"], configuration=different))
-    launch(bundle, bad, out / "configuration", "requirements")
+    # Stop after preflight so the installed checker exercises frozen absolute paths without a GPU.
+    control = launch(bundle, bad, out / "configuration", "requirements")
+    relocated = launch(bundle, bad, out / "重跑 🧪", "requirements")
+    require(relocated["checkSha256"] == control["checkSha256"],
+            "Output path changed the recipe, input digest or resolved plan")
     for name in ("viewer-courtyard", "viewer-measurement"):
         if "viewer" not in inventory["files"] or (name == "viewer-measurement" and not inventory["measurement"]):
             launch(bundle, request(cases, name, api, MISSING, config), out / name, "requirements")

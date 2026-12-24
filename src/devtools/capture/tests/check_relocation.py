@@ -73,6 +73,49 @@ class Relocation(unittest.TestCase):
         self.assertIn(result["packageId"].encode(), inspection)
         return result
 
+    def test_unicode_paths(self):
+        def evidence(package):
+            report = self.read(package)
+            manifest = json.loads((package / "manifest.json").read_bytes())
+            self.assertEqual(report.pop("packageId"), manifest.pop("packageId"))
+            return report, manifest
+
+        inputs = sources(self.root / "inputs")
+        for profile, paths in inputs.items():
+            with self.subTest(profile=profile):
+                command = "pack-" + profile
+                control = self.root / profile
+                self.invoke(TOOL, command, *paths, control)
+                expected = evidence(control)
+
+                # Change each source, the publication directory and the relocated path separately.
+                for index, path in enumerate(paths):
+                    args = paths.copy()
+                    args[index] = path.rename(path.with_name("输入 🧪 " + path.name))
+                    dest = self.root / f"{profile}-{index}"
+                    self.invoke(TOOL, command, *args, dest)
+                    args[index].rename(path)
+                    self.assertEqual(evidence(dest), expected)
+                published = self.root / ("发布 🧪 " + profile)
+                output = self.invoke(TOOL, command, *paths, published)
+                self.assertIn(str(published), output.decode("utf-8"))
+                moved = published.rename(self.root / ("归档 🧪 " + profile))
+                self.assertEqual(evidence(moved), expected)
+
+    def test_unicode_path_errors(self):
+        missing = self.root / "缺失 🧪.json"
+        bad_dest = self.root / "未创建 🧪" / "package"
+        for source, dest, expected in (
+                (missing, self.root / "unpublished", "Missing or linked file: " + missing.name),
+                (FIFO, bad_dest, str(bad_dest))):
+            with self.subTest(dest=dest):
+                result = subprocess.run([TOOL, "pack-measurement", source, dest], cwd=self.root,
+                                        capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(result.stdout)
+                self.assertIn(expected, result.stderr.decode("utf-8"))
+                self.assertFalse(dest.exists())
+
     def test_interrupted_publication(self):
         inputs = sources(self.root / "inputs")
         for profile in PROFILES:

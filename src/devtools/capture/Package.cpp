@@ -1,4 +1,5 @@
 #include "Archive.h"
+#include "PathEncoding.h"
 
 #include <fstream>
 #include <random>
@@ -87,8 +88,10 @@ namespace origo::capture
 
         std::string ReadFileBytes(const fs::path& path, FileRole role)
         {
-            Check(fs::is_regular_file(fs::symlink_status(path)) && HasValidLinks(path, role),
-                  "Missing or linked file: " + path.filename().string());
+            if (!fs::is_regular_file(fs::symlink_status(path)) || !HasValidLinks(path, role))
+            {
+                throw std::runtime_error("Missing or linked file: " + ToUtf8(path.filename()));
+            }
             const auto size = fs::file_size(path);
             const bool payload = role == FileRole::ClearData || role == FileRole::Measurement;
             Check(size > 0 && size <= (payload ? kMaxPayloadBytes : kMaxMetadataBytes),

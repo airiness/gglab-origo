@@ -1,26 +1,32 @@
 #include <origo/capture/Package.h>
 
+#include "PathEncoding.h"
 #include "Replay.h"
 
 #include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <optional>
-#include <string_view>
+#include <string>
 
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** argv)
+#else
 int main(int argc, char** argv)
+#endif
 {
     using namespace origo::capture;
     using Clock = std::chrono::steady_clock;
     try
     {
-        if (argc == 2 && std::string_view(argv[1]) == "list-cases")
+        const std::string command = argc > 1 ? detail::ToUtf8(argv[1]) : "";
+        if (argc == 2 && command == "list-cases")
         {
             std::cout << detail::ListReplayCases() << '\n';
             return 0;
         }
-        if ((argc == 4 || (argc == 6 && std::string_view(argv[4]) == "--environment")) &&
-            std::string_view(argv[1]) == "check-recipe")
+        if (command == "check-recipe" &&
+            (argc == 4 || (argc == 6 && detail::ToUtf8(argv[4]) == "--environment")))
         {
             std::optional<std::filesystem::path> environment;
             if (argc == 6)
@@ -32,31 +38,32 @@ int main(int argc, char** argv)
             return result.accepted ? 0 : 1;
         }
         const auto start = Clock::now();
-        if (argc == 5 && std::string_view(argv[1]) == "pack-clear")
+        if (argc == 5 && command == "pack-clear")
         {
             const auto staged = StagedPackage::StageClear(argv[2], argv[3], argv[4]);
             staged.Publish();
-            std::cout << "Published " << argv[4] << '\n';
+            std::cout << "Published " << detail::ToUtf8(argv[4]) << '\n';
         }
-        else if (argc == 4 && std::string_view(argv[1]) == "pack-measurement")
+        else if (argc == 4 && command == "pack-measurement")
         {
             const auto staged = StagedPackage::StageMeasurement(argv[2], argv[3]);
             const auto stagedAt = Clock::now();
             staged.Publish();
             std::cout
-                << "Published " << argv[3]
+                << "Published " << detail::ToUtf8(argv[3])
                 << " measurement-window/1 structure and identities checked; statistics=unverified\n"
                 << "Import and stage us: "
                 << std::chrono::duration_cast<std::chrono::microseconds>(stagedAt - start).count()
                 << '\n';
         }
-        else if (argc == 4 && std::string_view(argv[1]) == "pack-detailed")
+        else if (argc == 4 && command == "pack-detailed")
         {
             const auto staged = StagedPackage::StageDetailed(argv[2], argv[3]);
             staged.Publish();
-            std::cout << "Published " << argv[3] << " viewer-detailed/1; content=unverified\n";
+            std::cout << "Published " << detail::ToUtf8(argv[3])
+                      << " viewer-detailed/1; content=unverified\n";
         }
-        else if (argc == 3 && std::string_view(argv[1]) == "inspect")
+        else if (argc == 3 && command == "inspect")
         {
             const auto package = ReadPackage(argv[2]);
             std::cout << "Package " << package.id << " " << package.profile << " "
@@ -139,6 +146,21 @@ int main(int argc, char** argv)
             << std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count()
             << '\n';
         return 0;
+    }
+    catch (const std::filesystem::filesystem_error& error)
+    {
+        // what() can narrow the paths to the Windows system code page.
+        std::cerr << "Capture error: " << error.code().default_error_condition().message() << " ("
+                  << error.code() << ")";
+        for (const auto* path : {&error.path1(), &error.path2()})
+        {
+            if (!path->empty())
+            {
+                std::cerr << " " << detail::ToUtf8(*path);
+            }
+        }
+        std::cerr << '\n';
+        return 1;
     }
     catch (const std::exception& error)
     {
