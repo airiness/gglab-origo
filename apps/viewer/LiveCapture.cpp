@@ -18,24 +18,29 @@ namespace origo::viewer
             return error == std::errc{} && next == end;
         }
 
-        bool ParseSelection(std::string_view command, uint64_t& operation, uint64_t& submission)
+        bool ParseArguments(std::string_view command, std::span<uint64_t> args)
         {
-            constexpr std::string_view prefix = "show ";
-            if (!command.starts_with(prefix))
+            for (auto& arg : args)
             {
-                return false;
+                const auto split = command.find(' ');
+                if (split == command.npos)
+                {
+                    return false;
+                }
+                command.remove_prefix(split + 1);
+                if (!ParseId(command.substr(0, command.find(' ')), arg))
+                {
+                    return false;
+                }
             }
-            command.remove_prefix(prefix.size());
-            const auto split = command.find(' ');
-            return split != command.npos && ParseId(command.substr(0, split), operation) &&
-                   ParseId(command.substr(split + 1), submission);
+            return command.find(' ') == command.npos;
         }
     }
 
     LiveEvidence::LiveEvidence(std::string endpoint, uint64_t run, std::string_view backend,
-                               uint64_t deviceGeneration)
+                               uint64_t deviceGeneration, LiveWork* work)
         : m_Endpoint(std::move(endpoint)), m_Run(run), m_Backend(backend),
-          m_DeviceGeneration(deviceGeneration)
+          m_DeviceGeneration(deviceGeneration), m_Work(work)
     {
     }
 
@@ -108,11 +113,24 @@ namespace origo::viewer
         {
             reply["operations"] =
                 locked ? Json::array({"status"}) : Json::array({"status", "latest", "show"});
+            if (!locked && m_Work)
+            {
+                reply["operations"].insert(reply["operations"].end(), {"observe", "job", "cancel"});
+                reply["maxTimeoutMs"] = LiveWork::kMaxTimeoutMs;
+                reply["retentionMs"] = LiveWork::kRetentionMs;
+                reply["jobSlots"] = LiveWork::kSlots;
+            }
             return result("ok");
         }
-        uint64_t operation = 0, submission = 0;
+        const auto verb = command.substr(0, command.find(' '));
+        const size_t count = verb == "observe"                    ? 3
+                             : verb == "job"                      ? 1
+                             : verb == "cancel" || verb == "show" ? 2
+                                                                  : 0;
+        std::array<uint64_t, 3> values{};
+        const auto args = std::span{values}.first(count);
         const bool latest = command == "latest";
-        if (!latest && !ParseSelection(command, operation, submission))
+        if (!latest && (!count || !ParseArguments(command, args)))
         {
             return result("invalid");
         }
@@ -120,6 +138,12 @@ namespace origo::viewer
         {
             return result("restricted");
         }
+        if (!latest && verb != "show")
+        {
+            return result(m_Work ? m_Work->Request(verb, args, policy, ObservationTime(), reply)
+                                 : "denied");
+        }
+        const uint64_t operation = values[0], submission = values[1];
         if (m_Shared.load() & kFresh)
         {
             m_Read = m_Shared.exchange(m_Read) & ~kFresh;

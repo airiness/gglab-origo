@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WindowCapture.h"
+#include "LiveWork.h"
 
 #include <array>
 #include <atomic>
@@ -16,7 +17,7 @@ namespace origo::viewer
     {
     public:
         LiveEvidence(std::string endpoint, uint64_t run, std::string_view backend,
-                     uint64_t deviceGeneration);
+                     uint64_t deviceGeneration, LiveWork* work = nullptr);
         void Publish(const capture::EvidenceIndex& history, bool restricted) noexcept;
         [[nodiscard]] const std::string& Endpoint() const noexcept { return m_Endpoint; }
         [[nodiscard]] uint64_t Policy() const noexcept { return m_Policy.load(); }
@@ -33,6 +34,7 @@ namespace origo::viewer
         uint64_t m_Run;
         std::string m_Backend;
         uint64_t m_DeviceGeneration;
+        LiveWork* m_Work;
         // The producer and consumer each own one slot. Exchange only the third slot.
         static constexpr size_t kSlots = 3;
         static constexpr size_t kFresh = std::bit_ceil(kSlots);
@@ -47,10 +49,13 @@ namespace origo::viewer
     class LiveCapture
     {
     public:
-        LiveCapture(const capture::EvidenceIndex& history, std::string_view backend);
+        LiveCapture(const capture::EvidenceIndex& history, std::string_view backend,
+                    bool work = false);
         ~LiveCapture();
         void Publish(const capture::EvidenceIndex& history, bool restricted) noexcept;
         void Revoke() noexcept;
+        [[nodiscard]] LiveWork* Jobs() const noexcept;
+        void Advance(WindowCapture& capture, bool restricted, bool available) noexcept;
         [[nodiscard]] uint32_t Peer() const noexcept;
         [[nodiscard]] bool Active() const noexcept;
         [[nodiscard]] const std::string& Endpoint() const noexcept;

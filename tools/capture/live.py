@@ -1,4 +1,4 @@
-"""Query an explicitly shared Viewer without starting or controlling the host."""
+"""Inspect a shared Viewer or request one authorized Detailed observation."""
 
 import argparse
 import ctypes
@@ -27,7 +27,29 @@ FILE_WRITE_DATA = 2
 SECURITY_SQOS_PRESENT = 0x100000
 SECURITY_IDENTIFICATION = 0x10000
 EXIT = {"ok": 0, "unavailable": 1, "invalid": 2, "denied": 3, "restricted": 3, "expired": 4,
-        "not-found": 5, "mismatch": 6, "stale": 6}
+        "not-found": 5, "mismatch": 6, "stale": 6, "conflict": 7, "busy": 8}
+ARGUMENTS = {"status": (), "latest": (), "show": ("operation", "submission"),
+             "observe": ("key", "timeout_ms", "byte_limit"), "job": ("key",),
+             "cancel": ("key", "job_id")}
+WORK = ["observe", "job", "cancel"]
+
+
+def positive(value):
+    return isinstance(value, str) and re.fullmatch("[1-9][0-9]{0,19}", value) and int(value) <= MAX_ID
+
+
+def check_job(reply, command):
+    verb, key, *params = command.split()
+    row = reply["job"]
+    if (reply["restricted"] or row["key"] != key or not positive(row["id"])
+            or row["phase"] not in ("queued", "waiting", "recording", "submitted", "complete",
+                                    "expired", "cancelled", "rejected", "failed")
+            or (verb == "cancel" and params != [row["id"]])
+            or (verb == "observe" and params != [str(row["timeoutMs"]), row["byteLimit"]])):
+        raise ValueError("Wrong live job")
+    if row["phase"] in ("submitted", "complete") and not all(
+            positive(row[k]) for k in ("operation", "submission", "point")):
+        raise ValueError("Missing live job submission")
 
 
 def registration(endpoint):
@@ -108,8 +130,14 @@ def query(endpoint, command):
     if reply["status"] == "ok":
         if command == "status":
             allowed = ["status"] if reply["restricted"] else ["status", "latest", "show"]
-            if reply.get("operations") != allowed:
+            if not reply["restricted"] and reply.get("operations") == allowed + WORK:
+                if not all(type(reply[k]) is int and reply[k] > 0
+                           for k in ("maxTimeoutMs", "retentionMs", "jobSlots")):
+                    raise ValueError("Missing live job limits")
+            elif reply.get("operations") != allowed:
                 raise ValueError("Wrong live capability set")
+        elif command.partition(" ")[0] in WORK:
+            check_job(reply, command)
         else:
             row = reply["evidence"]
             selection = f"show {row['operation']} {row['primary']['submission']}"
@@ -146,9 +174,14 @@ def human(reply):
         return "\n".join([f"{len(reply['sessions'])} Viewer(s), {reply['unavailable']} unavailable",
                           *(human(row) for row in reply["sessions"])])
     if reply["status"] != "ok":
-        return f"{reply['status']}: {reply.get('error', 'no submission returned')}"
+        return f"{reply['status']}: {reply.get('error', 'request refused')}"
     if "operations" in reply:
         return reply["endpoint"] + "  " + ", ".join(reply["operations"])
+    if "job" in reply:
+        row = reply["job"]
+        details = "  ".join(f"{k} {row[k]}" for k in (
+            "decision", "operation", "submission", "requiredBytes", "requested", "effective") if k in row)
+        return f"Run {reply['run']}  key {row['key']}  job {row['id']}  {row['phase']}  {details}".rstrip()
     row = reply["evidence"]
     return (f"Run {reply['run']}  operation {row['operation']}  "
             f"submission {row['primary']['submission']}  scene sequence {row['sequence']}\n"
@@ -160,12 +193,11 @@ def main():
     parser.add_argument("--json", action="store_true", help="write the versioned machine response")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
-    for name in ("status", "latest", "show"):
+    for name, fields in ARGUMENTS.items():
         action = actions.add_parser(name)
         action.add_argument("endpoint")
-        if name == "show":
-            action.add_argument("operation")
-            action.add_argument("submission")
+        for field in fields:
+            action.add_argument(field)
     args = parser.parse_args()
     try:
         if sys.platform != "win32":
@@ -174,11 +206,11 @@ def main():
             reply = discover()
         else:
             cmd = args.action
-            if cmd == "show":
-                for value in (args.operation, args.submission):
-                    if not re.fullmatch("[1-9][0-9]{0,19}", value) or int(value) > MAX_ID:
-                        raise ValueError("Expected a positive 64-bit ID")
-                cmd += f" {args.operation} {args.submission}"
+            for field in ARGUMENTS[args.action]:
+                value = getattr(args, field)
+                if not positive(value):
+                    raise ValueError(f"Expected a positive 64-bit {field}")
+                cmd += " " + value
             reply = query(args.endpoint, cmd)
         text = json.dumps(reply) if args.json else human(reply)
         code = EXIT[reply["status"]]

@@ -170,7 +170,8 @@ namespace origo::viewer
                 if (options.captureLive)
                 {
                     m_Live.emplace(m_Capture->History(),
-                                   presentation.deviceInfo.at("backend").get<std::string>());
+                                   presentation.deviceInfo.at("backend").get<std::string>(),
+                                   options.captureLiveWork);
                     Emit({{"event", "live-capture"}, {"endpoint", m_Live->Endpoint()}});
                 }
 #endif
@@ -201,6 +202,7 @@ namespace origo::viewer
                             restricted |= m_Profiler.MeasurementStarting();
 #endif
                             m_Live->Publish(m_Capture->History(), restricted);
+                            m_Live->Advance(*m_Capture, restricted, !m_OnceAt);
                         }
 #endif
 #if ORIGO_VIEWER_PROFILING
@@ -232,6 +234,11 @@ namespace origo::viewer
                 }
 #if ORIGO_VIEWER_LIVE
                 // Withdraw access before draining submissions, including exceptional shutdown.
+                if (m_Live)
+                {
+                    m_Live->Revoke();
+                    m_Live->Advance(*m_Capture, true, false);
+                }
                 m_Live.reset();
 #endif
                 Close(failure);
@@ -368,6 +375,19 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 cutoff = m_Profiler.Deadline();
 #endif
+#if ORIGO_VIEWER_LIVE
+                if (m_Live && m_Live->Jobs())
+                {
+                    if (const auto ms = m_Live->Jobs()->DeadlineMs())
+                    {
+                        const app::FrameTime expiry{std::chrono::milliseconds{ms}};
+                        if (!cutoff || expiry < *cutoff)
+                        {
+                            cutoff = expiry;
+                        }
+                    }
+                }
+#endif
                 return m_Schedule.Plan(now, Drawable(), cutoff);
             }
 
@@ -411,6 +431,12 @@ namespace origo::viewer
             {
 #if ORIGO_VIEWER_CAPTURE
                 ReportCapture(false);
+#endif
+#if ORIGO_VIEWER_LIVE
+                if (m_Live)
+                {
+                    m_Live->Advance(*m_Capture, MeasurementLocked(), !m_OnceAt);
+                }
 #endif
                 const auto extent = m_Window.GetClientExtent();
                 const rhi::Extent2D client{extent.width, extent.height};
@@ -580,9 +606,17 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    const auto role =
-                        m_Profiler.BeginOperation(start, m_Presentation.conditions, m_Timing,
-                                                  m_PendingProbeSequence.has_value());
+                    bool readbackPending = m_PendingProbeSequence.has_value();
+#if ORIGO_VIEWER_CAPTURE
+                    // Cancelling the last reader does not retire the submitted GPU copy.
+                    if (m_Capture && m_Capture->LastWork())
+                    {
+                        readbackPending |=
+                            m_Capture->LastWork()->State() != capture::BatchState::Released;
+                    }
+#endif
+                    const auto role = m_Profiler.BeginOperation(start, m_Presentation.conditions,
+                                                                m_Timing, readbackPending);
                     recordScene = role == devtools::GraphRole::Scene;
                     recordOutput = role == devtools::GraphRole::Output;
                     execution = profile->Scene();
@@ -624,19 +658,36 @@ namespace origo::viewer
                 recordOutput |= captureGraphs;
                 std::optional<render::WorkCaptureRequest> resource;
                 bool upgraded = false;
-                if (m_OnceAt && --m_OnceAt == 0)
+                const bool local = m_OnceAt && --m_OnceAt == 0;
+                bool observe = local;
+#if ORIGO_VIEWER_LIVE
+                auto* jobs = m_Live && m_Live->Active() ? m_Live->Jobs() : nullptr;
+                observe |= jobs && jobs->Waiting() && !locked;
+#endif
+                if (observe)
                 {
                     const auto offer =
                         m_Capture->InspectWork(*m_Session, *execution, view, request, locked);
                     auto& once = m_Capture->StartWork(offer.target);
                     const auto resourceTarget =
-                        m_Investigation ? m_Investigation->NextResource() : std::nullopt;
-                    const auto companion =
-                        resourceTarget ? capture::Companion::Required : capture::Companion::None;
-                    core::Require(once.Request({offer.target, 1, UINT64_MAX, 0, companion}) ==
-                                      capture::Decision::Granted,
-                                  "Work reader not admitted");
-                    if (once.Seal(offer, 0, capture::Decision::Granted))
+                        local && m_Investigation ? m_Investigation->NextResource() : std::nullopt;
+                    uint64_t nowMs = 0;
+                    if (local)
+                    {
+                        const auto companion = resourceTarget ? capture::Companion::Required
+                                                              : capture::Companion::None;
+                        core::Require(once.Request({offer.target, 1, UINT64_MAX, 0, companion}) ==
+                                          capture::Decision::Granted,
+                                      "Work reader not admitted");
+                    }
+#if ORIGO_VIEWER_LIVE
+                    else
+                    {
+                        nowMs = ObservationTime();
+                        jobs->Attach(once, nowMs);
+                    }
+#endif
+                    if (once.Seal(offer, nowMs, capture::Decision::Granted))
                     {
                         if (resourceTarget)
                         {
@@ -1073,8 +1124,15 @@ namespace origo::viewer
                     }
                     ReportControl(m_Diagnostics, "Stop sharing");
                     ImGui::SameLine();
-                    ImGui::TextUnformatted(MeasurementLocked() ? "Live: status only"
-                                                               : "Live: read-only submissions");
+                    if (!MeasurementLocked() && m_Live->Jobs())
+                    {
+                        ImGui::Text("Live: next Detailed (%zu pending)", m_Live->Jobs()->Pending());
+                    }
+                    else
+                    {
+                        ImGui::TextUnformatted(MeasurementLocked() ? "Live: status only"
+                                                                   : "Live: read-only submissions");
+                    }
                     if (const auto peer = m_Live->Peer())
                     {
                         ImGui::SameLine();

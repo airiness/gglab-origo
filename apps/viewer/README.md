@@ -123,8 +123,52 @@ through collection. **Stop sharing** withdraws the endpoint for this Viewer run.
 Closing the Viewer also withdraws it. Already delivered data stays with its reader.
 Exit codes are 0 for success, 1 for unavailable transport, 2 for invalid input or
 reply, 3 for access denied or measurement restrictions, 4 for expired coverage,
-5 for no match and 6 for a stale or mismatched identity.
+5 for no match, 6 for a stale or mismatched identity, 7 for a key conflict and
+8 for a full job table.
 See [live checks](tests/README.md#live-submission-queries).
+
+### Request one Detailed observation
+
+To let processes in the same logon request extra GPU work, add both
+`--capture-work-ready` and `--capture-live-work` to a shared Statistics window.
+Preloading alone keeps the endpoint read-only.
+
+```powershell
+& "$build/Develop/origo-viewer.exe" --backend vulkan --geometry-work auto --capture-submissions --capture-live --capture-work-ready --capture-live-work
+```
+
+In another terminal select this Viewer and choose a fresh positive 64-bit decimal
+key. The last two arguments below allow ten seconds and up to 64 KiB for the
+Detailed group. They do not change scene capacity, culling or the host budget.
+
+```powershell
+$client = "tools/capture/live.py"
+$endpoint = Read-Host "Viewer endpoint"
+$key = Read-Host "New request key"
+python -B -I -S $client --json status $endpoint
+python -B -I -S $client observe $endpoint $key 10000 65536
+$reply = python -B -I -S $client --json job $endpoint $key | ConvertFrom-Json
+$reply.job
+if ($reply.job.phase -in "queued","waiting","recording","submitted") {
+    python -B -I -S $client cancel $endpoint $key $reply.job.id
+}
+```
+
+All eligible clients share the same keys and cancellation rights. After a lost
+reply, query `job` on the **same endpoint** first. A matching `observe` returns
+the existing job without extending its deadline. Changing either limit conflicts.
+The table holds 16 active or retained jobs. Terminal results expire after 30 s.
+After that, an absent key cannot prove the request never ran. Never automatically
+resend it. Cancellation checks both key and job ID.
+
+A successful exchange reports the current job phase. Follow `queued`, `waiting`,
+`recording` or `submitted` until `complete`, `rejected`, `cancelled`, `expired` or
+`failed`. Only a complete job reports counts. The host checks the next attempt
+against the current offer and can refuse a busy local reservation or an insufficient
+byte limit. Compatible readers share one observation. The timeout (1–60000 ms)
+starts on admission and continues while minimized. An observation never forces a
+frame. Stopping a reader leaves submitted GPU storage under normal settlement.
+Measurement restricts all job commands and consumes pending requests without replay.
 
 ### Investigate a submission
 

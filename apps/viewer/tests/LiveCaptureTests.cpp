@@ -75,6 +75,165 @@ namespace
         Require(read("test latest").at("status") == "restricted", "accepted another run");
     }
 
+    void CheckWorkProtocol()
+    {
+        capture::EvidenceIndex history(kRun, kBudget);
+        size_t wakes = 0;
+        viewer::LiveWork jobs([&] { ++wakes; });
+        viewer::LiveEvidence live("test", kRun, "vulkan", 1, &jobs);
+        const auto read = [&](std::string_view request)
+        { return Json::parse(live.Answer(request, live.Policy())); };
+        for (auto request : {"test observe 1 1", "test observe 1 1 0", "test observe 1 60001 1",
+                             "test cancel 2", "test job 01", "test job 1 ", "test job 1 2",
+                             "test observe 1 2 18446744073709551616"})
+        {
+            Require(read(request).at("status") == "invalid", "accepted malformed Work request");
+        }
+        Require(read("other observe 1 5000 64").at("status") == "stale" &&
+                    read("test job 1").at("status") == "not-found" && !wakes,
+                "unauthorized observation reached the host");
+        const auto request = "test observe 1 5000 64";
+        const auto first = read(request);
+        Require(first.at("job").at("phase") == "queued" && read(request) == first &&
+                    read("test observe 1 5000 63").at("status") == "conflict" && wakes == 1,
+                "duplicated a pending job");
+        live.Publish(history, true);
+        Require(read(request).at("status") == "restricted" &&
+                    read("test job 1").at("status") == "restricted" &&
+                    read("test cancel 1 1").at("status") == "restricted",
+                "exposed work during measurement");
+        live.Publish(history, false);
+        jobs.Advance(nullptr, live.Policy(), true, viewer::ObservationTime());
+        Require(!jobs.Waiting() && !jobs.DeadlineMs() &&
+                    read(request).at("job").at("decision") == "locked" && wakes == 1,
+                "replayed work across a policy change");
+    }
+
+    struct WorkClient
+    {
+        size_t wakes = 0;
+        viewer::LiveWork jobs{[this] { ++wakes; }};
+        uint64_t nowMs = 1000;
+        Json Call(std::string_view verb, std::initializer_list<uint64_t> args,
+                  std::string_view expected = "ok")
+        {
+            Json response;
+            Require(jobs.Request(verb, args, 0, nowMs, response) == expected, "wrong job response");
+            return expected == "ok" ? response.at("job") : Json{};
+        }
+    };
+
+    void CheckRetention()
+    {
+        WorkClient client;
+        auto& jobs = client.jobs;
+        constexpr uint64_t timeoutMs = 50;
+        const auto expiry = client.nowMs + timeoutMs;
+        for (uint64_t key = 1; key <= jobs.kSlots; ++key)
+        {
+            client.Call("observe", {key, timeoutMs, 64});
+        }
+        client.Call("observe", {jobs.kSlots + 1, timeoutMs, 64}, "busy");
+        jobs.Advance(nullptr, 0, true, client.nowMs);
+        Require(jobs.DeadlineMs() == expiry && jobs.Pending() == jobs.kSlots, "wrong idle cutoff");
+        client.nowMs = expiry - 1;
+        const auto first = client.Call("observe", {1, timeoutMs, 64});
+        Require(first.at("phase") == "waiting" && client.wakes == jobs.kSlots, "requeued retry");
+        jobs.Advance(nullptr, 0, true, expiry);
+        Require(!jobs.Pending() && !jobs.DeadlineMs(), "idle jobs failed to expire");
+        client.nowMs = expiry + jobs.kRetentionMs - 1;
+        client.Call("observe", {jobs.kSlots + 1, timeoutMs, 64}, "busy");
+        const auto expired = client.Call("observe", {1, timeoutMs, 64});
+        Require(expired.at("phase") == "expired" && expired.at("id") == first.at("id"),
+                "overwrote retained result or refreshed deadline");
+        ++client.nowMs;
+        client.Call("job", {1}, "not-found");
+        const auto next = client.Call("observe", {1, timeoutMs, 64});
+        Require(next.at("id") != first.at("id"), "reused a job identity");
+        client.Call("cancel", {1, std::stoull(first.at("id").get<std::string>())}, "mismatch");
+        jobs.Advance(nullptr, 0, false, client.nowMs);
+        Require(client.Call("job", {1}).at("decision") == "busy", "took a local reservation");
+    }
+
+    void CheckSharedWork()
+    {
+        WorkClient client;
+        auto& jobs = client.jobs;
+        constexpr capture::WorkTarget target{kRun, 7, 1, true};
+        constexpr capture::WorkOffer offer{target, capture::Decision::Granted, 64};
+        constexpr uint64_t timeoutMs = 100;
+        const auto expiry = client.nowMs + timeoutMs;
+        client.Call("observe", {1, timeoutMs, offer.bytes});
+        client.Call("observe", {2, 2 * timeoutMs, offer.bytes});
+        client.Call("observe", {3, 2 * timeoutMs, offer.bytes - 1});
+        client.Call("observe", {4, 2 * timeoutMs, offer.bytes});
+        jobs.Advance(nullptr, 0, true, client.nowMs);
+        capture::WorkObservation work(target);
+        jobs.Attach(work, client.nowMs);
+        const auto graph = Scene(kRun, target.operation).primary.id;
+        Require(work.Seal(offer, client.nowMs) && work.Submitted(graph), "missing shared upgrade");
+        jobs.Advance(&work, 0, false, client.nowMs);
+        Require(client.Call("job", {1}).at("phase") == "submitted" &&
+                    client.Call("job", {3}).at("decision") == "over-limit" &&
+                    !client.Call("job", {3}).contains("submission"),
+                "mixed reader budgets");
+        client.Call("cancel", {2, 2});
+        client.Call("cancel", {2, 2});
+        client.nowMs = expiry;
+        jobs.Advance(&work, 0, false, expiry);
+        Require(client.wakes == 5 && jobs.Pending() == 1 &&
+                    jobs.DeadlineMs() == expiry + timeoutMs &&
+                    client.Call("job", {1}).at("phase") == "expired" &&
+                    client.Call("job", {2}).at("phase") == "cancelled" &&
+                    !work.Retire({graph.point}, false),
+                "cancel released the shared group");
+        Require(work.Work(graph, capture::WorkCounts{0, 0}, {}, expiry) &&
+                    work.Retire({graph.point}, false),
+                "failed to retire actual delivery");
+        jobs.Advance(&work, 0, true, expiry);
+        const auto complete = client.Call("observe", {4, 2 * timeoutMs, offer.bytes});
+        Require(complete.at("phase") == "complete" && complete.at("effective") == 0 &&
+                    complete.at("submission") == std::to_string(graph.submission) &&
+                    !client.Call("job", {1}).contains("effective") &&
+                    !client.Call("job", {2}).contains("effective") && !jobs.Pending() &&
+                    work.SubmitCalls() == 1,
+                "late or duplicate delivery");
+    }
+
+    void CheckAbandonedWork()
+    {
+        constexpr capture::WorkTarget target{kRun, 9, 1, true};
+        for (bool revoke : {true, false})
+        {
+            WorkClient client;
+            auto& jobs = client.jobs;
+            client.Call("observe", {1, 100, 64});
+            jobs.Advance(nullptr, 0, true, client.nowMs);
+            capture::WorkObservation work(target);
+            jobs.Attach(work, client.nowMs);
+            Require(work.Seal({target, capture::Decision::Granted, 64}, client.nowMs),
+                    "no upgrade");
+            if (!revoke)
+            {
+                work.Abort(true);
+                jobs.Advance(&work, 0, false, client.nowMs);
+                Require(client.Call("job", {1}).at("phase") == "failed" &&
+                            work.State() == capture::BatchState::Cancelling,
+                        "lost pending abort");
+                work.Cancelled();
+                continue;
+            }
+            const auto graph = Scene(kRun, target.operation).primary.id;
+            Require(work.Submitted(graph), "missing submission");
+            jobs.Advance(&work, 1, false, client.nowMs);
+            Require(client.Call("job", {1}).at("phase") == "cancelled" &&
+                        !work.Retire({graph.point}, false) &&
+                        work.Work(graph, capture::WorkCounts{0, 0}, {}, client.nowMs) &&
+                        work.Retire({graph.point}, false),
+                    "unsafe revoke");
+        }
+    }
+
     // Only the test driver controls the host. The pipe exposes the production read protocol.
     void Serve()
     {
@@ -132,6 +291,10 @@ try
     else
     {
         CheckReader();
+        CheckWorkProtocol();
+        CheckRetention();
+        CheckSharedWork();
+        CheckAbandonedWork();
     }
     return 0;
 }

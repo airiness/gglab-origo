@@ -33,7 +33,7 @@ namespace origo::viewer
         void Prepare(const WindowConditions& conditions, bool workEnabled, bool changed);
         [[nodiscard]] std::optional<devtools::GraphRole>
         BeginOperation(app::FrameTime start, const WindowConditions& conditions,
-                       WindowTiming& timing, bool probesPending);
+                       WindowTiming& timing, bool readbackPending);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
         [[nodiscard]] bool MeasurementStarting() const { return m_Measurement.Starting(); }
         [[nodiscard]] bool Collecting() const { return m_Measurement.Collecting(); }

@@ -41,6 +41,11 @@ def run(host, client):
         status = cli(client, "status", endpoint)
         check(status["backend"] == "vulkan" and int(status["run"]) == (1 << 60) + 1 and
               status["operations"] == ["status", "latest", "show"], status)
+        for command in (("observe", "1", "250", "65536"), ("job", "1"), ("cancel", "1", "1")):
+            reply = cli(client, command[0], endpoint, *command[1:], code=3)
+            check(reply["status"] == "denied" and "job" not in reply, reply)
+        check(cli(client, "observe", endpoint, "01", "200", "100", code=2)["status"] == "invalid",
+              "client accepted a noncanonical key")
         # The data client must not have the generic write right, which includes
         # creating another pipe instance. Verify the real ACL, not a policy flag.
         path = live.ROOT + endpoint

@@ -89,9 +89,9 @@ namespace origo::viewer
 
     std::optional<devtools::GraphRole>
     WindowProfile::BeginOperation(app::FrameTime start, const WindowConditions& conditions,
-                                  WindowTiming& timing, bool probesPending)
+                                  WindowTiming& timing, bool readbackPending)
     {
-        m_Measurement.StartIfRequested(*m_Profile, conditions, start, probesPending);
+        m_Measurement.StartIfRequested(*m_Profile, conditions, start, readbackPending);
         timing.Enable(m_Profile->Enabled());
         m_Profile->Begin(timing.Start(start));
         m_RecordingGraph = BeginProfileGraph(*m_Inspection, CanRecordGraph());

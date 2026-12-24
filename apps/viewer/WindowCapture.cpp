@@ -14,6 +14,48 @@
 
 namespace origo::viewer
 {
+    uint64_t ObservationTime() noexcept
+    {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count());
+    }
+
+    const char* DecisionName(capture::Decision decision) noexcept
+    {
+        using enum capture::Decision;
+        switch (decision)
+        {
+        case Granted:
+            return "granted";
+        case WrongTarget:
+            return "wrong-target";
+        case Conflict:
+            return "conflict";
+        case Locked:
+            return "locked";
+        case NotLoaded:
+            return "not-loaded";
+        case Unsupported:
+            return "unsupported";
+        case OverLimit:
+            return "over-limit";
+        case Busy:
+            return "busy";
+        case AllocationFailed:
+            return "allocation-failed";
+        case Expired:
+            return "expired";
+        case Cancelled:
+            return "cancelled";
+        case Failed:
+            return "failed";
+        case Unknown:
+            return "unknown";
+        }
+        return "unknown";
+    }
+
     namespace
     {
         using capture::Delivery;
@@ -34,13 +76,6 @@ namespace origo::viewer
         capture::Publication Origin(const render::ScenePublishReceipt& receipt) noexcept
         {
             return {receipt.sceneId, receipt.sequence, receipt.revision};
-        }
-
-        uint64_t ObservationTime() noexcept
-        {
-            return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                             std::chrono::steady_clock::now().time_since_epoch())
-                                             .count());
         }
 
         capture::Decision Admission(render::WorkAdmission admission)
@@ -81,47 +116,18 @@ namespace origo::viewer
                           const std::optional<WindowCapture::WorkResource>& resource)
         {
             using enum capture::Decision;
-            const auto reason = [&]()
-            {
-                switch (job.work == Granted ? job.companion.value_or(Granted) : job.work)
-                {
-                case Granted:
-                    return "granted";
-                case WrongTarget:
-                    return "wrong-target";
-                case Conflict:
-                    return "conflict";
-                case Locked:
-                    return "locked";
-                case NotLoaded:
-                    return "not-loaded";
-                case Unsupported:
-                    return "unsupported";
-                case OverLimit:
-                    return "over-limit";
-                case Busy:
-                    return "busy";
-                case AllocationFailed:
-                    return "allocation-failed";
-                case Expired:
-                    return "expired";
-                case Cancelled:
-                    return "cancelled";
-                case Failed:
-                    return "failed";
-                case Unknown:
-                    return "unknown";
-                }
-                return "unknown";
-            };
-            const auto& graph = once.Bound();
+            const auto decision = job.state == capture::JobState::Cancelled ? Cancelled
+                                  : job.work == Granted ? job.companion.value_or(Granted)
+                                                        : job.work;
+            const auto graph =
+                job.state == capture::JobState::Rejected ? std::nullopt : once.Bound();
             const auto prefix = once.Items(job.demand.reader);
             Json event = {{"event", "work-once"},
                           {"run", once.Target().run},
                           {"operation", once.Target().operation},
                           {"reader", job.demand.reader},
                           {"capacity", once.Target().capacity},
-                          {"decision", reason()},
+                          {"decision", DecisionName(decision)},
                           {"requiredBytes", once.Bytes() ? Json(once.Bytes()) : Json(nullptr)},
                           {"submission", graph ? Json(graph->submission) : Json(nullptr)},
                           {"point", graph ? Json(graph->point) : Json(nullptr)},
@@ -802,7 +808,8 @@ namespace origo::viewer
             closing);
         if (m_Once && !m_Reported && (closing || m_Once->State() == capture::BatchState::Released))
         {
-            if (const auto* reader = m_Once->Find(1))
+            // The host assigns consecutive reader IDs within one physical observation.
+            for (uint64_t id = 1; const auto* reader = m_Once->Find(id); ++id)
             {
                 Emit(DescribeOnce(*m_Once, *reader, m_Resource));
             }

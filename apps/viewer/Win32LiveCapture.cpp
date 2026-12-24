@@ -108,6 +108,7 @@ namespace origo::viewer
 
     struct LiveCapture::Service
     {
+        std::unique_ptr<LiveWork> jobs;
         LiveEvidence evidence;
         Handle stop = Event();
         Handle completed = Event();
@@ -117,9 +118,17 @@ namespace origo::viewer
         std::thread worker;
 
         Service(const capture::EvidenceIndex& history, std::string_view backend,
-                uint64_t generation)
-            : evidence(Registration(backend, history.Head().run, generation), history.Head().run,
-                       backend, generation)
+                uint64_t generation, bool work)
+            : jobs(work ? std::make_unique<LiveWork>(
+                              [thread = GetCurrentThreadId()]
+                              {
+                                  // The window pump drains thread messages even while minimized.
+                                  core::Require(PostThreadMessageW(thread, WM_NULL, 0, 0) != 0,
+                                                "Cannot wake live capture host");
+                              })
+                        : nullptr),
+              evidence(Registration(backend, history.Head().run, generation), history.Head().run,
+                       backend, generation, jobs.get())
         {
             evidence.Publish(history, false);
             worker = std::thread([this] { Serve(); });
@@ -184,16 +193,17 @@ namespace origo::viewer
                 return;
             }
             peer.store(pid);
+            const auto policy = evidence.Policy();
             std::array<char, kRequestBytes> input;
             DWORD count = 0;
             const auto read = [&](OVERLAPPED* io)
             { return ReadFile(pipe.get(), input.data(), kRequestBytes, nullptr, io); };
             if (!Transfer(read, count) || !count ||
+                WaitForSingleObject(stop.get(), 0) != WAIT_TIMEOUT ||
                 !SameUser(pid, reinterpret_cast<TOKEN_USER*>(owner.data())->User.Sid))
             {
                 return;
             }
-            const auto policy = evidence.Policy();
             const auto reply = evidence.Answer({input.data(), count}, policy);
             if (reply.size() > kResponseBytes || evidence.Policy() != policy ||
                 WaitForSingleObject(stop.get(), 0) != WAIT_TIMEOUT)
@@ -238,15 +248,31 @@ namespace origo::viewer
         }
     };
 
-    LiveCapture::LiveCapture(const capture::EvidenceIndex& history, std::string_view backend)
+    LiveCapture::LiveCapture(const capture::EvidenceIndex& history, std::string_view backend,
+                             bool work)
     {
         // A Viewer host owns exactly one device until shutdown. Hub re-entry attaches
         // a new device even when the backend, adapter and process do not change.
         static std::atomic<uint64_t> generation{0};
-        m_Service = std::make_unique<Service>(history, backend, ++generation);
+        m_Service = std::make_unique<Service>(history, backend, ++generation, work);
     }
 
     LiveCapture::~LiveCapture() = default;
+
+    LiveWork* LiveCapture::Jobs() const noexcept
+    {
+        return m_Service->jobs.get();
+    }
+
+    void LiveCapture::Advance(WindowCapture& capture, bool restricted, bool available) noexcept
+    {
+        if (auto* jobs = Jobs())
+        {
+            const auto policy = m_Service->evidence.Policy();
+            jobs->Advance(capture.ActiveWork(), restricted || !Active() ? policy | 1 : policy,
+                          available && capture.CanStartWork(), ObservationTime());
+        }
+    }
 
     void LiveCapture::Publish(const capture::EvidenceIndex& history, bool restricted) noexcept
     {

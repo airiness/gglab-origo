@@ -14,6 +14,8 @@
 namespace origo::viewer
 {
     struct OutputSubmission;
+    uint64_t ObservationTime() noexcept;
+    const char* DecisionName(capture::Decision decision) noexcept;
     const char* DeliveryName(capture::Delivery state);
     const char* PresentationName(capture::Presentation state);
     const char* AcquireName(const capture::Submission& row);
@@ -45,6 +47,10 @@ namespace origo::viewer
             return !m_Once || (m_Reported && m_Once->State() == capture::BatchState::Released);
         }
         [[nodiscard]] const auto& LastWork() const noexcept { return m_Once; }
+        [[nodiscard]] capture::WorkObservation* ActiveWork() noexcept
+        {
+            return m_Once ? &*m_Once : nullptr;
+        }
         [[nodiscard]] const auto& LastResource() const noexcept { return m_Resource; }
         [[nodiscard]] capture::HoldResult Hold(capture::GraphId id,
                                                capture::WorkRange range = {}) noexcept

@@ -23,6 +23,7 @@ namespace origo::viewer
         bool captureSubmissions = false;
 #if ORIGO_VIEWER_LIVE
         bool captureLive = false;
+        bool captureLiveWork = false;
 #endif
         bool captureWorkReady = false;
         uint64_t captureWorkOnce = 0;

@@ -8,6 +8,9 @@
 #include "../WindowDiagnostics.h"
 #include "../WindowOutput.h"
 #include "../WindowSchedule.h"
+#if ORIGO_VIEWER_LIVE
+#include "../LiveWork.h"
+#endif
 #if ORIGO_VIEWER_CAPTURE
 #include "../WindowCapture.h"
 #include "../SceneEvidence.h"
@@ -1011,7 +1014,33 @@ namespace origo::viewer
                                 usage.outstandingBytes == (busy ? 48u : 0u),
                             "wrong dry run");
                     auto& once = recorder.StartWork(target);
-                    if (mode != Case::Business)
+                    bool local = mode != Case::Business;
+#if ORIGO_VIEWER_LIVE
+                    LiveWork jobs([] {});
+                    const auto nowMs = ObservationTime();
+                    constexpr uint64_t kShortTimeoutMs = 1;
+                    nlohmann::json reply;
+                    const auto query = [&](uint64_t key)
+                    {
+                        Require(jobs.Request("job", std::array{key}, 0, ObservationTime(), reply) ==
+                                    "ok",
+                                "missing live reader");
+                        return reply.at("job");
+                    };
+                    if (mode == Case::Retry || mode == Case::Fail)
+                    {
+                        local = false;
+                        const std::array<uint64_t, 3> firstReader{1, LiveWork::kMaxTimeoutMs,
+                                                                  offer.bytes};
+                        const std::array<uint64_t, 3> earlyExpiry{2, kShortTimeoutMs, offer.bytes};
+                        Require(jobs.Request("observe", firstReader, 0, nowMs, reply) == "ok" &&
+                                    jobs.Request("observe", earlyExpiry, 0, nowMs, reply) == "ok",
+                                "could not queue live readers");
+                        jobs.Advance(nullptr, 0, true, nowMs);
+                        jobs.Attach(once, nowMs);
+                    }
+#endif
+                    if (local)
                     {
                         Require(once.Request({target, 1, 3248, mode == Case::Late ? 1u : 0u,
                                               combined ? Companion::Required : Companion::None}) ==
@@ -1147,6 +1176,15 @@ namespace origo::viewer
                     }
                     if (mode == Case::Retry || mode == Case::Fail)
                     {
+#if ORIGO_VIEWER_LIVE
+                        // The GPU has completed. With no further frames, one reader
+                        // expires before the CPU can receive the shared group.
+                        jobs.Advance(&once, 0, false, nowMs + kShortTimeoutMs);
+                        Require(query(1).at("phase") == "submitted" &&
+                                    query(2).at("phase") == "expired" &&
+                                    !once.Retire({frame.publication.point.GetValue()}, false),
+                                "early release before stopped-window Poll");
+#endif
                         rhi::test::AllocationCounts counts;
                         rhi::test::AllocationCounter counter(
                             gpu, frame.publication.point.GetValue(), counts);
@@ -1192,6 +1230,22 @@ namespace origo::viewer
                                 "wrong capture result");
                     }
                     const auto& result = run.history.GetLatest()->result;
+#if ORIGO_VIEWER_LIVE
+                    if (mode == Case::Retry || mode == Case::Fail)
+                    {
+                        jobs.Advance(&once, 0, false, ObservationTime());
+                        const auto delivered = query(1);
+                        Require(delivered.at("phase") ==
+                                        (mode == Case::Fail ? "failed" : "complete") &&
+                                    delivered.at("submission") ==
+                                        std::to_string(once.Bound().value().submission) &&
+                                    delivered.contains("effective") == (mode == Case::Retry) &&
+                                    query(2).at("phase") == "expired" &&
+                                    !query(2).contains("effective") && !jobs.Pending() &&
+                                    once.SubmitCalls() == 1,
+                                "receiver retry changed the live job or duplicated the submission");
+                    }
+#endif
                     Require(result.publication.sequence == 2 &&
                                 (std::holds_alternative<render::GeometryWorkFailure>(
                                      result.value) == (mode == Case::Fail)) &&

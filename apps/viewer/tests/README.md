@@ -170,10 +170,13 @@ also cover nonempty ranges, independent graphs, relocation and tampered origins.
 Build the Windows Viewer with Capture and testing enabled. Test the read model and
 real cross-process pipe independently of the GPU. The pipe test runs the production
 client against a host with a small real index and controls the fixture over stdin.
+The live tests also cover key conflicts, stale cancellation IDs, bounded retention,
+shared readers, expiry and revocation. The settlement test injects allocation
+failures into the real Work delivery path after the GPU has completed.
 
 ```powershell
-cmake --build $build --config Develop --target origo-viewer origo-viewer-live-tests origo-viewer-window-arguments-tests
-ctest --test-dir $build -C Develop -R '^origo-viewer-(live-.*|window-arguments)$' --no-tests=error --output-on-failure
+cmake --build $build --config Develop --target origo-viewer origo-viewer-live-tests origo-viewer-window-arguments-tests origo-viewer-window-tests
+ctest --test-dir $build -C Develop -R '^origo-viewer-(live-.*|window-arguments|window-settlement)$' --no-tests=error --output-on-failure
 ```
 
 For a desktop check, use an explicit adapter and a fresh output directory. Repeat
@@ -182,13 +185,21 @@ the build with Profiling and Capture IO disabled.
 
 ```powershell
 python -B apps/viewer/tests/check_live_window.py "$build/Develop/origo-viewer.exe" --backend $api --adapter $adapter --output $fresh --measurement
+python -B apps/viewer/tests/check_live_window.py "$build/Develop/origo-viewer.exe" --backend $api --adapter $adapter --output "$fresh-work" --measurement --work
 ```
 
 The driver compares 500 complete scene/output pairs with and without live sharing.
 It checks discovery, lookup, eviction, minimized reads, the native receipt and
 revocation. The measurement check requires status-only access, 300 joint members
 after two warm-up submissions and resumed access afterwards. Preserve both native
-logs and the client replies. These checks verify coverage and ordering, not latency.
+logs and the client replies. These checks verify coverage and ordering.
+
+With `--work`, both arms preload Detailed. Only the shared arm accepts requests.
+While minimized it must accept, cancel and expire requests without publishing
+another scene. During measurement it must deny new work, progress and cancellation.
+Afterwards a one-byte budget must fail. The client disconnects after the first
+byte of a valid reply, reconnects by key and checks the retry against exactly one
+Detailed delivery, the original submission, graphics point and native Work counts.
 
 ## Investigation panel
 
