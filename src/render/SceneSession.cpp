@@ -243,6 +243,7 @@ namespace origo::render
     SceneSession::Impl::PlanView(RequestedView input) const
     {
         detail::SceneGpuView view{input.request.view};
+        view.bindingInputs = input.request.bindingInputs;
         if (const auto& capture = input.request.workCapture)
         {
             if (!input.request.geometryWork ||
@@ -397,7 +398,8 @@ namespace origo::render
                                                       result.uploadBytes,
                                                       probeStatus,
                                                       std::move(result.graphDiagnostics),
-                                                      result.data->observationDiagnostic};
+                                                      result.data->observationDiagnostic,
+                                                      std::move(result.data->bindingInputs)};
                     published = receipt;
                     if (prepared)
                     {

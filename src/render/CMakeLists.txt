@@ -32,6 +32,7 @@ origo_set_msvc_options(origo_render)
 target_sources(origo_render PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
         include/origo/render/RenderScene.h
+        include/origo/render/SceneBinding.h
         include/origo/render/GeometryWorkTypes.h
         include/origo/render/SceneObjectId.h
         include/origo/render/SceneShaderArtifacts.h

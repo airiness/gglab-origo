@@ -137,7 +137,8 @@ namespace origo::render::detail
 
         // The caller keeps the frame and its import owners together through recording and settlement.
         [[nodiscard]] std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
-        Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views, uint64_t serial);
+        Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views, uint64_t serial,
+                SceneBindingInputs* binding = nullptr);
 
         // A retry or pending cancellation preserves the prepared data and its import snapshots.
         [[nodiscard]] bool Settle(SceneFrameToken token, SceneSubmitStatus status,

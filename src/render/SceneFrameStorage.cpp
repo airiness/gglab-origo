@@ -8,6 +8,7 @@
 #include <origo/rhi/Queue.h>
 
 #include <algorithm>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <numeric>
@@ -221,7 +222,7 @@ namespace origo::render::detail
 
     std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
     SceneFrameStorage::Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views,
-                               uint64_t serial)
+                               uint64_t serial, SceneBindingInputs* binding)
     {
         auto available = FindAvailableSlot();
         if (auto* error = std::get_if<rhi::RhiError>(&available))
@@ -292,6 +293,25 @@ namespace origo::render::detail
             if (auto error = slot.updates->imported.WriteBuffer(m_Device, batch.offsetBytes, bytes))
             {
                 return failed(std::move(*error));
+            }
+            if (binding && batch.table == SceneTable::MaterialMap)
+            {
+                // Map writes are sorted by destination slot. Read the actual staged
+                // record at its batch-relative offset, including after a split.
+                const auto writes = std::span{update.materialMaps}.subspan(
+                    static_cast<size_t>(batch.firstUpdate), batch.count);
+                const auto write = std::ranges::lower_bound(writes, binding->mapSlot, {},
+                                                            &SceneMaterialMapWrite::slot);
+                if (write != writes.end() && write->slot == binding->mapSlot)
+                {
+                    SceneAbi::MaterialMapUpdate encoded;
+                    const auto offset =
+                        static_cast<size_t>(write - writes.begin()) * sizeof(encoded);
+                    std::memcpy(&encoded, bytes.data() + offset, sizeof(encoded));
+                    binding->upload.emplace(write->revision, encoded.slot,
+                                            encoded.record.materialSlot,
+                                            encoded.record.materialGeneration, sizeof(encoded));
+                }
             }
         }
 

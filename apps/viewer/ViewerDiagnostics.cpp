@@ -49,6 +49,18 @@ namespace origo::viewer
                     {"views", std::move(views)}};
         }
 
+        Json DescribeSection(const render::SceneSectionBinding& binding)
+        {
+            return {{"instance", ObjectId(binding.target.instance)},
+                    {"sectionIndex", binding.target.sectionIndex},
+                    {"geometry", ObjectId(binding.geometry)},
+                    {"defaultMaterial", ObjectId(binding.defaultMaterial)},
+                    {"overrideMaterial", binding.overrideMaterial
+                                             ? ObjectId(*binding.overrideMaterial)
+                                             : Json(nullptr)},
+                    {"effectiveMaterial", ObjectId(binding.effectiveMaterial)}};
+        }
+
         void DescribeStatistics(Json& record, const render::GeometryWorkStatistics& stats)
         {
             record.update({{"observedSequence", stats.observedSequence},
@@ -182,6 +194,50 @@ namespace origo::viewer
                result.capacity == request.capacity.value_or(result.materialMapCapacity);
     }
 
+    nlohmann::json DescribeEdit(const render::SceneOverrideEdit& edit)
+    {
+        return {{"revision", edit.revision},
+                {"previousOverride",
+                 edit.previousOverride ? ObjectId(*edit.previousOverride) : Json(nullptr)},
+                {"binding", DescribeSection(edit.binding)}};
+    }
+
+    nlohmann::json DescribeBinding(const render::SceneBindingResult& result)
+    {
+        if (const auto* error = std::get_if<render::SceneErrorKind>(&result))
+        {
+            return {{"error", *error}};
+        }
+        if (std::holds_alternative<std::monostate>(result))
+        {
+            return nullptr;
+        }
+        const auto& input = *std::get<std::shared_ptr<const render::SceneBindingInputs>>(result);
+        const auto& p = input.position;
+        const auto& color = input.linearRgba;
+        Json upload = nullptr;
+        if (const auto& u = input.upload)
+        {
+            upload = {{"revision", u->revision},
+                      {"slot", u->slot},
+                      {"materialSlot", u->materialSlot},
+                      {"materialGeneration", u->materialGeneration},
+                      {"sizeBytes", u->sizeBytes}};
+        }
+        return {{"sequence", input.sequence},
+                {"revision", input.revision},
+                {"binding", DescribeSection(input.binding)},
+                {"mapSlot", input.mapSlot},
+                {"firstTriangle", input.firstTriangle},
+                {"triangleCount", input.triangleCount},
+                {"indices", input.indices},
+                {"position", {p.x, p.y, p.z}},
+                {"objectToWorld", math::ToColumnMajorArray(input.objectToWorld)},
+                {"linearRgba", {color.r, color.g, color.b, color.a}},
+                {"rasterEnabled", input.rasterEnabled},
+                {"upload", std::move(upload)}};
+    }
+
     nlohmann::json DescribeWork(const render::GeometryWorkResult& result)
     {
         const auto& receipt = result.publication;
@@ -197,6 +253,10 @@ namespace origo::viewer
                               {"capacity", result.capacity},
                               {"frustumCulling", result.request.frustumCulling}};
         record.update(DescribeView(result.view));
+        if (!std::holds_alternative<std::monostate>(receipt.bindingInputs))
+        {
+            record["bindingInputs"] = DescribeBinding(receipt.bindingInputs);
+        }
         if (const auto* error = std::get_if<render::GeometryWorkFailure>(&result.value))
         {
             record["error"] = FormatError(error->error);

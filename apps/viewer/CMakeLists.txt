@@ -137,7 +137,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     set_property(TARGET origo-viewer-profile-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-profile-tests .)
 
-    add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp)
+    add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp
+        tests/BindingInputs.cpp tests/BindingInputs.h tests/run_binding_inputs.py)
     target_compile_definitions(origo-viewer-work-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
         origo_render_work_test_support origo_rhi_result_test_support nlohmann_json::nlohmann_json)
@@ -189,13 +190,18 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             add_test(NAME ${workTest} COMMAND "${CMAKE_COMMAND}" -E env
                 "$<SHELL_PATH:$<TARGET_FILE:origo-viewer-work-tests>>" "${backendName}"
                 "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders" "${testShaders}/SceneTestShaders")
-            set_tests_properties(${workTest} PROPERTIES LABELS "extended;gpu;viewer" TIMEOUT 45)
+            set(bindingTest "origo-viewer-binding-inputs-${backendName}")
+            add_test(NAME ${bindingTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_binding_inputs.py"
+                "$<TARGET_FILE:origo-viewer-work-tests>" "${backendName}"
+                "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+            set_tests_properties(${workTest} ${bindingTest} PROPERTIES LABELS "extended;gpu;viewer" TIMEOUT 45)
             if(backendName STREQUAL "vulkan")
-                set_tests_properties(${workTest} PROPERTIES
+                set_tests_properties(${workTest} ${bindingTest} PROPERTIES
                     ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
                     FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
             elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-                set_tests_properties(${workTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                set_tests_properties(${workTest} ${bindingTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                     FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
             endif()
             if(TARGET origo-viewer-measurement-tests)
@@ -249,6 +255,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     endforeach()
 else()
     origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp tests/MeasurementReports.cpp
+        tests/BindingInputs.cpp tests/BindingInputs.h tests/run_binding_inputs.py
         tests/OffscreenSubmissionTests.cpp)
 endif()
 

@@ -26,11 +26,7 @@ namespace origo::render
         uint64_t sequence;
     };
 
-    struct SceneProbeRequest
-    {
-        InstanceId instance;
-        uint32_t sectionIndex;
-    };
+    using SceneProbeRequest = SceneSection;
 
     struct SceneViewRequest
     {
@@ -43,6 +39,8 @@ namespace origo::render
         // One logical target. The device outlives the pool and every returned ticket.
         // The session does not keep the pool after submission.
         std::optional<WorkCaptureRequest> workCapture{};
+        // Optional CPU evidence. No probe, readback or graph diagnostics required.
+        std::optional<SceneSection> bindingInputs{};
     };
 
     // Separate readback storage for the two versions of one in-place access.

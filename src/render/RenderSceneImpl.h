@@ -81,6 +81,16 @@ namespace origo::render
             return InstanceId(id, slot, instances[slot].generation);
         }
 
+        [[nodiscard]] SceneSectionBinding GetBinding(SceneSection target) const
+        {
+            const auto& instance = *instances[target.instance.GetSlot()].value;
+            const auto& geometry = *geometries[instance.geometry.GetSlot()].value;
+            const auto& section = instance.sections[target.sectionIndex];
+            return {target, instance.geometry,
+                    geometry.sections[target.sectionIndex].defaultMaterial,
+                    section.overrideMaterial, section.material};
+        }
+
         class SceneCandidate
         {
         public:

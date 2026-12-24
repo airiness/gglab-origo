@@ -489,11 +489,54 @@ namespace origo::render::detail
         work->m_Candidate.emplace(std::get<RenderScene::Impl::SceneCandidate>(std::move(frozen)));
         work->m_Revision = work->m_Candidate->Get().revision;
         work->m_Sequence = m_Scene.sceneSubmissionSequence + 1;
+        if (work->m_View && work->m_View->bindingInputs)
+        {
+            work->FreezeBinding(*work->m_View->bindingInputs);
+        }
         return work;
     }
     catch (const std::bad_alloc&)
     {
         return SceneError{SceneErrorKind::OutOfMemory, "prepare scene submission", "candidate"};
+    }
+
+    void SceneGpu::Work::FreezeBinding(SceneSection target) noexcept
+    try
+    {
+        const auto& scene = m_Gpu.m_Scene;
+        if (auto error = RenderScene::Impl::ValidateId(
+                &scene, target.instance, &RenderScene::Impl::instances, "freeze binding"))
+        {
+            m_BindingError = error->kind;
+            return;
+        }
+        const auto& instance = *scene.instances[target.instance.GetSlot()].value;
+        if (target.sectionIndex >= instance.sections.size())
+        {
+            m_BindingError = SceneErrorKind::InvalidSection;
+            return;
+        }
+        const auto& geometry = *scene.geometries[instance.geometry.GetSlot()].value;
+        if (!geometry.data)
+        {
+            m_BindingError = SceneErrorKind::InvalidGeometry;
+            return;
+        }
+        const auto binding = scene.GetBinding(target);
+        const auto& material = *scene.materials[binding.effectiveMaterial.GetSlot()].value;
+        const auto& section = geometry.sections[target.sectionIndex];
+        std::array<uint32_t, 3> indices;
+        const auto first = static_cast<size_t>(section.firstTriangle) * indices.size();
+        std::copy_n(geometry.data->triangleIndices.data() + first, indices.size(), indices.begin());
+        m_Binding = std::make_shared<SceneBindingInputs>(SceneBindingInputs{
+            m_Sequence, m_Revision, binding, instance.materialMap.base + target.sectionIndex,
+            section.firstTriangle, section.triangleCount, indices,
+            geometry.data->positions[indices[0]], instance.objectToWorld, material.linearRgba,
+            instance.rasterEnabled});
+    }
+    catch (const std::bad_alloc&)
+    {
+        m_BindingError = SceneErrorKind::OutOfMemory;
     }
 
     SceneGpuResult<std::unique_ptr<SceneGpu::Work>>
@@ -590,7 +633,7 @@ namespace origo::render::detail
         {
             const FrozenSceneUpdate readOnly{.revision = m_Revision};
             auto prepared = m_Gpu.m_Frames->Prepare(m_Candidate ? m_Candidate->Get() : readOnly,
-                                                    views, m_Sequence);
+                                                    views, m_Sequence, m_Binding.get());
             auto status = std::visit(
                 [this](auto&& result) -> SceneGpuStatus
                 {
@@ -1111,6 +1154,14 @@ namespace origo::render::detail
         m_Gpu.m_Points.splice(m_Gpu.m_Points.end(), m_Point);
         data->readbacks = std::move(m_Graph->copies.destinations);
         data->observationDiagnostic = data->readbacks.Route(records);
+        if (m_Binding)
+        {
+            data->bindingInputs = std::move(m_Binding);
+        }
+        else if (m_BindingError)
+        {
+            data->bindingInputs = *m_BindingError;
+        }
         if (m_View && m_View->work)
         {
             data->worldToClip = m_Graph->view->GetWorldToClip();

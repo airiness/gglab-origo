@@ -1,3 +1,5 @@
+#include "BindingInputs.h"
+
 #include "../OrbitCamera.h"
 #include "../ViewerDiagnostics.h"
 #include "../SceneShaders.h"
@@ -1255,7 +1257,7 @@ int wmain(int argc, wchar_t** argv)
 try
 {
     using namespace origo;
-    core::Require(argc == 4, "Expected backend, scene shaders and test shaders");
+    core::Require(argc == 4, "Expected backend, scene shaders and test shaders or --bindings");
     const std::wstring_view backend = argv[1];
     core::Require(backend == L"vulkan" || backend == L"d3d12", "Unknown backend");
     auto instance = rhi::tests::Take(rhi::Instance::Create(
@@ -1267,6 +1269,14 @@ try
         selection, "courtyard work", [&](const rhi::AdapterId& adapter)
         { return instance.CreateDevice(adapter, {.bindless = bindless}); }));
     std::cout << device.GetAdapterInfo().name << '\n';
+    if (std::wstring_view(argv[3]) == L"--bindings")
+    {
+        const auto programs =
+            viewer::SceneShaders::Load(argv[2], true, render::GeometryWorkInspection::Detailed);
+        viewer::test::CheckBindingInputs(device, programs.GetArtifacts());
+        rhi::tests::Check(std::move(device).Shutdown());
+        return 0;
+    }
     CheckCourtyard(device, argv[2], argv[3]);
     CheckCulledCourtyard(device, argv[2], argv[3]);
     for (bool consume : {false, true})

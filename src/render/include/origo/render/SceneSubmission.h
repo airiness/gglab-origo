@@ -10,6 +10,7 @@
 #include <origo/rhi/Queue.h>
 
 #include <functional>
+#include <memory>
 #include <variant>
 
 namespace origo::render
@@ -67,6 +68,9 @@ namespace origo::render
         rendergraph::TimingRequest* timing = nullptr;
     };
 
+    using SceneBindingResult =
+        std::variant<std::monostate, std::shared_ptr<const SceneBindingInputs>, SceneErrorKind>;
+
     struct ScenePublishReceipt
     {
         uint64_t sceneId;
@@ -79,5 +83,7 @@ namespace origo::render
         SceneGraphDiagnosticsResult graphDiagnostics{};
         // A batch-level observation failure does not revoke the publication or matched results.
         std::optional<SceneError> observationDiagnostic{};
+        // Empty when not requested. A failed sample leaves the publication intact.
+        SceneBindingResult bindingInputs{};
     };
 }

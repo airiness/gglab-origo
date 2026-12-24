@@ -44,6 +44,7 @@ namespace origo::render::detail
     {
         SceneViewDesc desc;
         std::optional<GeometryWork> work{};
+        std::optional<SceneSection> bindingInputs{};
     };
 
     // Borrowed only during graph construction. A cancelled batch never owns the ledger.
@@ -62,6 +63,7 @@ namespace origo::render::detail
         std::optional<SceneError> observationDiagnostic;
         glm::mat4 worldToClip{1};
         std::vector<rendergraph::CaptureReadback> captures;
+        SceneBindingResult bindingInputs{};
     };
 
     struct SceneSubmission
@@ -169,12 +171,15 @@ namespace origo::render::detail
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
             [[nodiscard]] bool SelectsCurrentPublication() const;
+            void FreezeBinding(SceneSection target) noexcept;
 
             SceneGpu& m_Gpu;
             std::vector<SceneProbeQuery> m_Queries;
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
             std::optional<SceneGpuView> m_View;
+            std::shared_ptr<SceneBindingInputs> m_Binding;
+            std::optional<SceneErrorKind> m_BindingError;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;

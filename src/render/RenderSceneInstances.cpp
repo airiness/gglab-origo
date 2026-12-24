@@ -252,9 +252,15 @@ namespace origo::render
         return std::nullopt;
     }
 
-    std::optional<SceneError> RenderScene::SetMaterialOverride(InstanceId id, uint32_t sectionIndex,
-                                                               std::optional<MaterialId> material)
+    std::optional<SceneError>
+    RenderScene::SetMaterialOverride(InstanceId id, uint32_t sectionIndex,
+                                     std::optional<MaterialId> material,
+                                     std::optional<SceneOverrideEdit>* acceptedEdit)
     {
+        if (acceptedEdit)
+        {
+            acceptedEdit->reset();
+        }
         constexpr std::string_view operation = "SetMaterialOverride";
         if (auto error = Impl::ValidateId(m_Impl.get(), id, &Impl::instances, operation))
         {
@@ -287,7 +293,7 @@ namespace origo::render
 
         const auto& geometry = *m_Impl->geometries[instance.geometry.GetSlot()].value;
         const auto effective = material.value_or(geometry.sections[sectionIndex].defaultMaterial);
-        section.overrideMaterial = material;
+        const auto previous = std::exchange(section.overrideMaterial, material);
         const auto revision = ++m_Impl->acceptedRevision;
         if (section.material != effective)
         {
@@ -295,6 +301,10 @@ namespace origo::render
             ++m_Impl->materials[effective.GetSlot()].value->references;
             section.material = effective;
             section.dirtyRevision = revision;
+        }
+        if (acceptedEdit)
+        {
+            acceptedEdit->emplace(revision, previous, m_Impl->GetBinding({id, sectionIndex}));
         }
         return std::nullopt;
     }

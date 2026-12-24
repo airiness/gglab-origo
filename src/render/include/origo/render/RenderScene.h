@@ -1,7 +1,7 @@
 #pragma once
 
 #include <origo/math/Math.h>
-#include <origo/render/SceneObjectId.h>
+#include <origo/render/SceneBinding.h>
 
 #include <cstdint>
 #include <memory>
@@ -178,9 +178,11 @@ namespace origo::render
                                                              const glm::mat4& objectToWorld);
         [[nodiscard]] std::optional<SceneError> SetRasterEnabled(InstanceId id, bool enabled);
         // An empty material restores the geometry's default for the section.
+        // If requested, the edit is empty on rejection or an unchanged override.
         [[nodiscard]] std::optional<SceneError>
         SetMaterialOverride(InstanceId id, uint32_t sectionIndex,
-                            std::optional<MaterialId> material);
+                            std::optional<MaterialId> material,
+                            std::optional<SceneOverrideEdit>* acceptedEdit = nullptr);
         // The overrides address the new geometry and replace the previous overrides.
         [[nodiscard]] std::optional<SceneError>
         SetInstanceGeometry(InstanceId id, GeometryId geometry,

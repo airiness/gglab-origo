@@ -408,10 +408,13 @@ namespace origo::viewer
             const auto deadline = Clock::now() + kTimeout;
             for (;;)
             {
-                auto result = session.SubmitView({.view = view,
-                                                  .probes = probes,
-                                                  .includeGraphDiagnostics = true,
-                                                  .geometryWork = work});
+                auto result = session.SubmitView(
+                    {.view = view,
+                     .probes = probes,
+                     .includeGraphDiagnostics = true,
+                     .geometryWork = work,
+                     .bindingInputs =
+                         probes.empty() ? std::nullopt : std::optional{probes.back()}});
                 if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
                 {
                     // With a history, Track owns this check and must first register the group.
@@ -587,6 +590,7 @@ namespace origo::viewer
             }
             Emit({{"event", "world-frame"},
                   {"step", step},
+                  {"bindingInputs", DescribeBinding(publication.bindingInputs)},
                   {"scene", publication.sceneId},
                   {"sceneSubmissionSequence", publication.sequence},
                   {"sceneSubmissionPoint", publication.point.GetValue()},
@@ -674,8 +678,10 @@ namespace origo::viewer
             core::Require(moved.uploadCounts == std::array<uint64_t, 4>{1, 0, 0, 0} &&
                               moved.uploadBytes == 112,
                           "Right movement must upload one instance table update");
-            core::Require(!scene.SetMaterialOverride(right, 1, std::nullopt),
+            std::optional<render::SceneOverrideEdit> edit;
+            core::Require(!scene.SetMaterialOverride(right, 1, std::nullopt, &edit) && edit,
                           "Could not clear override");
+            Emit({{"event", "override-edit"}, {"edit", DescribeEdit(*edit)}});
             const auto restored = CheckWorldFrame(device, session, view, "default-material",
                                                   {{112, 42, kGreen}}, 0, 4);
             core::Require(restored.uploadCounts == std::array<uint64_t, 4>{0, 0, 0, 1},

@@ -258,6 +258,10 @@ namespace
             CheckPublication(backend, *session, request, geometry, material);
             CheckCandidateFailures(backend, *session, request);
         }
+        if (detailed)
+        {
+            request.bindingInputs = requests.front();
+        }
         std::cout << "Work bytes=" << workBytes << " detailed=" << detailed
                   << " record=" << options.record << " Poll OOM bytes=" << failBytes << '\n';
         const auto before = backend.GetReadbackIds().size();
@@ -271,6 +275,10 @@ namespace
                         : session->SubmitView(request);
         };
         const auto observed = MeasureHandoff(backend, "Mixed", submit).publication;
+        Require(detailed ? std::holds_alternative<std::shared_ptr<const SceneBindingInputs>>(
+                               observed.bindingInputs)
+                         : std::holds_alternative<std::monostate>(observed.bindingInputs),
+                "Only the requested publications should retain binding inputs");
         Require(observed.sequence == sequence + 1 &&
                     observed.probeStatus == SceneProbeStatus::Submitted &&
                     observed.point.GetValue() == backend.GetLastSubmittedValue(),
@@ -331,6 +339,9 @@ namespace
                     Take(retry.probes.front().value).geometry == geometry &&
                     retry.probes.front().publication.sequence == observed.sequence &&
                     retry.geometryWork.front().publication.sequence == observed.sequence &&
+                    retry.probes.front().publication.bindingInputs == observed.bindingInputs &&
+                    retry.geometryWork.front().publication.bindingInputs ==
+                        observed.bindingInputs &&
                     !retry.settlement.diagnostic && !retry.settlement.probesPending &&
                     !retry.settlement.geometryWorkPending,
                 "Retry did not return both original observations");

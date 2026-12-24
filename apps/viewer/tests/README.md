@@ -232,6 +232,28 @@ The `origo-viewer-courtyard-work-*` tests separately check an exact fit at
 74,944 bytes and rejection of a 74,928-byte buffer.
 The GPU-enabled CTest entries are `origo-viewer-world-vulkan` and `origo-viewer-world-d3d12`.
 
+### Binding inputs
+
+Build `origo-viewer` and `origo-viewer-work-tests` with the enabled GPU backends.
+From the repository root, run the following commands with your build directory.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer origo-viewer-work-tests
+ctest --test-dir $build -C Develop -V --no-tests=error -R '^origo-viewer-(binding-inputs|world)-(vulkan|d3d12)$'
+```
+
+The world check samples the last requested probe section across a transform edit.
+The binding tests use a separate one-instance scene. They collect two Detailed results
+after switching geometry slots, then publish a resident checkpoint and three overrides.
+Setting the default explicitly, clearing it and switching to another material must
+upload 0, 0 and 32 bytes of table updates. Each edit advances acceptance once.
+
+The Python runner reads the producer's diagnostics after shutdown, moves its temporary
+test files and checks the original publication, selected section and GPU consumption.
+It removes one input or edit at a time and changes both sides of the comparison with
+fresh digests. The temporary files are specific to this test. The checks run with
+Capture, profiling and the window disabled as well.
+
 ## Courtyard image baseline and acceptance
 
 ### Courtyard image baseline
