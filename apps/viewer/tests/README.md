@@ -89,6 +89,21 @@ second Detailed reader. The 48 or 3,248 Work bytes exclude the extra 16-byte
 copy. After reading the earlier bucket, the same slot must accept a counts
 capture. Check the pass, version, byte range and original submission point.
 
+The same courtyard tests then capture **Counts around Append**. Expect two
+16-byte reads of one UAV at a single submission point. The test reads the
+output first, then the input. The expected values in pass order are
+`[0, 0, 0, 0]` from Clear and `[9, 9, 25, 0]` from Append. The window settlement
+test also occupies one of two slots, checks refusal of the second reservation,
+reuses both slots, and fails the second map without exposing a partial pair.
+
+For the control, leave both completed Work groups uncollected. Submit the
+same view with no capture request. Detailed computation continues with no
+copy pass. The test checks this independent recording, then removes individual
+recorded barriers from CPU copies while keeping the plan intact. Look for
+`Omit recorded barrier only.` followed by the missing Work counts dependency
+from Clear to Append and from Append to Finalize. No invalid commands are sent
+to the device. A capture-enabled run alone cannot verify those dependencies.
+
 ## Frozen execution handoff
 
 With Capture enabled, the window settlement fixture holds a scene whose acquisition
@@ -128,9 +143,11 @@ Get-ChildItem "$output/query/scene-*" -Directory | ForEach-Object {
 }
 ```
 
-Add `--resource counts` or `--resource bucket` to the Python command to request
-one header with Detailed. The checker compares all four words to the delivery
-at the same submission and verifies the boundary and the 16-byte range.
+Add `--resource append-counts` for the two sides of one update. The checker
+requires adjacent versions, four zero input words and an output matching the
+nonempty Work delivery on the same submission. Use `--resource counts` or
+`--resource bucket` to inspect a single Finalize boundary. Each header covers
+16 bytes starting at offset zero.
 Omit the option to check that a plain request publishes no resource.
 
 Run once with `--profile` to verify selection from a recorded Profiler sample.
@@ -255,7 +272,8 @@ The window/offscreen comparison allows differences from window composition.
 
 With scene graph diagnostics enabled, the courtyard checker reads the registered
 fields on the recorded commands. It resolves the named views through the same
-pass's access list, checks the producer of Work counts and the bucket version,
+pass's access list, follows the Work counts UAV from Clear through Append to
+Finalize, checks the recorded culling flag, capacities and bucket version,
 and compares every draw's instance, section, first index and vertex count to
 `courtyard_reference.py`. The program and variant IDs are decimal strings.
 Commands without a registered layout have no `inputs` entry. These fields are

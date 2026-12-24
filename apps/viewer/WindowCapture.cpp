@@ -124,16 +124,28 @@ namespace origo::viewer
                           {"list", prefix ? DescribeItems(*prefix) : Json(nullptr)}};
             if (resource && job.companion == Granted && job.state == capture::JobState::Complete)
             {
-                const bool counts =
-                    resource->target == render::WorkCaptureTarget::CountsBeforeFinalize;
-                event["resource"] = {{"target", counts ? "counts" : "bucket"},
-                                     {"position", counts ? "before" : "after"},
-                                     {"pass", resource->pass},
-                                     {"resource", resource->version.resource},
-                                     {"version", resource->version.version},
-                                     {"offsetBytes", 0},
-                                     {"sizeBytes", sizeof(resource->words)},
-                                     {"words", resource->words}};
+                const auto& first = resource->first;
+                Json item = {{"pass", resource->pass},
+                             {"resource", first.version.resource},
+                             {"offsetBytes", 0},
+                             {"sizeBytes", sizeof(first.words)}};
+                if (resource->after)
+                {
+                    item["target"] = "append-counts";
+                    item["before"] = {{"version", first.version.version}, {"words", first.words}};
+                    item["after"] = {{"version", resource->after->version.version},
+                                     {"words", resource->after->words}};
+                }
+                else
+                {
+                    const bool counts =
+                        resource->target == render::WorkCaptureTarget::CountsBeforeFinalize;
+                    item["target"] = counts ? "counts" : "bucket";
+                    item["position"] = counts ? "before" : "after";
+                    item["version"] = first.version.version;
+                    item["words"] = first.words;
+                }
+                event["resource"] = std::move(item);
             }
             return event;
         }
@@ -279,21 +291,45 @@ namespace origo::viewer
                 return;
             }
         }
-        else if (auto* ticket = std::get_if<rendergraph::CaptureReadback>(&frame.workCapture))
+        else
         {
-            const auto point = ticket->GetPoint();
-            const auto& copy = ticket->GetCapture();
-            const auto position = m_Target == render::WorkCaptureTarget::CountsBeforeFinalize
-                                      ? rendergraph::PassBoundary::Before
-                                      : rendergraph::PassBoundary::After;
-            if (point && m_Queue.Owns(*point) &&
-                point->GetValue() == frame.publication.point.GetValue() &&
-                copy.position == position &&
-                copy.range ==
-                    rendergraph::ResourceRange{rhi::BufferRange{0, kResourceBudget.bytes}})
+            using enum rendergraph::PassBoundary;
+            const auto matches =
+                [&](const rendergraph::CaptureReadback& ticket, rendergraph::PassBoundary position)
             {
-                m_Ticket.emplace(std::move(*ticket));
-                return;
+                const auto point = ticket.GetPoint();
+                const auto& copy = ticket.GetCapture();
+                return point && m_Queue.Owns(*point) &&
+                       point->GetValue() == frame.publication.point.GetValue() &&
+                       copy.position == position &&
+                       copy.range == rendergraph::ResourceRange{rhi::BufferRange{0, kHeaderBytes}};
+            };
+            if (m_Target == render::WorkCaptureTarget::CountsAroundAppend)
+            {
+                if (auto* pair = std::get_if<render::WorkCapturePair>(&frame.workCapture))
+                {
+                    const auto& before = pair->before.GetCapture();
+                    const auto& after = pair->after.GetCapture();
+                    if (matches(pair->before, Before) && matches(pair->after, After) &&
+                        before.pass == after.pass &&
+                        before.version.resource == after.version.resource &&
+                        after.version.version == before.version.version + 1)
+                    {
+                        m_Ticket.emplace(std::move(pair->before));
+                        m_AfterTicket.emplace(std::move(pair->after));
+                        return;
+                    }
+                }
+            }
+            else if (auto* ticket = std::get_if<rendergraph::CaptureReadback>(&frame.workCapture))
+            {
+                if (matches(*ticket, m_Target == render::WorkCaptureTarget::CountsBeforeFinalize
+                                         ? Before
+                                         : After))
+                {
+                    m_Ticket.emplace(std::move(*ticket));
+                    return;
+                }
             }
         }
         ++m_Rejected;
@@ -304,34 +340,52 @@ namespace origo::viewer
     {
         // Work delivery proves completion on this same graphics point. A failed
         // read only affects interested readers and never resubmits the scene.
-        try
+        const auto read = [&](rendergraph::CaptureReadback& ticket) -> std::optional<WorkHeader>
         {
-            auto read = m_Ticket->Read();
-            if (const auto* data = std::get_if<rendergraph::CaptureData>(&read))
+            auto result = ticket.Read();
+            if (const auto* data = std::get_if<rendergraph::CaptureData>(&result))
             {
-                if (data->bytes.size() == kResourceBudget.bytes)
+                if (data->bytes.size() == kHeaderBytes)
                 {
-                    auto& resource =
-                        m_Resource.emplace(*m_Target, data->capture.pass, data->capture.version);
-                    std::memcpy(resource.words.data(), data->bytes.data(), sizeof(resource.words));
+                    WorkHeader header{data->capture.version};
+                    std::memcpy(header.words.data(), data->bytes.data(), sizeof(header.words));
+                    return header;
                 }
             }
             else
             {
-                const auto kind = std::get<rhi::RhiError>(read).kind;
+                const auto kind = std::get<rhi::RhiError>(result).kind;
                 if (kind == rhi::RhiErrorKind::DeviceLost ||
                     kind == rhi::RhiErrorKind::ExecutionUnknown)
                 {
                     m_Once->Isolate();
-                    return;
+                }
+            }
+            return {};
+        };
+        try
+        {
+            // Publish an update only after both tickets have been consumed.
+            const auto pass = m_Ticket->GetCapture().pass;
+            if (const auto first = read(*m_Ticket))
+            {
+                const auto after = m_AfterTicket ? read(*m_AfterTicket) : std::nullopt;
+                if (!m_AfterTicket || after)
+                {
+                    m_Resource.emplace(*m_Target, pass, *first, after);
                 }
             }
         }
         catch (const std::bad_alloc&)
         {
-            // No CPU result. Drop the ticket after the completed GPU use.
+            // No CPU result. Drop the tickets after the completed GPU use.
+        }
+        if (m_Once->State() == capture::BatchState::Isolated)
+        {
+            return;
         }
         m_Ticket.reset();
+        m_AfterTicket.reset();
         if (!m_Once->Other(id, m_Resource.has_value(), ObservationTime()))
         {
             ++m_Rejected;

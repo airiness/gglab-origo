@@ -275,7 +275,7 @@ namespace origo::render::test
                     CheckResidentRecording(receipt, kMapSlots, capacity, status);
                     if (capacity == 65)
                     {
-                        CheckDetailedMutations(std::move(frame), kMapSlots, capacity);
+                        CheckDetailedMutations(std::move(frame), 1, kMapSlots, capacity);
                     }
                 }
                 f.Deliver({{sequence, request}});

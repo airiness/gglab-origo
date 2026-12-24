@@ -820,15 +820,33 @@ namespace origo::render::detail
             }
             const auto& request = *observation->capture;
             const auto& sources = *m_Graph->workSources;
-            const auto& copy = request.target == WorkCaptureTarget::CountsBeforeFinalize
-                                   ? sources.countsInput
-                                   : sources.bucketOutput;
-            if (!copy)
+            const auto record = [&](std::span<const rg::CaptureRequest> copies)
             {
+                return Record(&request.pool.get(), copies, observation, execution,
+                              captureShaderInputs);
+            };
+            auto recorded = [&]() -> SceneGpuStatus
+            {
+                if (request.target == WorkCaptureTarget::CountsAroundAppend && sources.appendCounts)
+                {
+                    const rhi::BufferRange range{0, m_View->work->plan.countsBytes};
+                    const std::array copies{
+                        rg::CaptureRequest{*sources.appendCounts, rg::PassBoundary::Before, range},
+                        rg::CaptureRequest{*sources.appendCounts, rg::PassBoundary::After, range}};
+                    return record(copies);
+                }
+                if (request.target == WorkCaptureTarget::CountsBeforeFinalize &&
+                    sources.countsInput)
+                {
+                    return record(std::span{&*sources.countsInput, 1});
+                }
+                if (request.target == WorkCaptureTarget::BucketAfterFinalize &&
+                    sources.bucketOutput)
+                {
+                    return record(std::span{&*sources.bucketOutput, 1});
+                }
                 return SceneError{SceneErrorKind::InvalidScene, "record scene work", "workCapture"};
-            }
-            auto recorded = Record(&request.pool.get(), std::span{&*copy, 1}, observation,
-                                   execution, captureShaderInputs);
+            }();
             const auto* rejected = std::get_if<rg::CaptureDiagnostic>(&recorded);
             if (!rejected)
             {

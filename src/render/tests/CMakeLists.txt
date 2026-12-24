@@ -77,7 +77,8 @@ if(TARGET origo_render_session)
         CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
-        BufferDependency.cpp BufferDependency.h WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
+        BufferDependency.cpp BufferDependency.h WorkGraphChecks.cpp WorkGraphChecks.h
+        WorkBarrierTests.cpp WorkBarrierTests.h support/invalid_work.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/WorkBudget.h
               support/include/origo/render/test/FixedWorkFixture.h
@@ -92,7 +93,7 @@ else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h BufferDependency.cpp BufferDependency.h
-        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
+        WorkGraphChecks.cpp WorkGraphChecks.h WorkBarrierTests.cpp WorkBarrierTests.h support/invalid_work.py
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/WorkBudget.h
@@ -165,7 +166,7 @@ if(TARGET origo_render_session AND TARGET origo_rhi_test_support)
         DetailedObservationTests.cpp DetailedObservationTests.h
         WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
         WorkDispatchChecks.cpp WorkDispatchChecks.h
-        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
+        WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
         origo_rhi_test_support)
@@ -204,7 +205,7 @@ else()
         DetailedObservationTests.cpp DetailedObservationTests.h
         WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
         WorkDispatchChecks.cpp WorkDispatchChecks.h
-        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h)
+        WorkReadbackIds.h)
 endif()
 
 # Only the scripted adapter requires Vulkan shader containers.

@@ -43,7 +43,9 @@ namespace origo::render
     enum class WorkCaptureTarget
     {
         CountsBeforeFinalize,
-        BucketAfterFinalize
+        BucketAfterFinalize,
+        // A single request for both sides of the same update. Requires two slots.
+        CountsAroundAppend
     };
 
     struct WorkCaptureRequest

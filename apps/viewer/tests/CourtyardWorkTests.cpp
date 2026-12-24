@@ -873,6 +873,123 @@ namespace
         }
     }
 
+    DetailedFrame CaptureAppend(rhi::Device& device, render::SceneSession& session)
+    {
+        namespace rg = rendergraph;
+        using Header = std::array<uint32_t, 4>;
+        constexpr Header cleared{};
+        constexpr Header appended{kInstances, kInstances, kMaps, 0};
+        rg::CapturePool pool(device, {2, sizeof(Header) * 2});
+        const auto view = ShotView(viewer::CourtyardShot::Overview);
+        const render::GeometryWorkRequest request{
+            .inspection = render::GeometryWorkInspection::Detailed, .capacity = kMaps};
+        const render::WorkCaptureRequest capture{render::WorkCaptureTarget::CountsAroundAppend,
+                                                 pool, true};
+        auto frame = viewer::Take(session.SubmitView({.view = view,
+                                                      .includeGraphDiagnostics = true,
+                                                      .geometryWork = request,
+                                                      .workCapture = capture}));
+        auto& pair = std::get<render::WorkCapturePair>(frame.workCapture);
+        const auto& receipt = frame.publication;
+        const auto& snapshot = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+            receipt.graphDiagnostics);
+        const auto& run = snapshot.run;
+        const auto& graph = snapshot.graph;
+        const auto& before = pair.before.GetCapture();
+        const auto& after = pair.after.GetCapture();
+        const auto& pass = graph.passes.at(before.pass);
+        const auto command =
+            std::ranges::find(run.commands, before.pass, &rg::RecordedCommand::pass);
+        Require(frame.geometryWorkStatus == render::GeometryWorkObservationStatus::Submitted &&
+                    run.captures.size() == 2 && graph.synchronization.observations.size() == 2 &&
+                    pass.name == "Append work" && before.pass == after.pass &&
+                    command != run.commands.end() && command->name == pass.name &&
+                    std::ranges::count(run.commands, pass.name, &rg::RecordedCommand::name) == 1,
+                "missing the in-place Append dispatch");
+        const auto index = static_cast<size_t>(command - run.commands.begin());
+        const auto inputs =
+            std::ranges::find(run.shaderInputs, index, &rg::RecordedShaderInputs::commandIndex);
+        Require(inputs != run.shaderInputs.end(), "missing recorded Append inputs");
+        const auto counts =
+            std::ranges::find(inputs->fields, "counts", &rg::RecordedPushField::name);
+        Require(counts != inputs->fields.end(), "missing recorded counts binding");
+        const auto& binding = std::get<rg::RecordedView>(counts->value);
+        const auto& access = pass.accesses.at(binding.access);
+        constexpr rhi::BufferRange range{0, sizeof(Header)};
+        Require(std::ranges::find(command->accesses, binding.access) != command->accesses.end() &&
+                    binding.kind == rhi::DescriptorKind::StructuredBufferUav &&
+                    binding.bytes == range && binding.strideBytes == sizeof(Header) &&
+                    access.mode == rg::AccessMode::ReadWrite &&
+                    graph.resources.at(access.input.resource).name == "Work counts" &&
+                    access.input == before.version && access.output == after.version &&
+                    after.version ==
+                        rg::VersionId{before.version.resource, before.version.version + 1},
+                "capture did not follow the actual Append UAV");
+        auto& queue = device.GetGraphicsQueue();
+        WaitForScene(queue, receipt);
+        const auto verify = [&](rg::CaptureReadback& ticket, size_t ordinal,
+                                rg::PassBoundary position, std::string_view producer,
+                                const Header& expected)
+        {
+            const auto& item = ticket.GetCapture();
+            const auto& recorded = run.captures.at(ordinal);
+            Require(ticket.GetPoint() && queue.Owns(*ticket.GetPoint()) &&
+                        ticket.GetPoint()->GetValue() == receipt.point.GetValue() &&
+                        item.position == position && item.range == rg::ResourceRange{range} &&
+                        item.requests.size() == 1 && item.requests.front() == ordinal &&
+                        item.contents.size() == 1 &&
+                        item.contents.front().version == item.version.version &&
+                        graph.passes.at(item.contents.front().producer.value()).name == producer &&
+                        recorded.captureIndex == ordinal && recorded.capture.pass == item.pass &&
+                        recorded.capture.position == position &&
+                        recorded.capture.version == item.version &&
+                        recorded.capture.range == item.range,
+                    "incorrect Append capture source, boundary or submission");
+            const auto data = rhi::tests::Take(ticket.Read());
+            Require(data.bytes.size() == sizeof(Header) &&
+                        std::memcmp(data.bytes.data(), expected.data(), sizeof(Header)) == 0,
+                    "unexpected counts at the Append boundary");
+        };
+        // Reading in reverse order must still preserve the input version.
+        verify(pair.after, 1, rg::PassBoundary::After, "Append work", appended);
+        verify(pair.before, 0, rg::PassBoundary::Before, "Clear compact work", cleared);
+        std::cout << std::format(
+            "Append pair sequence={} point={} pass={} resource={} versions={}/{} bytes={}\n",
+            receipt.sequence, receipt.point.GetValue(), before.pass, before.version.resource,
+            before.version.version, after.version.version, 2 * sizeof(Header));
+        return {receipt, view, request};
+    }
+
+    void CheckAppendControl(rhi::Device& device, render::SceneSession& session,
+                            const render::test::FrustumInputs& frozen,
+                            const render::test::ConsumptionInputs& geometry)
+    {
+        // Keep both normal Work deliveries pending after GPU completion. The next
+        // submission still computes Detailed, without any observation or copy pass.
+        auto& queue = device.GetGraphicsQueue();
+        const std::array frames{SubmitDetailed(session, viewer::CourtyardShot::Overview, kMaps),
+                                CaptureAppend(device, session)};
+        const auto& captured = frames.back();
+        auto control = viewer::Take(session.SubmitView({.view = captured.view,
+                                                        .includeGraphDiagnostics = true,
+                                                        .geometryWork = captured.request}));
+        WaitForScene(queue, control.publication);
+        const auto& snapshot = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+            control.publication.graphDiagnostics);
+        Require(control.publication.revision == captured.receipt.revision &&
+                    control.publication.sequence == captured.receipt.sequence + 1 &&
+                    !control.publication.uploadBytes && !captured.receipt.uploadBytes &&
+                    control.geometryWorkStatus ==
+                        render::GeometryWorkObservationStatus::BudgetFull &&
+                    std::holds_alternative<std::monostate>(control.workCapture) &&
+                    std::ranges::none_of(snapshot.graph.passes, [](const auto& pass)
+                                         { return pass.kind == rendergraph::PassKind::Copy; }),
+                "the control must be a separate recording with no observation copies");
+        std::cout << "Append control sequence=" << control.publication.sequence << " copies=0\n";
+        render::test::CheckDetailedMutations(std::move(control), kInstances, kMaps, kMaps);
+        CheckDeliveries(session, queue, frames, frozen, geometry);
+    }
+
     void CheckPublicDetailed(rhi::Device& device, const std::filesystem::path& shaders)
     {
         using Shot = viewer::CourtyardShot;
@@ -902,6 +1019,7 @@ namespace
                     if (shot == Shot::Overview)
                     {
                         CheckWorkResources(device, session);
+                        CheckAppendControl(device, session, frozen, *geometry);
                         const auto frame = viewer::Take(session.SubmitView(
                             {.view = CourtyardView(-0.5f, -10),
                              .includeGraphDiagnostics = true,

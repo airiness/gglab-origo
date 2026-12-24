@@ -22,14 +22,21 @@ namespace origo::viewer
     {
     public:
         static constexpr size_t kHistoryRecords = 64;
+        struct WorkHeader
+        {
+            rendergraph::VersionId version;
+            std::array<uint32_t, 4> words;
+        };
         struct WorkResource
         {
             render::WorkCaptureTarget target;
             rendergraph::PassIndex pass;
-            rendergraph::VersionId version;
-            std::array<uint32_t, 4> words;
+            WorkHeader first;
+            std::optional<WorkHeader> after;
         };
-        static constexpr rendergraph::CaptureBudget kResourceBudget{1, sizeof(WorkResource::words)};
+        static constexpr size_t kHeaderBytes = sizeof(WorkHeader::words);
+        // An in-place update needs independent storage on both sides of the dispatch.
+        static constexpr rendergraph::CaptureBudget kResourceBudget{2, 2 * kHeaderBytes};
         explicit WindowCapture(const rhi::Queue& queue, size_t records = kHistoryRecords);
         [[nodiscard]] bool CanStartWork() const noexcept
         {
@@ -116,7 +123,7 @@ namespace origo::viewer
 #endif
         std::optional<capture::WorkObservation> m_Once;
         std::optional<render::WorkCaptureTarget> m_Target;
-        std::optional<rendergraph::CaptureReadback> m_Ticket;
+        std::optional<rendergraph::CaptureReadback> m_Ticket, m_AfterTicket;
         std::optional<WorkResource> m_Resource;
         bool m_Reported = false;
         std::optional<render::SceneExecution> m_Scene;

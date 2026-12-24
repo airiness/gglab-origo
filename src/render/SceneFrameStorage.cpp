@@ -48,9 +48,12 @@ namespace origo::render::detail
     std::optional<rhi::RhiError> SceneRootCommand::Dispatch(
         rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
         std::array<uint32_t, 3> groups, std::span<const std::byte> push,
-        std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const
+        std::span<const rendergraph::ViewBinding> pushViews, std::string_view name,
+        const rendergraph::ShaderInputLayout* layout) const
     {
-        return context.Dispatch(pipeline, groups, GetBindings(push, pushViews), name);
+        auto bindings = GetBindings(push, pushViews);
+        bindings.inputLayout = layout;
+        return context.Dispatch(pipeline, groups, bindings, name);
     }
 
     std::optional<rhi::RhiError>

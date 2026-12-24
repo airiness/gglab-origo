@@ -247,7 +247,8 @@ namespace origo::render
         {
             if (!input.request.geometryWork ||
                 (capture->target != WorkCaptureTarget::CountsBeforeFinalize &&
-                 capture->target != WorkCaptureTarget::BucketAfterFinalize) ||
+                 capture->target != WorkCaptureTarget::BucketAfterFinalize &&
+                 capture->target != WorkCaptureTarget::CountsAroundAppend) ||
                 (capture->requireForDetailed &&
                  input.request.geometryWork->inspection != GeometryWorkInspection::Detailed))
             {
@@ -421,6 +422,12 @@ namespace origo::render
                         if (observation && observation->rejected)
                         {
                             frame.workCapture = *observation->rejected;
+                        }
+                        else if (result.data->captures.size() == 2)
+                        {
+                            auto& tickets = result.data->captures;
+                            frame.workCapture.emplace<WorkCapturePair>(std::move(tickets[0]),
+                                                                       std::move(tickets[1]));
                         }
                         else if (!result.data->captures.empty())
                         {

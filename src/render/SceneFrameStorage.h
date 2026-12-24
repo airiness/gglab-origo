@@ -27,7 +27,8 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<rhi::RhiError>
         Dispatch(rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
                  std::array<uint32_t, 3> groups, std::span<const std::byte> push,
-                 std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const;
+                 std::span<const rendergraph::ViewBinding> pushViews, std::string_view name,
+                 const rendergraph::ShaderInputLayout* layout = nullptr) const;
         [[nodiscard]] std::optional<rhi::RhiError>
         Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
              rhi::GraphicsPipelineHandle pipeline, const rhi::DrawArguments& arguments,

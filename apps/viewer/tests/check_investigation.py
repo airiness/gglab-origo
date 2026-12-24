@@ -75,7 +75,8 @@ def investigate(driver, profile, resource):
     panel(driver.click("Output graph"), sequence=graphs, graph=True, output=True)
     panel(driver.click("Scene graph"), sequence=graphs, graph=True, output=False)
     if resource:
-        driver.click("Counts before Finalize" if resource == "counts" else "Bucket after Finalize")
+        driver.click({"counts": "Counts before Finalize", "bucket": "Bucket after Finalize",
+                      "append-counts": "Counts around Append"}[resource])
     driver.click("Hide on Detailed request")
     request = driver.click("Next Detailed")
     job = driver.wait("one-shot settlement", lambda: driver.event("work-once", request))
@@ -120,7 +121,16 @@ def verify_investigation(records, sequence, resource):
             and jobs[0]["operation"] == rows[sequence]["operation"]
             and jobs[0]["submission"] == rows[sequence]["primary"]["submission"],
             "wrong or duplicate one-shot delivery")
-    if resource:
+    if resource == "append-counts":
+        copy = jobs[0]["resource"]
+        before, after = copy["before"], copy["after"]
+        fields = ("testedInstances", "passedInstances", "requestedCount", "invalidInputs")
+        require(copy["target"] == resource and copy["pass"] >= 0 and copy["resource"] >= 0
+                and copy["offsetBytes"] == 0 and copy["sizeBytes"] == 16
+                and before["version"] > 0 and after["version"] == before["version"] + 1
+                and before["words"] == [0, 0, 0, 0] and work["effectiveCount"] > 0
+                and after["words"] == [work[key] for key in fields], "wrong in-place Append readbacks")
+    elif resource:
         copy = jobs[0]["resource"]
         counts = resource == "counts"
         fields = (("testedInstances", "passedInstances", "requestedCount", "invalidInputs") if counts
@@ -239,7 +249,7 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--profile", action="store_true")
-    parser.add_argument("--resource", choices=("counts", "bucket"))
+    parser.add_argument("--resource", choices=("counts", "bucket", "append-counts"))
     options = parser.parse_args()
     try:
         query = run(options, True)

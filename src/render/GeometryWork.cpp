@@ -1,6 +1,7 @@
 #include "GeometryWork.h"
 #include "WorkPush.h"
 
+#include <SceneShaders/AppendWork.h>
 #include <SceneShaders/FinalizeWork.h>
 
 #include <origo/core/Bytes.h>
@@ -103,7 +104,7 @@ namespace origo::render::detail
 
         CompactBuffers AppendCompact(rg::Graph& graph, ScenePasses& passes,
                                      const PreparedSceneView& view, const GeometryWork& work,
-                                     CompactBuffers buffers)
+                                     CompactBuffers buffers, WorkCopySources& sources)
         {
             using Append = SceneAbi::AppendWorkIndices;
             const auto& plan = work.plan;
@@ -118,15 +119,26 @@ namespace origo::render::detail
                 const auto write = graph.ReadWrite(pass, buffer, kUav, range);
                 views.push_back({write.token, kOutput, offset, range, stride});
                 buffer = write.version;
+                return write.token;
             };
             update(buffers.list, plan.listBytes, offsetof(Append, items));
-            update(buffers.counts, plan.countsBytes, offsetof(Append, counts));
+            sources.appendCounts =
+                update(buffers.counts, plan.countsBytes, offsetof(Append, counts));
             update(buffers.diagnostics, plan.diagnosticsBytes, offsetof(Append, diagnostics));
             if (buffers.instanceData)
             {
                 update(*buffers.instanceData, plan.instanceDataBytes,
                        offsetof(WorkPush<Append>, bindings), plan.inspection.instanceStrideBytes);
             }
+            // Extended kernels own a different program and push layout.
+            namespace program = shader::ids::SceneShaders::AppendWork;
+            static constexpr std::array fields{
+                rg::PushField{"counts", offsetof(Append, counts), rg::PushFieldKind::View},
+                rg::PushField{"frustumCulling", offsetof(Append, frustumCulling),
+                              rg::PushFieldKind::Uint32},
+                rg::PushField{"capacity", offsetof(Append, capacity), rg::PushFieldKind::Uint32}};
+            static constexpr rg::ShaderInputLayout layout{program::kProgramId,
+                                                          program::kDefaultVariantId, fields};
             passes.Add(views.size(),
                        {pass, rg::ComputeCallback{
                                   [kernel = programs.append, command,
@@ -137,9 +149,10 @@ namespace origo::render::detail
                                       WorkPush<Append> push{
                                           .indices = {.frustumCulling = frustum ? 1u : 0u,
                                                       .capacity = capacity}};
-                                      static_cast<void>(command.Dispatch(
-                                          context, kernel.pipeline, {groups, 1, 1},
-                                          push.Bytes(kernel), views, "Append work"));
+                                      static_cast<void>(
+                                          command.Dispatch(context, kernel.pipeline, {groups, 1, 1},
+                                                           push.Bytes(kernel), views, "Append work",
+                                                           kernel.bindings ? nullptr : &layout));
                                   }}});
             return buffers;
         }
@@ -249,7 +262,7 @@ namespace origo::render::detail
         if (plan.stages.compact)
         {
             auto cleared = ClearCompact(graph, passes, imports, *programs.compact, plan);
-            const auto outputs = AppendCompact(graph, passes, view, *this, cleared);
+            const auto outputs = AppendCompact(graph, passes, view, *this, cleared, sources);
             const auto batch = FinalizeCompact(graph, passes, *this, outputs, sources);
             sources.list = batch.list;
             sources.bucket = batch.bucket;

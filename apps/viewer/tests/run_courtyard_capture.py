@@ -93,9 +93,23 @@ def verify_command_inputs(graph, inspection, capacity):
                 f"wrong geometry draw for {slot}/{section}")
         check_view(command, "geometryData", "Scene geometry", COURTYARD_GEOMETRY_BYTES, 0)
 
+    append = [c for c in commands if c["name"] == "Append work"]
     finalize = [c for c in commands if c["name"] == "Finalize work"]
-    require(len(finalize) == int(bool(inspection)), "unexpected Finalize count")
+    require(len(append) == len(finalize) == int(bool(inspection)), "unexpected Append or Finalize count")
     if inspection:
+        update, = append
+        require(update["inputs"]["uint32"] == {"capacity": capacity, "frustumCulling": 1},
+                "wrong Append constants")
+        changed = check_view(update, "counts", "Work counts", WORK_HEADER_BYTES, WORK_HEADER_BYTES,
+                             output=True)
+        initial, = changed["sources"]
+        require(changed["mode"] == ACCESS_READ_WRITE
+                and update["inputs"]["views"]["counts"]["kind"] == STRUCTURED_BUFFER_UAV
+                and 0 <= initial["producer"] < update["pass"] < finalize[0]["pass"]
+                and graph["passes"][initial["producer"]]["name"] == "Clear compact work"
+                and initial["version"] == changed["inputVersion"] > 0
+                and changed["outputVersion"] == changed["inputVersion"] + 1,
+                "Append must update the cleared counts in place")
         command, = finalize
         require(command["inputs"]["uint32"] == {"capacity": capacity},
                 "Finalize capacity differs from the requested Work capacity")
@@ -103,8 +117,8 @@ def verify_command_inputs(graph, inspection, capacity):
         bucket = check_view(command, "bucket", "Work bucket", WORK_HEADER_BYTES, WORK_HEADER_BYTES,
                             output=True)
         source, = counts["sources"]
-        require(graph["passes"][source["producer"]]["name"] == "Append work"
-                and source["version"] == counts["inputVersion"]
+        require(source["producer"] == update["pass"] and changed["resource"] == counts["resource"]
+                and source["version"] == counts["inputVersion"] == changed["outputVersion"]
                 and bucket["inputVersion"] != bucket["outputVersion"],
                 "Finalize lost the Append output or bucket version")
 
@@ -154,6 +168,9 @@ def verify_work_graph(graph, status, inspection, capacity):
 
 # Expected wire sizes are independent of the renderer's budget planner.
 COURTYARD_GEOMETRY_BYTES = 128 * 1024
+# The diagnostics encode AccessMode and DescriptorKind as numeric enum values.
+ACCESS_READ_WRITE = 2
+STRUCTURED_BUFFER_UAV = 3
 WORK_HEADER_BYTES = 16
 METADATA_BYTES = 3 * WORK_HEADER_BYTES
 ITEM_BYTES = 16

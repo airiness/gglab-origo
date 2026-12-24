@@ -470,7 +470,7 @@ namespace origo::viewer
             const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
                                   .GetView(kCourtyardShotExtent);
             rendergraph::CapturePool pool(run.device, WindowCapture::kResourceBudget);
-            const render::WorkCaptureRequest copy{render::WorkCaptureTarget::BucketAfterFinalize,
+            const render::WorkCaptureRequest copy{render::WorkCaptureTarget::CountsAroundAppend,
                                                   pool, true};
             const render::GeometryWorkRequest detailed{
                 .inspection = render::GeometryWorkInspection::Detailed};
@@ -504,7 +504,7 @@ namespace origo::viewer
                 Require(
                     frame.publication.sequence == 1 && frame.publication.uploadBytes &&
                         frame.geometryWorkStatus == Status::Submitted && reads.size() == 6 &&
-                        std::holds_alternative<rendergraph::CaptureReadback>(frame.workCapture),
+                        std::holds_alternative<render::WorkCapturePair>(frame.workCapture),
                     "fresh attempt lost the frozen edits or failed to reuse the cancelled slot");
                 gpu.SetReadbackBytes(reads[4], core::Bytes(std::array{0u, 0u, 1u, 0u}));
                 gpu.Complete(frame.publication.point);
@@ -542,6 +542,9 @@ namespace origo::viewer
             {
                 Business,
                 Both,
+                Pair,
+                PairBusy,
+                PairReadFailure,
                 ReadFailure,
                 OverLimit,
                 Refused,
@@ -558,13 +561,19 @@ namespace origo::viewer
             const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
                                   .GetView(kCourtyardShotExtent);
             for (const auto mode :
-                 {Case::Business, Case::Both, Case::ReadFailure, Case::OverLimit, Case::Refused,
-                  Case::Shared, Case::Cancel, Case::Unloaded, Case::Locked, Case::Limit, Case::Busy,
-                  Case::Retry, Case::Fail, Case::Late})
+                 {Case::Business, Case::Both, Case::Pair, Case::PairBusy, Case::PairReadFailure,
+                  Case::ReadFailure, Case::OverLimit, Case::Refused, Case::Shared, Case::Cancel,
+                  Case::Unloaded, Case::Locked, Case::Limit, Case::Busy, Case::Retry, Case::Fail,
+                  Case::Late})
             {
                 const bool busy = mode == Case::Busy;
-                const bool held = mode == Case::Refused || mode == Case::Shared;
-                const bool captured = mode == Case::Both || mode == Case::ReadFailure;
+                const bool held =
+                    mode == Case::Refused || mode == Case::Shared || mode == Case::PairBusy;
+                const bool pair =
+                    mode == Case::Pair || mode == Case::PairBusy || mode == Case::PairReadFailure;
+                const bool readFailure = mode == Case::ReadFailure || mode == Case::PairReadFailure;
+                const bool captured = mode == Case::Both || mode == Case::Pair || readFailure;
+                const size_t headers = captured ? (pair ? 2u : 1u) : 0u;
                 const bool combined = captured || held || mode == Case::OverLimit;
                 const bool extra = captured || mode == Case::Shared || mode == Case::Late ||
                                    mode == Case::Cancel || mode == Case::Retry ||
@@ -583,7 +592,8 @@ namespace origo::viewer
                 WindowCapture recorder(run.queue);
                 run.history.SetCapture(&recorder);
                 using Target = render::WorkCaptureTarget;
-                auto budget = WindowCapture::kResourceBudget;
+                auto budget = pair ? WindowCapture::kResourceBudget
+                                   : rendergraph::CaptureBudget{1, WindowCapture::kHeaderBytes};
                 if (mode == Case::OverLimit)
                 {
                     --budget.bytes;
@@ -598,7 +608,7 @@ namespace origo::viewer
                     render::SceneExecution* warm = nullptr;
                     rendergraph::ExecutionObservation* warmOutput = nullptr;
                     recorder.Begin(warm, warmOutput);
-                    // A completed but unread capture occupies the sole physical slot.
+                    // A completed but unread capture leaves one fewer free slot than needed.
                     const render::WorkCaptureRequest previous{Target::CountsBeforeFinalize, pool};
                     auto first = Take(session.SubmitView(
                         {.view = view,
@@ -679,7 +689,8 @@ namespace origo::viewer
                     std::optional<render::WorkCaptureRequest> resource;
                     if (combined)
                     {
-                        resource = recorder.PrepareResource(Target::BucketAfterFinalize, pool);
+                        resource = recorder.PrepareResource(
+                            pair ? Target::CountsAroundAppend : Target::BucketAfterFinalize, pool);
                     }
                     auto frame = Take(session.SubmitView(
                         {.view = view, .geometryWork = request, .workCapture = resource},
@@ -690,7 +701,8 @@ namespace origo::viewer
                             std::get_if<rendergraph::CaptureDiagnostic>(&frame.workCapture);
                         Require(error &&
                                     error->code == rendergraph::CaptureErrorCode::BudgetExceeded &&
-                                    error->busy == held && error->pass && error->version,
+                                    error->busy == held && error->pass && error->version &&
+                                    error->request == (pair ? 1u : 0u),
                                 "missing physical refusal");
                     }
                     rhi::test::AllocationCounts handoff;
@@ -716,8 +728,11 @@ namespace origo::viewer
                     // The fixture lists allocations in creation order. A strict refusal
                     // drops the six provisional Detailed buffers before recording Statistics.
                     const auto allocated = gpu.GetReadbackIds().subspan(copies);
-                    const size_t discarded = combined && !extra ? 6u : 0u;
-                    Require(allocated.size() == discarded + (extra ? 6u : 3u) + captured,
+                    // The first allocation for a pair survives in the pool if the second
+                    // reservation fails. Neither capture command may reach the GPU.
+                    const size_t discarded =
+                        (combined && !extra ? 6u : 0u) + (mode == Case::PairBusy);
+                    Require(allocated.size() == discarded + (extra ? 6u : 3u) + headers,
                             "wrong provisional allocations");
                     const auto reads = allocated.subspan(discarded);
                     const auto delta = gpu.GetRecordedBufferCopyBytes() - bytes;
@@ -729,9 +744,9 @@ namespace origo::viewer
                                 gpu.GetDispatchAttempts() - dispatches == (extra ? 7u : 3u) &&
                                 gpu.GetBeginAttempts() == begins + 1 &&
                                 gpu.GetWaitAttempts() == before.waits &&
-                                reads.size() == (extra ? 6u : 3u) + captured &&
+                                reads.size() == (extra ? 6u : 3u) + headers &&
                                 copyCount == reads.size() &&
-                                delta == (extra ? 3248u : 48u) + (captured ? 16u : 0u) &&
+                                delta == (extra ? 3248u : 48u) + headers * 16u &&
                                 recorded.find("resolve ") == std::string::npos &&
                                 gpu.GetObservationCounts().pageCreations == before.pageCreations &&
                                 gpu.GetMapAttempts() == before.maps && !recorder.LastResource(),
@@ -739,7 +754,12 @@ namespace origo::viewer
                     // Zeroed fixture readbacks represent an empty visible set. Native
                     // window checks validate all 25 entries against the scene inputs.
                     constexpr std::array sample{17u, 13u, 4u, 1u};
-                    if (mode == Case::ReadFailure)
+                    constexpr std::array initial{1u, 2u, 3u, 4u};
+                    if (pair && captured)
+                    {
+                        gpu.SetReadbackBytes(reads[reads.size() - headers], core::Bytes(initial));
+                    }
+                    if (readFailure)
                     {
                         gpu.FailReadback(reads.back(), rhi::RhiErrorKind::Backend);
                     }
@@ -776,16 +796,27 @@ namespace origo::viewer
                                 "retained Statistics was lost");
                     }
                     const auto& copy = recorder.LastResource();
-                    Require(copy.has_value() == (mode == Case::Both) &&
-                                (!copy || (copy->target == Target::BucketAfterFinalize &&
-                                           copy->words == sample)),
-                            "lost capture or retained failed bytes");
+                    if (mode == Case::Pair)
+                    {
+                        Require(copy && copy->target == Target::CountsAroundAppend && copy->after &&
+                                    copy->first.words == initial && copy->after->words == sample &&
+                                    copy->first.version.resource == copy->after->version.resource &&
+                                    copy->first.version.version + 1 == copy->after->version.version,
+                                "in-place versions or delivery order changed");
+                    }
+                    else
+                    {
+                        Require(copy.has_value() == (mode == Case::Both) &&
+                                    (!copy || (copy->target == Target::BucketAfterFinalize &&
+                                               copy->first.words == sample && !copy->after)),
+                                "lost capture or retained partial bytes");
+                    }
                     if (combined)
                     {
-                        const auto reason = held                        ? Decision::Busy
-                                            : mode == Case::OverLimit   ? Decision::OverLimit
-                                            : mode == Case::ReadFailure ? Decision::Failed
-                                                                        : Decision::Granted;
+                        const auto reason = held                      ? Decision::Busy
+                                            : mode == Case::OverLimit ? Decision::OverLimit
+                                            : readFailure             ? Decision::Failed
+                                                                      : Decision::Granted;
                         Require(once.Find(1)->companion == reason && !once.NeedsCompanion(),
                                 "wrong capture result");
                     }
@@ -802,13 +833,12 @@ namespace origo::viewer
                     {
                         const auto* job = once.Find(1);
                         Require(job &&
-                                    job->state == (mode == Case::Late     ? JobState::Expired
-                                                   : mode == Case::Cancel ? JobState::Cancelled
-                                                   : mode == Case::Fail || mode == Case::ReadFailure
-                                                       ? JobState::Failed
-                                                   : mode == Case::Shared || !extra
-                                                       ? JobState::Rejected
-                                                       : JobState::Complete) &&
+                                    job->state ==
+                                        (mode == Case::Late                  ? JobState::Expired
+                                         : mode == Case::Cancel              ? JobState::Cancelled
+                                         : mode == Case::Fail || readFailure ? JobState::Failed
+                                         : mode == Case::Shared || !extra ? JobState::Rejected
+                                                                          : JobState::Complete) &&
                                     (extra || job->work == expected),
                                 "wrong reader state");
                     }
@@ -816,7 +846,30 @@ namespace origo::viewer
                     {
                         Require(once.Items(2) && !once.Items(1), "lost independent reader");
                     }
-                    Require(!session.Close().canDestroy, "recycled borrowed scene color");
+                    if (mode != Case::PairBusy)
+                    {
+                        Require(!session.Close().canDestroy, "recycled borrowed scene color");
+                    }
+                }
+                if (mode == Case::PairBusy)
+                {
+                    // The earlier ticket has gone out of scope. Both slots, including
+                    // the provisional one, must be reusable without a new allocation.
+                    const auto allocated = gpu.GetReadbackIds().size();
+                    const render::WorkCaptureRequest retry{Target::CountsAroundAppend, pool};
+                    auto next = Take(session.SubmitView(
+                        {.view = view, .geometryWork = stats, .workCapture = retry}));
+                    Require(std::holds_alternative<render::WorkCapturePair>(next.workCapture) &&
+                                gpu.GetReadbackIds().size() == allocated + 3,
+                            "a partially reserved pair kept its first slot");
+                    gpu.SetReadbackBytes(gpu.GetReadbackIds().back(),
+                                         core::Bytes(std::array{0u, 0u, 3u, 0u}));
+                    gpu.Complete(next.publication.point);
+                    const auto results = session.Poll();
+                    Require(results.geometryWork.size() == 1 &&
+                                std::holds_alternative<render::GeometryWorkStatistics>(
+                                    results.geometryWork.front().value),
+                            "pair reuse lost Statistics");
                 }
                 Require(session.Poll().geometryWork.empty() && session.Close().canDestroy &&
                             !gpu.HasBackendViolations(),

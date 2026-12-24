@@ -493,6 +493,7 @@ namespace origo::viewer
             }
             ReportControl(m_Diagnostics, label);
         };
+        choose("Counts around Append", render::WorkCaptureTarget::CountsAroundAppend);
         choose("Counts before Finalize", render::WorkCaptureTarget::CountsBeforeFinalize);
         ImGui::SameLine();
         choose("Bucket after Finalize", render::WorkCaptureTarget::BucketAfterFinalize);
@@ -513,16 +514,29 @@ namespace origo::viewer
             }
             ImGui::SameLine();
             ImGui::TextWrapped("Detailed %s", Outcome(*once->Find(1)));
-            if (const auto& resource = m_Capture.LastResource())
+            if (const auto& resource = m_Capture.LastResource();
+                resource && once->Find(1)->state == capture::JobState::Complete)
             {
-                const auto& words = resource->words;
-                const bool counts =
-                    resource->target == render::WorkCaptureTarget::CountsBeforeFinalize;
-                ImGui::TextWrapped("%s (pass %zu, resource %zu v%zu) %u %u %u %u",
-                                   counts ? "Counts before Finalize" : "Bucket after Finalize",
-                                   resource->pass, resource->version.resource,
-                                   resource->version.version, words[0], words[1], words[2],
-                                   words[3]);
+                const auto show = [&](const char* label, const WindowCapture::WorkHeader& header)
+                {
+                    const auto& words = header.words;
+                    ImGui::TextWrapped("%s (pass %zu, resource %zu v%zu) %u %u %u %u", label,
+                                       resource->pass, header.version.resource,
+                                       header.version.version, words[0], words[1], words[2],
+                                       words[3]);
+                };
+                if (resource->after)
+                {
+                    show("Counts before Append", resource->first);
+                    show("Counts after Append", *resource->after);
+                }
+                else
+                {
+                    const bool counts =
+                        resource->target == render::WorkCaptureTarget::CountsBeforeFinalize;
+                    show(counts ? "Counts before Finalize" : "Bucket after Finalize",
+                         resource->first);
+                }
             }
         }
     }
