@@ -241,6 +241,65 @@ A rejection exits 1 with a code and the offending field or missing requirement.
 Bad command syntax exits 2. `execution` is always `not-started` in a check.
 The existing `inspect` and archive readers still verify recorded evidence separately.
 
+## Controlled offscreen replay
+
+Build `origo-capture-replay` in a native top-level test build with Capture IO
+and at least one GPU backend. The clear host uses the RHI readback checks.
+For the independent graph, also enable Capture, RenderGraph and the shader
+compiler with a compatible shader profile. Profiling is optional. Offline builds
+with both backends disabled keep the reader and recipe checker.
+
+The following PowerShell 7 example uses Vulkan and a fresh output directory.
+Select a UUID or LUID from the adapter listing on the target machine. Use
+lowercase hex digits and prefix a LUID with `luid:`.
+
+```powershell
+$b = "build/offscreen"
+cmake -S . -B $b -DBUILD_TESTING=ON -DORIGO_BUILD_CAPTURE_IO=ON -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_RENDERGRAPH=ON -DORIGO_BUILD_SHADERC=ON -DORIGO_ENABLE_VULKAN=ON -DORIGO_ENABLE_D3D12=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build $b --config Release --target origo-capture-replay
+& "$b/Release/origo-rhi-readback-tests.exe" --backend vulkan --list-adapters
+$adapter = Read-Host "Adapter UUID or luid"
+$cases = (& "$b/Release/origo-capture.exe" list-cases | ConvertFrom-Json).cases
+foreach ($case in "offscreen-clear","independent-graph") {
+    $r = ($cases | Where-Object { $_.template.case -eq $case }).template
+    $binding = if ($case -eq "offscreen-clear") { "none" } else { "VulkanMutableV1" }
+    $source = if ($case -eq "offscreen-clear") { "src/rhi/tests/recipes/red-cyan.json" } else { "src/devtools/capture/recipes/quadrants-clear.json" }
+    $r | Add-Member -NotePropertyName conditions -NotePropertyValue @{
+        backend="vulkan"; adapter=$adapter; configuration="Release"; binding=$binding; fallback="none"
+    }
+    $r | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8NoBOM "$b/$case.json"
+    python -B -I -S "$b/capture-replay-Release.pyz" "$b/$case.json" $source --output "$b/new-$case"
+    if ($LASTEXITCODE) { throw "Replay failed for $case" }
+}
+ctest --test-dir $b -C Release -R '^origo-capture-replay-' --no-tests=error --output-on-failure
+```
+
+For D3D12 enable its backend and use `d3d12`, an explicit LUID and
+`D3d12DirectV1` for the graph. Add `--strict-validation` for Vulkan sync
+validation or a deployed D3D12 debug layer. An optional `--environment FILE`
+is checked against the resolved plan. Use the bundle and relative file layout
+from one trusted build. Its inventory pins the checker, reader, executable,
+Composite shader and applicable SDK files by SHA-256. The runner checks the
+actual device, build, binding and runtime from the child process. Only the
+two registered offscreen hosts can launch. The Viewer recipes remain check-only.
+
+Use a new `--output` path outside prior runs and archives. The tool claims it
+exclusively, copies the inputs, saves `check.json` and replaces a running
+`replay.json` with the final `origo.replay-result/1` report. Exit 0 requires
+the host checks and both archive readers to pass. On failure inspect `stage`,
+`error`, the native log and any submitted prefix. A failure before host startup
+has no Run. A failed device selection has a Run and no submissions. A failed
+export can retain real submissions and partial files. Retry into a new directory.
+
+- Clear records each graphics point before waiting. Its two completed readbacks
+  must match the red and cyan pixel references. The package under `package/`
+  keeps its import identity. The report relates it to the native Run through
+  the source manifest and native log digests.
+- The independent graph saves four packages under `exports/`. Pending and
+  settled snapshots share the same primary and optional output identities.
+  Only Quadrants has an output. Two primary submissions advance the recipe.
+  The Composite submission has a separate point and imports the first color.
+
 ## Measuring CPU costs
 
 Enable both Capture options and testing. Build `origo-observation-costs`

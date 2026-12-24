@@ -232,6 +232,10 @@ else()
 endif()
 
 add_subdirectory(src/app/tests/graphs)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
+    AND TARGET origo-capture AND TARGET origo-rhi-readback-tests)
+    add_subdirectory(tools/capture)
+endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW)
     # Hub and Viewer share one deployment per configuration.

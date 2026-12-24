@@ -4,11 +4,13 @@
 #include <origo/core/Require.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/RhiError.h>
+#include <origo/rhi/test/ExecutionReceipt.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
 #include <iostream>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -72,7 +74,8 @@ namespace
         return record;
     }
 
-    void CaptureClears(rhi::Device& device, const rhi::tests::ReadbackOptions& options)
+    void CaptureClears(rhi::Device& device, const rhi::tests::ReadbackOptions& options,
+                       uint64_t run)
     {
         const rhi::TextureDesc desc{7, 5, rhi::TextureFormat::Rgba8Unorm};
         const auto footprint =
@@ -103,6 +106,8 @@ namespace
                 rhi::tests::CheckError(rejected->error);
             }
             const auto point = rhi::tests::Take(std::move(submitted));
+            std::cout << "ORIGO_REPLAY submitted " << run << ' ' << i << ' ' << point.GetValue()
+                      << std::endl;
             Wait(queue, point);
             const auto mapping = rhi::tests::Take(device.MapReadback(buffer.GetHandle(), record));
             origo::core::Require(mapping.GetLayout().offsetBytes == layout.offsetBytes &&
@@ -650,6 +655,14 @@ int main(int argc, char** argv)
     try
     {
         const auto scenario = options.scenario;
+        uint64_t run = 0;
+        if (scenario == Scenario::CaptureClears)
+        {
+            // No App dependency. Each clear invocation owns exactly one Run.
+            std::random_device random;
+            run = std::uniform_int_distribution<uint64_t>{1, UINT64_MAX}(random);
+            rhi::tests::ReportRun(run);
+        }
         auto instance = rhi::tests::Take(rhi::Instance::Create({options.backend}));
         std::optional<rhi::BindlessDesc> bindless;
         if (scenario == Scenario::ShaderBarriers)
@@ -695,8 +708,8 @@ int main(int argc, char** argv)
                                  "Created device differs from the selected candidate");
             if (scenario == Scenario::CaptureClears)
             {
-                rhi::tests::ReportDevice(instance, actual);
-                CaptureClears(device, options);
+                rhi::tests::ReportExecutionDevice(instance, device);
+                CaptureClears(device, options, run);
                 rhi::tests::Check(std::move(device).Shutdown());
                 return 0;
             }

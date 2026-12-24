@@ -15,63 +15,13 @@ def require(value, reason):
 
 
 def check_graph(moved, read, reject, log, profiled):
-    keys = ("run", "operation", "graph", "submission", "point")
-    receipts = {}
-    for line in log.splitlines():
-        if line.startswith("Graph receipt "):
-            _, _, name, role, *values = line.split()
-            require((name, role) not in receipts and len(values) == len(keys) + 1,
-                    "Duplicate or incomplete graph receipt")
-            receipts[name, role] = dict(zip(keys, values)), values[-1]
-    require(set(receipts) == {("quadrants", "primary"), ("quadrants", "output"), ("clear", "primary")},
-            "Wrong submitted graph roles")
-    producer, color = receipts["quadrants", "primary"]
-    output, imported = receipts["quadrants", "output"]
-    clear, next_color = receipts["clear", "primary"]
-    require(producer["run"] == output["run"] == clear["run"]
-            and producer["operation"] == output["operation"] != clear["operation"]
-            and int(producer["point"]) < int(output["point"]) < int(clear["point"])
-            and color == imported and int(color) < int(next_color), "Crossed graph receipts")
-    versions = {}
-    for step, name in enumerate(("quadrants", "clear"), 1):
-        primary, revision = receipts[name, "primary"]
-        with_output = name == "quadrants"
-        pair = [read(moved / f"{name}-{state}") for state in ("pending", "settled")]
-        versions[name] = pair
-        for settled, report in enumerate(pair):
-            doc = report["execution"]
-            require(report["profile"] == "execution-snapshot/1" and "scene" not in doc and
-                    doc["publication"] is None and doc["color"] == revision and doc["skip"] == "none"
-                    and doc["work"] == dict(state="not-selected", counts=None, first=0,
-                                             limit=0, payload="absent", items=None),
-                    "Invented scene, acquisition or Work")
-            require((doc["output"] is not None) == with_output and
-                    doc["presentation"] == ("offscreen" if with_output else "none"),
-                    "Borrowed output or presentation")
-            for role in (("primary", "output") if with_output else ("primary",)):
-                graph = doc[role]
-                # One marker pair per graph. Only Clear requested an extra pair for its body.
-                require(graph["id"] == receipts[name, role][0]
-                        and graph["markers"] == (2 if with_output else 4)
-                        and graph["timing"] == ("available" if settled else "pending")
-                        and (graph["ns"] is not None) == bool(settled),
-                        "Wrong graph owner, one-shot observation or timing cutoff")
-                if settled:
-                    require(pair[0]["execution"][role] == dict(graph, timing="pending", ns=None),
-                            "Changed graph identity or timing page between cutoffs")
-            if with_output:
-                require(doc["output"]["producer"] == primary and doc["output"]["color"] == imported,
-                        "Wrong composite source")
-            profile = doc["profile"]
-            require((profile is not None) == (profiled and bool(settled)),
-                    "Wrong independent profile coverage")
-            if profile:
-                require(profile["step"] == str(step) and profile["draws"] == str(int(with_output))
-                        and profile["triangles"] == "0", "Wrong independent workload")
-    first, last = versions["quadrants"], versions["clear"]
-    require(len({r["packageId"] for r in first + last}) == 4 and
-            int(first[0]["cutoff"]) < int(last[0]["cutoff"]) < int(last[1]["cutoff"])
-            == int(first[1]["cutoff"]), "Wrong independent freeze boundaries")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "tools/capture"))
+    from graph_receipts import submissions, verify_graphs
+
+    rows = list(submissions(log))
+    versions = verify_graphs(rows, lambda name: read(moved / name), profiled)
+    first = versions["quadrants"]
+    output, clear, next_color = rows[1]["id"], rows[2]["id"], rows[2]["color"]
 
     def borrow_output(doc, meta):
         doc.update(output=first[1]["execution"]["output"], presentation="offscreen")

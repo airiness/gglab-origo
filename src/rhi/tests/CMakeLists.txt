@@ -8,6 +8,8 @@ target_link_libraries(origo_rhi_result_test_support INTERFACE origo::rhi)
 origo_source_tree(origo_rhi_result_test_support .)
 
 add_library(origo_rhi_readback_support STATIC EXCLUDE_FROM_ALL ReadbackDiagnostics.cpp ReadbackDiagnostics.h)
+target_sources(origo_rhi_readback_support PUBLIC FILE_SET HEADERS
+    BASE_DIRS support/include FILES support/include/origo/rhi/test/ExecutionReceipt.h)
 origo_set_msvc_options(origo_rhi_readback_support)
 target_compile_definitions(origo_rhi_readback_support PRIVATE
     ORIGO_BUILD_CONFIGURATION="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")

@@ -1,0 +1,264 @@
+"""Exercise controlled replay from a deployed bundle with fixed registry inputs."""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "tools/capture"), str(ROOT)]
+import replay
+
+CLEAR = "offscreen-clear"
+GRAPH = "independent-graph"
+MISSING = "luid:ffffffffffffffff"
+
+
+def require(condition, reason):
+    if not condition:
+        raise AssertionError(reason)
+
+
+def invoke(cmd, code=0):
+    result = subprocess.run(cmd, capture_output=True, timeout=120)
+    require(result.returncode == code, (cmd, result.returncode, result.stdout, result.stderr))
+    return result.stdout
+
+
+def request(cases, case, api, adapter, config):
+    recipe = dict(cases[case]["template"])
+    binding = "VulkanMutableV1" if api == "vulkan" else "D3d12DirectV1"
+    recipe["conditions"] = dict(backend=api, adapter=adapter, configuration=config,
+                                binding="none" if case == CLEAR else binding, fallback="none")
+    return recipe
+
+
+def source(case):
+    return ROOT / {CLEAR: "src/rhi/tests/recipes/red-cyan.json",
+                   GRAPH: "src/devtools/capture/recipes/quadrants-clear.json",
+                   "viewer-courtyard": "src/devtools/capture/recipes/reverse.json",
+                   "viewer-measurement": "src/devtools/capture/recipes/overview.json"}[case]
+
+
+def launch(bundle, recipe, out, stage="complete", strict=False, env=None, input_path=None):
+    path = out.with_suffix(".json")
+    replay.save(path, recipe)
+    cmd = [sys.executable, "-B", "-I", "-S", bundle, path, input_path or source(recipe["case"]),
+           "--output", out]
+    if strict:
+        cmd.append("--strict-validation")
+    if env:
+        cmd.extend(["--environment", env])
+    passed = stage == "complete"
+    report = json.loads(invoke(cmd, 0 if passed else 1))
+    require(report == json.loads((out / "replay.json").read_bytes()) and
+            report["schema"] == "origo.replay-result/1" and report["stage"] == stage and
+            report["status"] == ("passed" if passed else "failed"), report)
+    if stage not in ("complete", "host"):
+        require(report["run"] is None and not report["submissions"] and "log" not in report
+                and "hostExitCode" not in report and not report["packages"], report)
+    if not passed:
+        require(report["error"], report)
+    return report
+
+
+def contracts(args, out, cases, inventory):
+    bundle = args.bundle
+    api = inventory["backends"][0]
+    config = inventory["configuration"]
+    recipe = request(cases, CLEAR, api, MISSING, config)
+    different = "Release" if config != "Release" else "Debug"
+    bad = dict(recipe, conditions=dict(recipe["conditions"], configuration=different))
+    launch(bundle, bad, out / "configuration", "requirements")
+    for name in ("viewer-courtyard", "viewer-measurement"):
+        launch(bundle, request(cases, name, api, MISSING, config), out / name, "requirements")
+    launch(bundle, dict(recipe, executable="unregistered"), out / "command", "recipe")
+    launch(bundle, recipe, out / "input", "recipe", input_path=source(GRAPH))
+    launch(bundle, recipe, out / "declaration", "recipe", env=source(CLEAR))
+    for target in (out, out / "configuration" / "nested"):
+        invoke([sys.executable, "-I", "-S", bundle, out / "input.json", source(CLEAR),
+                "--output", target], 1)
+    require(not (out / "replay.json").exists() and not target.exists(), "Overwrote an existing run")
+
+    # A relocated build is incomplete, then contains a wrong image. Never alter the real deployment.
+    copy = out / "relocated"
+    copy.mkdir()
+    moved = Path(shutil.copyfile(bundle, copy / bundle.name))
+    for key in ("tool", "reader", "clear", "graph", "composite", "agility"):
+        if key not in inventory["files"]:
+            continue
+        relative = Path(inventory["files"][key]["path"])
+        dest = copy / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if key in ("clear", "composite", "agility"):
+            case = GRAPH if key == "composite" else CLEAR
+            backend = (inventory["graphBackends"][0] if case == GRAPH
+                       else "d3d12" if key == "agility" else api)
+            probe = request(cases, case, backend, MISSING, config)
+            for label in ("missing", "changed"):
+                if label == "changed":
+                    dest.write_bytes(b"unrelated file")
+                failure = launch(moved, probe, out / (key + "-" + label), "deployment")
+                require(key in failure["error"], failure)
+        shutil.copyfile(bundle.parent / relative, dest)
+
+    # A submission can survive a failed wait. Never turn the prefix into a completion.
+    lines = ("ORIGO_READBACK device vulkan Develop 00000000-0000-0000-0000-000000000001 - test\n"
+             "ORIGO_READBACK runtime loaderVersion 1.4\nORIGO_READBACK detail apiVersion 1.3\n"
+             "ORIGO_REPLAY run 7 Develop\nORIGO_REPLAY binding none\nORIGO_REPLAY submitted 7 0 1\n")
+    row = dict(submissions=[])
+    replay.collect(lines, row, False)
+    require(len(row["submissions"]) == 1 and not row["submissions"][0]["readback"], row)
+    row["conditions"] = request(cases, CLEAR, "vulkan", row["actual"]["device"]["uuid"], "Develop")["conditions"]
+    replay.verify_device(row, {})
+    for key, value in (("adapter", MISSING), ("binding", "VulkanMutableV1"),
+                       ("configuration", "Release"), ("backend", "d3d12")):
+        try:
+            replay.verify_device(dict(row, conditions=dict(row["conditions"], **{key: value})), {})
+        except ValueError:
+            continue
+        raise AssertionError("Accepted wrong " + key)
+    for suffix in ("ORIGO_REPLAY submitted 99 1 2", "ORIGO_READBACK frame 0 2",
+                   "ORIGO_REPLAY run 7 Develop", "ORIGO_READBACK device vulkan Develop - - duplicate"):
+        try:
+            replay.collect(lines + suffix, dict(submissions=[]), False)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted " + suffix)
+    print("Rejected unsupported, stale and missing inputs, deployments and crossed receipts")
+
+
+def discover(api, paths, graph, out):
+    # Pick once for the test. The deployed runner itself never accepts an automatic selector.
+    prefix = ([paths["graph"], paths["composite"]] if graph else
+              [paths["clear"], "--capture-clears", "1", "0", "0", "1", "0", "1", "1", "1"])
+    result = subprocess.run(prefix + ["--backend", api], cwd=out, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=60)
+    if result.returncode == 77:
+        print(result.stdout.decode(errors="replace"))
+        sys.exit(77)
+    require(result.returncode == 0, result.stdout)
+    device, = [s for s in result.stdout.decode(errors="replace").splitlines()
+               if s.startswith("ORIGO_READBACK device ")]
+    _, _, _, _, uuid, luid, _ = device.split(" ", 6)
+    return uuid if api == "vulkan" else "luid:" + luid
+
+
+def late_failure(args, paths, out):
+    # Occupy the final export between the runner's directory claim and the real native launch.
+    original = subprocess.run
+
+    def conflict(cmd, **kwargs):
+        if cmd[0] == paths["graph"]:
+            target = out / "exports/clear-settled"
+            target.mkdir()
+            (target / "manifest.json").write_bytes(b"occupied")
+        return original(cmd, **kwargs)
+
+    request = argparse.Namespace(recipe=out.parent / (GRAPH + ".json"), input=source(GRAPH),
+                                 output=out, environment=None, strict_validation=args.strict_validation)
+    with patch.object(subprocess, "run", conflict):
+        report = replay.run(request, args.bundle)
+    require(report == json.loads((out / "replay.json").read_bytes()) and report["status"] == "failed"
+            and report["stage"] == "host" and report["hostExitCode"] == 1 and report["error"]
+            and (out / "exports/clear-settled/manifest.json").read_bytes() == b"occupied"
+            and (out / "exports/clear-pending/manifest.json").is_file()
+            and len(report["submissions"]) == 3 and not report["packages"]
+            and all(r["id"]["run"] == report["run"]["id"] for r in report["submissions"]), report)
+    return report["run"]["id"]
+
+
+def hardware(args, out, cases, inventory, paths):
+    api = args.backend
+    graph = api in inventory["graphBackends"]
+    adapter = args.adapter or discover(api, paths, graph, out)
+    config = inventory["configuration"]
+    runs = set()
+    failed_runs = set()
+    for name in ([CLEAR, GRAPH] if graph else [CLEAR]):
+        recipe = request(cases, name, api, adapter, config)
+        env = out / (name + "-environment.json")
+        replay.save(env, dict(schema="origo.replay-environment/1", conditions=recipe["conditions"],
+                              capabilities=cases[name]["capabilities"], dependencies=recipe["dependencies"]))
+        for suffix in ("", "-repeat", "-variant"):
+            current = recipe
+            if suffix == "-variant":
+                old = "Release" if config != "Release" else "Debug"
+                current = dict(recipe, mode="variant", overrides=dict(configuration=config),
+                               conditions=dict(recipe["conditions"], configuration=old))
+            dest = out / (name + suffix)
+            row = launch(args.bundle, current, dest, strict=args.strict_validation, env=env)
+            run = row["run"]["id"]
+            require(run not in runs | failed_runs and row["run"]["scope"] == "native" and
+                    row["mode"] == current["mode"] and row["conditions"] == recipe["conditions"]
+                    and row["hostExitCode"] == 0 and row["actual"]["configuration"] == config
+                    and row["actual"]["binding"] == recipe["conditions"]["binding"]
+                    and row["actual"]["device"]["backendKind"] == api
+                    and row["log"]["sha256"] == replay.digest(dest / row["log"]["path"])
+                    and all(f["sha256"] == f["actualSha256"] for f in row["deployment"].values()), row)
+            if args.strict_validation:
+                require(row["validation"]["status"] == "passed", row)
+            runs.add(run)
+            if name == CLEAR:
+                package, = row["packages"]
+                require(package["run"] == dict(scope="import", id=replay.digest(dest / "source/manifest.json"))
+                        and package["profile"] == "offscreen-clear/1"
+                        and [s["step"] for s in row["submissions"]] == ["red", "cyan"]
+                        and all(s["readback"] and s["run"] == run for s in row["submissions"]), row)
+            else:
+                require([s["role"] for s in row["submissions"]] == ["primary", "output", "primary"]
+                        and row["outputs"] == dict(quadrants="submitted", clear="not-requested")
+                        and len(row["packages"]) == 4 and all(p["run"] == row["run"] for p in row["packages"]),
+                        row)
+            if not suffix:
+                baseline = {p: replay.digest(p) for p in dest.rglob("*") if p.is_file()}
+                invoke([sys.executable, "-I", "-S", args.bundle, dest / "recipe.json", dest / "input.json",
+                        "--output", dest], 1)
+
+        absent = request(cases, name, api, MISSING, config)
+        failed = launch(args.bundle, absent, out / (name + "-absent"), "host", args.strict_validation)
+        require(failed["run"]["id"] not in runs | failed_runs and "actual" not in failed
+                and failed["hostConfiguration"] == config and failed["hostExitCode"] != 0 and not failed["submissions"]
+                and not failed["packages"] and "log" in failed, failed)
+        failed_runs.add(failed["run"]["id"])
+        if name == GRAPH:
+            late = late_failure(args, paths, out / "late-failure")
+            require(late not in runs | failed_runs, "Reused native identity after export failure")
+        require(all(replay.digest(p) == value for p, value in baseline.items()), "Previous evidence changed")
+    print(api, adapter, len(runs), "new successful Runs, checked rejection and retained receipts")
+
+
+def check(args, out):
+    with zipfile.ZipFile(args.bundle) as bundle:
+        inventory = json.loads(bundle.read("deployment.json"))
+    paths = {key: args.bundle.parent / item["path"] for key, item in inventory["files"].items()}
+    registry = json.loads(invoke([paths["tool"], "list-cases"]))
+    cases = {case["template"]["case"]: case for case in registry["cases"]}
+    if args.contracts:
+        contracts(args, out, cases, inventory)
+    else:
+        hardware(args, out, cases, inventory, paths)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--contracts", action="store_true")
+    mode.add_argument("--backend", choices=("vulkan", "d3d12"))
+    parser.add_argument("--adapter")
+    parser.add_argument("--strict-validation", action="store_true")
+    parser.add_argument("--output", type=Path)
+    options = parser.parse_args()
+    options.bundle = options.bundle.resolve()
+    if options.output:
+        options.output.mkdir(parents=True)
+        check(options, options.output.resolve())
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            check(options, Path(directory).resolve())

@@ -1,5 +1,6 @@
 #include "GraphChecks.h"
 #include <origo/app/ExecutionRun.h>
+#include <origo/rhi/test/ExecutionReceipt.h>
 #include <origo/rhi/test/TestDevice.h>
 #if ORIGO_TEST_GRAPH_CAPTURE
 #include <origo/app/GraphCapture.h>
@@ -87,7 +88,7 @@ namespace origo::checks
         struct Sequence
         {
             rhi::Device& device;
-            rg::ExecutionIds ids{app::NewExecutionRun()};
+            rg::ExecutionIds ids;
             rg::GpuTimings timings{device, {4, 4, 128, 4}};
 #if ORIGO_TEST_GRAPH_CAPTURE
             // Two operations, one pending and one settled version each. No Work storage.
@@ -100,8 +101,8 @@ namespace origo::checks
             p::History history{ids.Run(), 1,
                                app::ProfileHistoryBudget(4, 8, 2, app::kProfileBudgetBytes)};
 #endif
-            Sequence(rhi::Device& gpu, std::span<const std::byte> shader)
-                : device(gpu), background(gpu, kExtent, shader)
+            Sequence(rhi::Device& gpu, std::span<const std::byte> shader, uint64_t run)
+                : device(gpu), ids(run), background(gpu, kExtent, shader)
             {
             }
             void Publish(Operation& op, bool window)
@@ -335,6 +336,16 @@ namespace origo::checks
 #endif
             }
         };
+        // A later readback, timing delivery or export failure cannot erase a real submission.
+        void ReportReceipt(const char* name, const char* role, const Trace& trace,
+                           const Operation& op)
+        {
+            const auto& r = trace.observation.result;
+            std::cout << "Graph receipt " << name << ' ' << role << ' ' << r.key.run << ' '
+                      << r.key.operation << ' ' << r.key.graph << ' ' << r.key.submission << ' '
+                      << r.point << ' ' << op.source->revision << std::endl;
+        }
+
         std::vector<std::byte> Produce(Sequence& seq, Operation& op, bool pattern, Fixture* fixture)
         {
             Frame frame;
@@ -354,6 +365,10 @@ namespace origo::checks
                               .observation = &trace.observation});
             auto submitted = Submit(batch, &trace.observation);
             op.source = seq.background.Published();
+            if (!fixture)
+            {
+                ReportReceipt(pattern ? "quadrants" : "clear", "primary", trace, op);
+            }
             op.draws = batch.GetRunRecord().commands.size();
             Require(op.source->point.GetValue() == submitted.point.GetValue() &&
                         trace.observation.result.point == submitted.point.GetValue() &&
@@ -427,28 +442,14 @@ namespace origo::checks
                 save(early, "-pending");
                 save(late, "-settled");
                 early = {};
-                // Supply the original graph receipts to the external check independently
-                // of the manifest and the snapshot encoder.
-                const auto receipt = [&](const char* role, const Trace& trace)
-                {
-                    const auto& r = trace.observation.result;
-                    std::cout << "Graph receipt " << name << ' ' << role << ' ' << r.key.run << ' '
-                              << r.key.operation << ' ' << r.key.graph << ' ' << r.key.submission
-                              << ' ' << r.point << ' ' << op.source->revision << '\n';
-                };
-                receipt("primary", op.primary);
-                if (op.output.observation.result.point)
-                {
-                    receipt("output", op.output);
-                }
             }
         };
 #endif
 
         void Hardware(rhi::Device& device, std::span<const std::byte> shader,
-                      const std::filesystem::path& snapshots)
+                      const std::filesystem::path& snapshots, uint64_t run)
         {
-            Sequence seq(device, shader);
+            Sequence seq(device, shader, run);
             Operation a(seq.ids, seq.timings, seq.ids.Next());
             if (!snapshots.empty())
             {
@@ -476,6 +477,7 @@ namespace origo::checks
                                        .timing = &trace.timing,
                                        .observation = &trace.observation});
             auto submitted = Submit(batch, &trace.observation);
+            ReportReceipt("quadrants", "output", trace, a);
             std::move(batch).TransferRecording(seq.last->run, &seq.last->graph.synchronization);
             VerifyOutput(device, *seq.last, *a.source, submitted.point);
             Require(ReadPixels(device, submitted, kExtent) == pixels,
@@ -736,7 +738,7 @@ namespace origo::checks
             {
                 Fixture fixture(kBindings, true, 1024 * 1024);
                 auto chain = fixture.MakeSwapchain(kExtent);
-                Sequence seq(fixture.GetDevice(), shader);
+                Sequence seq(fixture.GetDevice(), shader, app::NewExecutionRun());
                 Operation a(seq.ids, seq.timings, seq.ids.Next());
                 Produce(seq, a, true, &fixture);
                 WindowAttempt(seq, a, fixture, chain, Present);
@@ -780,10 +782,9 @@ int main(int argc, char** argv)
     try
     {
         Require(argc >= 3, "expected shader and test mode");
-        auto shader = ReadShader(argv[1]);
         if (argc == 3 && std::string_view(argv[2]) == "--contracts")
         {
-            Contracts(shader);
+            Contracts(ReadShader(argv[1]));
             return 0;
         }
         std::filesystem::path snapshots;
@@ -798,13 +799,17 @@ int main(int argc, char** argv)
 #endif
         auto options = Parse(args);
         Require(!options.window, "independent test is offscreen");
+        const auto run = app::NewExecutionRun();
+        rhi::tests::ReportRun(run);
+        auto shader = ReadShader(argv[1]);
         auto instance = Take(rhi::Instance::Create({options.backend}));
         auto device = OpenDevice(instance, options);
         if (!device)
         {
             return kNoAdapter;
         }
-        Hardware(*device, shader, snapshots);
+        rhi::tests::ReportExecutionDevice(instance, *device);
+        Hardware(*device, shader, snapshots, run);
         Check(std::move(*device).Shutdown());
         return 0;
     }

@@ -42,7 +42,7 @@ function(origo_graph_cases name)
 endfunction()
 
 origo_graph_check(origo-independent-graph-tests IndependentGraphTests.cpp)
-target_link_libraries(origo-independent-graph-tests PRIVATE origo::app_entry)
+target_link_libraries(origo-independent-graph-tests PRIVATE origo::app_entry origo_rhi_readback_support)
 if(TARGET origo_graph_capture)
     target_link_libraries(origo-independent-graph-tests PRIVATE origo::graph_capture)
     target_compile_definitions(origo-independent-graph-tests PRIVATE ORIGO_TEST_GRAPH_CAPTURE=1)
