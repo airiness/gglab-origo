@@ -178,6 +178,40 @@ archives its frozen reports, runs both readers and checks late results and rehas
 counterexamples against the original selections. Neither the library nor the CLI links
 the producer. A change to the standalone verification rules rebuilds the Python bundle.
 
+## Measuring CPU costs
+
+Enable both Capture options and testing. Build `origo-observation-costs`
+in an optimized configuration. Run `origo-capture-pressure` through CTest for
+the allocation boundary and repeated eviction checks. The executable prints
+one JSON object per process. Use fresh processes with the
+[paired comparison method](../../../apps/viewer/tests/README.md#capture-cost-comparisons).
+
+```powershell
+$probe = "$build/Release/origo-observation-costs.exe"
+& $probe check
+& $probe index
+& $probe changes
+& $probe export "$out/new-package"
+```
+
+- Compare `off` with `idle` for storage setup, then `idle` with `index`
+  for append, update and eviction. The trace runs 65,536 publications after
+  filling 64 rows. Each has 25 Work keys. Setup precedes the timed loop.
+- Compare `index` with `find`, `changes`, `page` or `hold`. Compare `hold`
+  with `freeze`, then `share` with `separate` for two readers. One request
+  follows every 16 publications. Divide the paired time difference by
+  4,096 for an incremental cost per request. `pressure` deliberately keeps
+  two readers past eviction and tests recovery. Track refusals separately.
+- `one`, `two`, `conflict` and `locked` measure CPU admission and settlement
+  checks with controlled receipts. No GPU commands run here.
+- Pass the same settled independent graph package to `graph-find` and
+  `graph-freeze`. Both run 65,536 lookups after decoding. The second also
+  holds, freezes, releases and verifies the submission at each lookup.
+- `export` needs a fresh directory. Stage includes encoding and file writes.
+  Add only stage and publication times for total export. Keep the standalone
+  encoding probe and native reopen separate. Run the isolated Python reader
+  on the published package for a cross-process check.
+
 ## Archive one frozen measurement
 
 After the producer exits, use the **final** `.json` from a

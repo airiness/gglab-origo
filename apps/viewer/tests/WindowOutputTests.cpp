@@ -30,6 +30,7 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -2200,6 +2201,78 @@ namespace origo::viewer
         }
 
 #if ORIGO_VIEWER_PROFILING
+        void CheckMeasurementReaders()
+        {
+            // Use the window writer's dictionary and the default measurement size.
+            namespace p = profiling;
+            constexpr size_t kMembers = 300;
+            constexpr size_t kStorageBytes = 16 * 1024 * 1024;
+            OffscreenProfile writer("profile");
+            const auto dictionary = writer.Definitions();
+            const auto bytes =
+                sizeof(p::Snapshot) + dictionary.size_bytes() + kMembers * sizeof(p::Sample);
+            for (size_t copies : {1u, 2u})
+            {
+                for (size_t shortfall : {0u, 1u})
+                {
+                    const auto limit = copies * bytes - shortfall;
+                    p::HistoryBudget budget{kMembers,
+                                            0,
+                                            0,
+                                            kMembers,
+                                            kStorageBytes,
+                                            limit,
+                                            kMembers * p::Sample::kMaxRecords};
+                    p::History history(writer.Run(), 1, budget, dictionary);
+                    std::array<p::Handle, kMembers> handles{};
+                    for (size_t i = 0; i < kMembers; ++i)
+                    {
+                        p::Sample sample;
+                        sample.key = {writer.Run(), 1, i + 1};
+                        sample.attempt = p::Attempt::Submitted;
+                        sample.sequence = i + 1;
+                        handles[i] = history.Append(sample).value();
+                    }
+                    auto first = history.Freeze(handles);
+                    Require(first.required == bytes, "incorrect measurement charge");
+                    if (limit < bytes)
+                    {
+                        Require(!first.data && first.refusal == p::Refusal::TooLarge &&
+                                    history.SnapshotBytesAvailable() == limit,
+                                "a single reader exceeded its budget");
+                        continue;
+                    }
+                    auto shared = first.data;
+                    Require(shared && shared->members.size() == kMembers &&
+                                history.SnapshotBytesAvailable() == limit - bytes,
+                            "sharing duplicated the measurement");
+                    first.data.reset();
+                    auto second = history.Freeze(handles);
+                    if (limit < 2 * bytes)
+                    {
+                        Require(!second.data && second.refusal == p::Refusal::Busy &&
+                                    history.SnapshotBytesAvailable() == limit - bytes,
+                                "a shared measurement lost its reservation");
+                    }
+                    else
+                    {
+                        Require(second.data && second.data != shared &&
+                                    second.data->members.size() == kMembers &&
+                                    !history.SnapshotBytesAvailable(),
+                                "two freezes must charge two measurements");
+                    }
+                    second.data.reset();
+                    Require(history.SnapshotBytesAvailable() == limit - bytes &&
+                                shared->members.back().sequence == kMembers,
+                            "independent release changed the shared result");
+                    shared.reset();
+                    Require(history.SnapshotBytesAvailable() == limit, "measurement charge leaked");
+                }
+            }
+            std::cout << "Frozen measurement bytes " << bytes << " shared, " << 2 * bytes
+                      << " independent\n";
+        }
+
         void CheckProfileBudgets()
         {
             constexpr auto recording = app::ProfileRecordingBudget(2, 2, 2);
@@ -3213,6 +3286,7 @@ try
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), false);
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), true);
     origo::viewer::CheckProfileBudgets();
+    origo::viewer::CheckMeasurementReaders();
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckTimingDelivery(shaders.GetArtifacts());

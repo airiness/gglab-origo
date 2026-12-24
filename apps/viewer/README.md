@@ -113,6 +113,11 @@ alone. The viewport continues to show the live scene.
   `work-once` event show the latest complete result. Frozen packages omit
   the captured bytes.
 
+During a fixed Profiler measurement you can still look up evidence and release a
+held reference. The investigation panel disables **Hold**, **Freeze**, **Export
+frozen**, **Next graphs** and **Next Detailed**. A refused export does not run
+when the measurement ends. Use **Export frozen** again to save the original snapshot.
+
 See the [paired window check](tests/README.md#investigation-panel) for a reproducible example.
 
 ## Interactive profiler

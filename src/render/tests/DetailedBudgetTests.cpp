@@ -384,6 +384,68 @@ namespace origo::render::test
             }
         }
 
+        void CheckDelayedCapacity(const SceneShaderArtifacts& shaders)
+        {
+            // Hold two completed publications until the first Poll. Expanding the
+            // compact list must never turn missing observations into faster samples.
+            constexpr uint32_t kSlotCount = 12;
+            constexpr auto kHalf = kSlotCount / 2;
+            constexpr auto kSmall = 2 * WorkBudget{kSlotCount, kHalf}.ConsumptionBytes();
+            constexpr auto kLarge = 2 * WorkBudget{kSlotCount, kSlotCount}.ConsumptionBytes();
+            static_assert(kSmall == 1824 && kLarge == 3168);
+            struct Case
+            {
+                uint64_t bytes;
+                uint32_t capacity;
+                Status second;
+            };
+            for (const auto& [bytes, capacity, second] :
+                 {Case{kSmall, kHalf, Status::Submitted},
+                  Case{kSmall, kSlotCount, Status::BudgetFull},
+                  Case{kLarge, kHalf, Status::Submitted},
+                  Case{kLarge, kSlotCount, Status::Submitted},
+                  Case{kLarge - 1, kSlotCount, Status::BudgetFull}})
+            {
+                Fixture fixture(shaders, {bytes, 2}, kSlotCount);
+                const GeometryWorkRequest request{.inspection = GeometryWorkInspection::Detailed,
+                                                  .capacity = capacity};
+                const auto first = fixture.Submit(request, Status::Submitted).publication;
+                auto& backend = fixture.backend;
+                const auto dispatches = backend.GetDispatchAttempts();
+                const auto maps = backend.GetMapAttempts();
+                const auto next = fixture.Submit(request, second).publication;
+                const auto groups = second == Status::Submitted ? 2u : 1u;
+                const auto active = fixture.session->InspectGeometryWork(kView, request);
+                Require(first.revision == next.revision &&
+                            first.point.GetValue() < next.point.GetValue() &&
+                            backend.GetDispatchAttempts() - dispatches ==
+                                DetailedDispatches(capacity) &&
+                            backend.GetMapAttempts() == maps &&
+                            active.outstandingGroups == groups &&
+                            active.outstandingBytes ==
+                                groups * WorkBudget{kSlotCount, capacity}.ConsumptionBytes(),
+                        "GPU completion changed uncollected Work or resident dispatches");
+                if (groups == 2)
+                {
+                    fixture.Deliver({{1, request}, {2, request}});
+                }
+                else
+                {
+                    fixture.Deliver({{1, request}});
+                }
+                Require(backend.GetMapAttempts() - maps == groups * DetailedCopies(capacity) &&
+                            fixture.session->Poll().geometryWork.empty() &&
+                            !fixture.session->InspectGeometryWork(kView, request).outstandingBytes,
+                        "wrong mapping count, repeated delivery or held storage");
+                fixture.Submit(request, Status::Submitted);
+                fixture.Deliver({{3, request}});
+                fixture.Close();
+                std::cout << "Delayed capacity=" << capacity << " budget=" << bytes
+                          << " accepted=" << groups << "/2 bytes=" << active.outstandingBytes
+                          << " afterPoll=1/1\n";
+            }
+        }
+
         void CheckObservationLimits(const SceneShaderArtifacts& shaders)
         {
             for (const auto budget :
@@ -429,5 +491,6 @@ namespace origo::render::test
         CheckStorageRange(shaders);
         CheckDescriptors(shaders);
         CheckObservationLimits(shaders);
+        CheckDelayedCapacity(shaders);
     }
 }

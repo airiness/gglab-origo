@@ -35,7 +35,7 @@ namespace origo::viewer
         // Returns true while the existing Viewer panel is displaying the investigation.
         bool Draw(uint64_t& onceAt, bool locked, const devtools::ProfileInspection* profile);
         [[nodiscard]] auto NextResource() const noexcept { return m_NextResource; }
-        void FlushExport();
+        void FlushExport(bool locked);
 
     private:
         struct Reference
@@ -53,7 +53,7 @@ namespace origo::viewer
         void Hold();
         void Freeze();
         bool Button(const char* name, bool enabled = true);
-        void Navigation(const devtools::ProfileInspection* profile);
+        void Navigation(const devtools::ProfileInspection* profile, bool locked);
         void Details(const capture::Submission& row);
         [[nodiscard]] bool Inspect(const capture::Submission& row,
                                    const devtools::ProfileInspection* profile);

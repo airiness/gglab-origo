@@ -439,6 +439,63 @@ foreach ($backend in "vulkan", "d3d12") {
 }
 ```
 
+## Capture cost comparisons
+
+For a window comparison use the same [device arguments](#window-frame-pacing), `--window-fps 60 --vsync on`
+and a new output directory per process. Run each mode with `--validate` first,
+then omit it for timing. Use the normal pacing command below for the control,
+`--capture-submissions` for indexing with diagnostics, and `--panel` for the
+same indexing plus the open investigation panel. The extra native log output
+is part of these measurements. Use the nearest-rank P95 over the **combined**
+three fixed samples of 120 intervals. Check the entire trace for missing outputs,
+retries and waits. Never average segment percentiles.
+
+For the measurement lock check enable both Capture options and profiling.
+The script uses a real window under validation. It freezes a result, starts
+a fixed measurement and compares quiet operation, a lookup, and disallowed
+requests. It requires the original frozen result to remain exportable by an
+explicit action after unlock.
+
+```powershell
+$device = @("--viewer", $viewer, "--backend", $backend, "--adapter", $adapter)
+python -B apps/viewer/tests/check_measurement_lock.py @device --output "$out/measurement-lock"
+if ($LASTEXITCODE) { throw "Measurement lock failed" }
+```
+
+For a scene-only comparison, use the Develop work test and the scene shaders
+from the same deployment. Run each process separately on the same adapter.
+Check the adapter printed by the test. Use strict backend validation with
+`--check-cost` before timing. Disable validation and debugger injection for
+`--cost`. The mode only controls traversal of the recorded graph to count commands,
+barriers and resources. Set the validation environment separately, as in
+`viewer_test_support.validation_environment(backend, True)` and
+`viewer_test_support.measurement_environment()`.
+
+```powershell
+$bin = "$build/Develop"
+& "$bin/origo-viewer-work-tests.exe" $backend "$bin/shaders/SceneShaders" --check-cost copy
+& "$bin/origo-viewer-work-tests.exe" $backend "$bin/shaders/SceneShaders" --cost copy
+```
+
+Use `base`, `graph`, `copy` and `once` for plain Detailed, every graph,
+every graph with two count copies, and one graph with both copies on measured
+scene 451. Each process warms up 120 scenes and collects 900 with two slots.
+All modes check 25 effective items, the corresponding check count and the raster totals. The workload excludes
+composition and presentation. `Scene cost` fields are scene count, cumulative
+nanoseconds to last submission, completion and collection, then deliveries,
+extra copies, dispatches, barriers, capture barriers, resources and occupied
+slot reuses. The four graph counters are unmeasured in timing runs.
+
+Use `capture_pairs.compare(rows, metric, blocks)` for process measurements.
+Each row needs a zero-based `index`, a `side`, an identical `workload` value
+for the business work, and a positive numeric metric. Run an identical pair
+first, then fix the plan and the limit before measuring each change. Alternate
+ABBA and BAAB blocks of four new processes. Keep hashes, settings, raw traces
+and the actual extra work alongside the rows. The estimator reports B minus A,
+percent change relative to A, both orders, and 95% intervals from 10,000
+whole-block samples. For continuous rendering use time through completion
+divided by the number of units. Keep submission and collection spans separately.
+
 ## Window frame pacing
 
 With profiling enabled, record the default window first. Compare explicit limits and uncapped

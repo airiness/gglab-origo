@@ -3,6 +3,7 @@
 import unittest
 
 import run_frame_pacing as pacing
+from capture_pairs import compare
 
 
 def history():
@@ -31,6 +32,38 @@ def history():
         ))
     records.append(dict(event="profile-settlement", run=1, retained=count, pending=0, rejected=0))
     return records
+
+
+class CapturePairTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            {"index": i, "side": side, "workload": {"frames": 900, "observed": 900},
+             "ns": 100 if side == "A" else 110}
+            for i, side in enumerate("ABBABAAB")
+        ]
+
+    def test_balanced_blocks(self):
+        result = compare(self.rows, "ns", 2)
+        self.assertEqual(result["percent"]["ci95"], [10, 10])
+        self.assertEqual(result["delta"]["AB"], 10)
+        self.assertEqual(result["delta"]["BA"], 10)
+        self.assertEqual(result["A"]["n"], 4)
+        # Opposite order effects within each block cancel. Resampling
+        # individual pairs would give a non-zero confidence interval.
+        for row, value in zip(self.rows, (100, 120, 80, 100, 80, 100, 100, 120)):
+            row["ns"] = value
+        result = compare(self.rows, "ns", 2)
+        self.assertEqual(result["percent"]["ci95"], [0, 0])
+        self.assertEqual(result["percent"]["AB"], 20)
+        self.assertEqual(result["percent"]["BA"], -20)
+
+    def test_reject_changed_members_or_work(self):
+        with self.assertRaises(ValueError):
+            compare(self.rows[:-1], "ns", 2)
+        for changed in (dict(side="A"), dict(index=0), dict(ns=0), dict(ns=float("nan")),
+                        dict(workload={"frames": 900, "observed": 899})):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                compare(self.rows[:-1] + [dict(self.rows[-1], **changed)], "ns", 2)
 
 
 class FramePacingTests(unittest.TestCase):

@@ -374,7 +374,7 @@ namespace origo::viewer
                     m_Capture->Report(closing);
                     if (m_Investigation)
                     {
-                        m_Investigation->FlushExport();
+                        m_Investigation->FlushExport(MeasurementLocked());
                     }
                 }
             }

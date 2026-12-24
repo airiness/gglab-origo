@@ -209,11 +209,18 @@ namespace origo::viewer
         m_Message.clear();
     }
 
-    void Investigation::FlushExport()
+    void Investigation::FlushExport([[maybe_unused]] bool locked)
     {
 #if ORIGO_VIEWER_CAPTURE_IO
         if (!std::exchange(m_Export, false))
         {
+            return;
+        }
+        // A measurement can start between the button press and this boundary.
+        // Consume the request even on refusal. Never replay an export on unlock.
+        if (locked)
+        {
+            m_Message = "Measurement locked. Export again after the measurement.";
             return;
         }
         // Executed between operations, after presentation or during shutdown.
@@ -249,7 +256,8 @@ namespace origo::viewer
         return pressed;
     }
 
-    void Investigation::Navigation([[maybe_unused]] const devtools::ProfileInspection* profile)
+    void Investigation::Navigation([[maybe_unused]] const devtools::ProfileInspection* profile,
+                                   bool locked)
     {
         ImGui::SeparatorText("Find a scene submission");
         ImGui::SetNextItemWidth(108);
@@ -308,7 +316,7 @@ namespace origo::viewer
             ImGui::TextDisabled("Empty");
         }
 
-        if (Button("Hold", Resolve() != nullptr))
+        if (Button("Hold", !locked && Resolve() != nullptr))
         {
             Hold();
         }
@@ -323,7 +331,7 @@ namespace origo::viewer
             Release();
         }
         ImGui::SameLine();
-        if (Button("Freeze", Resolve() != nullptr))
+        if (Button("Freeze", !locked && Resolve() != nullptr))
         {
             Freeze();
         }
@@ -339,7 +347,7 @@ namespace origo::viewer
                         m_Frozen->cutoff, m_Frozen->items.size());
 #if ORIGO_VIEWER_CAPTURE_IO
             ImGui::SameLine();
-            if (Button("Export frozen"))
+            if (Button("Export frozen", !locked))
             {
                 m_Export = true;
             }
@@ -499,7 +507,7 @@ namespace origo::viewer
         choose("Bucket after Finalize", render::WorkCaptureTarget::BucketAfterFinalize);
         if (locked)
         {
-            ImGui::TextDisabled("Measurement locked");
+            ImGui::TextDisabled("Measurement locked. Capture, hold or export after it ends.");
         }
         if (onceAt)
         {
@@ -557,7 +565,7 @@ namespace origo::viewer
             return false;
         }
         ImGui::PushID("investigation");
-        Navigation(profile);
+        Navigation(profile, locked);
         Future(onceAt, locked);
         if (!m_Message.empty())
         {
