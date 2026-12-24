@@ -1,7 +1,6 @@
 #include "GeometryVisibilityTests.h"
 
 #include "BufferDependency.h"
-#include "SceneCancellation.h"
 #include "SceneGpu.h"
 #include "WorkReadbackIds.h"
 #include "WorkReadbackScript.h"
@@ -9,6 +8,7 @@
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
 #include <origo/render/test/FrustumReference.h>
+#include <origo/render/test/SceneCancellation.h>
 #include <origo/rhi/test/TestDevice.h>
 
 #include <algorithm>

@@ -243,6 +243,8 @@ Disable Hub when configuring a standalone Viewer.
 Viewer workspace with `origo-viewer` as its startup target.
 Keep at least one RHI backend enabled; `--backend` defaults to Vulkan when built, otherwise D3D12.
 Use `--list-adapters` to see the candidate IDs and `--adapter` to select a specific device.
+An explicit UUID or LUID must identify one adapter across the entire list, including rejected
+candidates. If GPUs share a UUID, select the intended device by its unique LUID when available.
 Shader containers in `shaders/SceneShaders/` and `shaders/DevtoolsOverlay/` are resolved
 relative to the executable. Keep both directories next to the executable along with the
 `D3D12/` deployment when that backend is built.

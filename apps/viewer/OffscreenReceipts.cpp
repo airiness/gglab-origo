@@ -74,24 +74,41 @@ namespace origo::viewer
         color = frame.color.GetContentRevision();
     }
 
+    void OffscreenAttempt::Rejected(const render::SceneSessionError& failure)
+    {
+        using enum render::SceneSessionErrorKind;
+        error = failure.kind;
+        // SceneSession reports a pending cancellation separately from a completed rejection.
+        settled = failure.kind != CancellationPending && failure.kind != Terminal;
+        const auto* cause = std::get_if<rhi::RhiError>(&failure.cause);
+        recordingOutOfDescriptors =
+            failure.kind == Retry && cause && cause->kind == rhi::RhiErrorKind::OutOfDescriptors &&
+            primary.status == rendergraph::ExecutionStatus::Failed && !primary.key.submission;
+    }
+
     void OffscreenReceipts::Write() const
     {
         for (const auto& a : attempts)
         {
-            Emit({{"event", "execution-attempt"},
-                  {"run", ids.Run()},
-                  {"step", a.step},
-                  {"warmup", a.warmup},
-                  {"operation", a.operation},
-                  {"decision", Decision(a)},
-                  {"settled", a.settled},
-                  {"primary", Graph(a.primary)},
-                  {"output", Graph(a.output)},
-                  {"scene", a.scene},
-                  {"sequence", a.sequence},
-                  {"revision", a.revision},
-                  {"point", a.point},
-                  {"color", a.color}});
+            nlohmann::json record{{"event", "execution-attempt"},
+                                  {"run", ids.Run()},
+                                  {"step", a.step},
+                                  {"warmup", a.warmup},
+                                  {"operation", a.operation},
+                                  {"decision", Decision(a)},
+                                  {"settled", a.settled},
+                                  {"primary", Graph(a.primary)},
+                                  {"output", Graph(a.output)},
+                                  {"scene", a.scene},
+                                  {"sequence", a.sequence},
+                                  {"revision", a.revision},
+                                  {"point", a.point},
+                                  {"color", a.color}};
+            if (a.recordingOutOfDescriptors)
+            {
+                record["recordingFailure"] = "out-of-descriptors";
+            }
+            Emit(record);
         }
     }
 }

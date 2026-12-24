@@ -13,7 +13,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_replay_run import (MISSING, ROOT, check_replay_conflicts, compare, invoke, launch,
-                              replay, request, require, source)
+                              replay, request, require, source, unique_selector)
 
 sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
 import viewer_receipts
@@ -59,7 +59,17 @@ def progress_checks(out, measurement):
     change(b["output"], "operation", a["operation"])
     change(b, "run", b["run"] + 1)
     change(b["primary"], "status", "cancelled")
+    # A rejected submit retains its native attempt number, but has no business point.
+    cancelled = copy.deepcopy(b)
+    cancelled.update(operation=90, decision="cancellation-pending", settled=True, sequence=0,
+                     scene=0, point=0, revision=0, color=0)
+    primary = cancelled["primary"]
+    primary.update(status="not-enqueued", operation=90, graph=91, submission=92, point=0)
+    cancelled["output"] = dict(run=0, operation=0, graph=0, submission=0, point=0, status="none")
+    records.insert(records.index(b), cancelled)
     if measurement:
+        reject(audit)
+        records.remove(cancelled)
         change(b, "warmup", False)
         change(attempts[2], "step", 3)
         change(attempts[2]["output"], "submission", 999999)
@@ -74,17 +84,34 @@ def progress_checks(out, measurement):
         reject(audit)
         return
 
-    cancelled = copy.deepcopy(b)
-    cancelled.update(operation=90, decision="cancellation-pending", settled=True, sequence=0,
-                     scene=0, point=0, revision=0, color=0)
-    cancelled["primary"].update(status="not-enqueued", operation=90, graph=91, submission=0, point=0)
-    cancelled["output"] = dict(run=0, operation=0, graph=0, submission=0, point=0, status="none")
-    records.insert(records.index(b), cancelled)
-    require(audit()["progress"]["retries"] == 1, "A settled retry must retain the event")
+    retried = audit()
+    require(retried["progress"]["retries"] == 1 and len(retried["submissions"]) == 4
+            and retried["attempts"][1]["primarySubmitAttempt"] == "92",
+            "A settled retry must retain the event")
+    for key, value in (("graph", 0), ("submission", 0), ("run", b["run"] + 1),
+                       ("operation", a["operation"]), ("submission", a["primary"]["submission"]),
+                       ("point", 3), ("status", "recorded")):
+        change(primary, key, value)
+    for key in ("run", "operation", "graph", "submission", "point"):
+        change(cancelled["output"], key, 1)
+    change(cancelled, "output", b["output"])
     change(cancelled, "settled", False)
     change(cancelled, "sequence", 2)
+    change(cancelled, "scene", 1)
     change(cancelled, "step", 1)
-    change(cancelled["primary"], "point", 3)
+    change(cancelled, "decision", "terminal")
+    cancelled.update(decision="retry")
+    primary.update(status="failed", submission=0)
+    reject(audit)
+    cancelled["recordingFailure"] = "out-of-descriptors"
+    recording = audit()
+    require(len(recording["submissions"]) == 4 and recording["progress"]["retries"] == 1
+            and recording["attempts"][1]["recordingFailure"] == "out-of-descriptors",
+            "A recording error must not create a submission")
+    change(primary, "submission", 92)
+    change(primary, "graph", 0)
+    change(cancelled, "recordingFailure", "execution-unknown")
+    change(cancelled, "settled", False)
     change(cancelled, "decision", "terminal")
 
 
@@ -146,12 +173,12 @@ def check(args, out):
     cases = {c["template"]["case"]: c for c in json.loads(invoke([paths["tool"], "list-cases"]))["cases"]}
     api = args.backend
     adapter = args.adapter
-    if not adapter:
+    if adapter is None:
         devices = json.loads(invoke([paths["viewer"], "--list-adapters", "--backend", api]))
         eligible = [d for d in devices if not d["rejectionReasons"]]
         if not eligible:
             sys.exit(77)
-        adapter = eligible[0]["uuid" if api == "vulkan" else "luid"]
+        adapter = unique_selector(api, eligible[0], devices)
     config = inventory["configuration"]
     original = request(cases, COURTYARD, api, adapter, config)
     diagnostic = dict(original, mode="diagnostic", overrides={"inspection": "detailed"})

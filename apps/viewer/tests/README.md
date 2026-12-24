@@ -256,9 +256,13 @@ An abrupt termination can leave only a prefix. Existing commands omit the flag
 and keep their normal output.
 
 `origo-viewer-offscreen-retry` uses the controlled RHI device with Vulkan shaders.
-It rejects the second submission, checks cancellation settlement and verifies a
-new operation publishes the unchanged step exactly once. The measurement host
-ends the run on rejection. It never inserts a later success into the frozen set.
+It rejects a submit and separately holds one descriptor until recording fails.
+Both cases must publish the same logical step once with a new operation after
+cancellation. An unknown submit outcome stops the run. With profiling enabled,
+the test also rejects the first measured submission after a successful warmup.
+Immediate cancellation and cancellation during close set `settled` to true.
+Device loss during cancellation leaves it false. All three retain the warmup
+submissions and stop without a replacement member.
 
 For explicit GPU acceptance, build `origo-capture-replay` and use a fresh directory
 for each backend. The test driver accepts an explicit UUID for Vulkan or LUID for

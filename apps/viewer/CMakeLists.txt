@@ -16,6 +16,7 @@ add_library(origo-viewer-runtime STATIC
     OffscreenSubmission.h
     OrbitCamera.cpp
     OrbitCamera.h
+    ViewerAdapters.h
     ViewerDiagnostics.cpp
     ViewerDiagnostics.h
     ViewerError.h
@@ -117,6 +118,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         tests/CheckOutputTimeout.cmake tests/check_command_output.py)
     target_link_libraries(origo-viewer-output-tests PRIVATE origo::rendergraph
         origo::viewer origo::render_session origo_rhi_test_support origo_rhi_result_test_support
+        origo_render_cancellation_test_support
         nlohmann_json::nlohmann_json)
     target_compile_definitions(origo-viewer-output-tests PRIVATE ${viewerProfilingDefinitions})
     if("spirv_1_6" IN_LIST viewerProfiles)

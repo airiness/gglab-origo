@@ -156,6 +156,7 @@ def relocation_plan(root, bundle, files):
 
 
 def contracts(args, out, cases, inventory, paths):
+    check_discovery(out)
     bundle = args.bundle
     root = out / "relocated"
     moved, targets = relocation_plan(root, bundle, inventory["files"])
@@ -241,6 +242,15 @@ def contracts(args, out, cases, inventory, paths):
     print("Rejected unsupported, stale and missing inputs, deployments and crossed receipts")
 
 
+def unique_selector(api, selected, devices):
+    # The selected device must be addressable among all adapters, including rejected ones.
+    for key in (("uuid", "luid") if api == "vulkan" else ("luid",)):
+        value = selected.get(key)
+        if value and sum(d.get(key) == value for d in devices) == 1:
+            return value
+    raise AssertionError("No unique selector for the probed adapter")
+
+
 def discover(api, paths, graph, out):
     # Pick once for the test. The deployed runner itself never accepts an automatic selector.
     prefix = ([paths["graph"], paths["composite"]] if graph else
@@ -249,12 +259,65 @@ def discover(api, paths, graph, out):
                             stderr=subprocess.STDOUT, timeout=60)
     if result.returncode == 77:
         print(result.stdout.decode(errors="replace"))
-        sys.exit(77)
+        return None
     require(result.returncode == 0, result.stdout)
     device, = [s for s in result.stdout.decode(errors="replace").splitlines()
                if s.startswith("ORIGO_READBACK device ")]
     _, _, _, _, uuid, luid, _ = device.split(" ", 6)
-    return uuid if api == "vulkan" else "luid:" + luid
+    selected = dict(uuid=None if uuid == "-" else uuid, luid=None if luid == "-" else "luid:" + luid)
+    listing = invoke([paths["clear"], "--list-adapters", "--backend", api]).decode(errors="replace")
+    devices = []
+    for line in listing.splitlines():
+        if line.startswith("Name: "):
+            devices.append({})
+        elif line.startswith("Device UUID: "):
+            devices[-1]["uuid"] = line.split()[-1]
+        elif line.startswith("Device LUID: "):
+            devices[-1]["luid"] = "luid:" + line.split()[-1]
+    return unique_selector(api, selected, devices)
+
+
+def replay_targets(api, adapter, paths, graph, out):
+    for case in ([CLEAR, GRAPH] if graph else [CLEAR]):
+        selected = adapter if adapter is not None else discover(api, paths, case == GRAPH, out)
+        if selected is None:
+            print(api, case, "skipped: no eligible adapter")
+            continue
+        yield case, selected
+
+
+def check_discovery(out):
+    uuid = "00000000-0000-0000-0000-000000000001"
+    luid = "luid:0100000000000000"
+    first = dict(uuid=uuid, luid=luid)
+    other = dict(uuid=uuid, luid="luid:0200000000000000", rejectionReasons=["no bindings"])
+    require(unique_selector("vulkan", first, [first]) == uuid
+            and unique_selector("vulkan", first, [first, other]) == luid,
+            "Capability filtering hid a duplicate UUID")
+    try:
+        unique_selector("vulkan", first, [first, first])
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("Accepted duplicate UUID and LUID")
+
+    paths = dict(clear="clear", graph="graph", composite="shader")
+    listing = f"Name: A\nDevice UUID: {uuid}\nDevice LUID: {luid[5:]}\nName: B\nDevice UUID: {uuid}\n"
+    device = f"ORIGO_READBACK device vulkan Develop {uuid} {luid[5:]} A\n"
+
+    def probe(cmd, **kwargs):
+        if cmd[0] == paths["graph"]:
+            return subprocess.CompletedProcess(cmd, 77, b"No eligible graph adapter")
+        text = listing if "--list-adapters" in cmd else device
+        return subprocess.CompletedProcess(cmd, 0, text.encode())
+
+    with patch.object(subprocess, "run", side_effect=probe) as run:
+        require(list(replay_targets("vulkan", None, paths, True, out)) == [(CLEAR, luid)],
+                "A skipped graph suppressed clear coverage")
+        run.reset_mock()
+        require(list(replay_targets("vulkan", uuid, paths, True, out)) == [(CLEAR, uuid), (GRAPH, uuid)],
+                "Changed an explicit selector")
+        run.assert_not_called()
 
 
 def late_failure(args, paths, out):
@@ -284,11 +347,11 @@ def late_failure(args, paths, out):
 def hardware(args, out, cases, inventory, paths):
     api = args.backend
     graph = api in inventory["graphBackends"]
-    adapter = args.adapter or discover(api, paths, graph, out)
     config = inventory["configuration"]
     runs = set()
     failed_runs = set()
-    for name in ([CLEAR, GRAPH] if graph else [CLEAR]):
+    for name, adapter in replay_targets(api, args.adapter, paths, graph, out):
+        print(api, name, adapter)
         recipe = request(cases, name, api, adapter, config)
         env = out / (name + "-environment.json")
         replay.save(env, dict(schema="origo.replay-environment/1", conditions=recipe["conditions"],
@@ -356,7 +419,9 @@ def hardware(args, out, cases, inventory, paths):
             late = late_failure(args, paths, out / "late-failure")
             require(late not in runs | failed_runs, "Reused native identity after export failure")
         require(all(replay.digest(p) == value for p, value in baseline.items()), "Previous evidence changed")
-    print(api, adapter, len(runs), "new successful Runs, checked rejection and retained receipts")
+    if not runs:
+        sys.exit(77)
+    print(api, len(runs), "new successful Runs, checked rejection and retained receipts")
 
 
 def check(args, out):

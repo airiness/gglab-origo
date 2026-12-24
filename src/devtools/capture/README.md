@@ -303,6 +303,12 @@ the host and case checks to pass. Both readers verify each required package. On 
 has no Run. A failed device selection has a Run and no submissions. A failed
 export can retain real submissions and partial files. Retry into a new directory.
 
+The GPU test driver probes clear and independent graph support separately.
+An unavailable case is listed as skipped. The driver returns 77 only when
+no deployed case has a usable device. Automatic probes may pin a device with
+a shared UUID by its unique LUID. Explicit selectors are passed through as
+given and any failure to open the requested device fails the test.
+
 - Clear records each graphics point before waiting. Its two completed readbacks
   must match the red and cyan pixel references. The package under `package/`
   keeps its import identity. The report relates it to the native Run through
@@ -349,11 +355,17 @@ ctest --test-dir $b -C Develop -R '^origo-(viewer-offscreen-retry|capture-replay
 - Courtyard applies the fixed shot once. Its initial and unchanged publications
   each own a scene and an output submission. A rejected attempt keeps the same
   logical step. A retry gets a fresh operation after cancellation settles.
+  A rejected submit keeps its graph and submission attempt IDs with a zero
+  point. A retryable descriptor shortage during recording carries
+  `recordingFailure=out-of-descriptors`, a graph ID and no submission attempt.
+  Neither failure adds an entry to `submissions`.
   Check `color.ppm`, the graph and Work events in `native.log` and the image
   digest in `replay.json`. Detailed also exports two verified packages, one
   per publication. Each retains its own import digest.
 - Measurement records both warmup pairs and the 300 subsequent pairs. The
-  host rejects failed submissions without replacing a member. The report maps
+  host stops on a failed submission without replacing a member. On rejection,
+  `decision` records the scene response and `settled` indicates whether the
+  host confirmed cancellation, including during shutdown. The report maps
   each member to its operation, sequence, primary and output points. See
   `cutoff` for the recipe count and last sequence, and `progress.historyCutoff`
   for the frozen History position. `measurement/` contains the verified report

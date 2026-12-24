@@ -4,6 +4,7 @@
 #include "OffscreenCheck.h"
 #include "OffscreenReceipts.h"
 #include "SceneShaders.h"
+#include "ViewerAdapters.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
@@ -533,7 +534,7 @@ namespace origo::viewer
                 std::cout << results.dump(2) << '\n';
                 return 0;
             }
-            auto selection = rhi::SelectAdapters(std::move(candidates), options.adapter);
+            auto selection = SelectViewerAdapters(std::move(candidates), options.adapter);
             if (selection.attempts.empty() && !options.adapter)
             {
                 result.error =

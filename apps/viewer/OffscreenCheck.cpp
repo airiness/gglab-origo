@@ -456,7 +456,7 @@ namespace origo::viewer
             const auto error = std::get<render::SceneSessionError>(std::move(result));
             if (attempt)
             {
-                attempt->error = error.kind;
+                attempt->Rejected(error);
             }
             if ((error.kind != ErrorKind::Retry && error.kind != ErrorKind::CancellationPending) ||
                 Clock::now() >= deadline)
@@ -911,6 +911,17 @@ namespace origo::viewer
             }
             const auto closed =
                 FinishSession(*session, device.GetGraphicsQueue(), failure, history, run);
+            // A measurement aborts on the first rejection. Close may finish cancelling
+            // that last attempt. Fault settlement only releases CPU ownership.
+            if (run && run->receipts && !run->receipts->attempts.empty() &&
+                closed.status == render::SceneCloseStatus::Closed)
+            {
+                auto& last = run->receipts->attempts.back();
+                if (last.error == ErrorKind::CancellationPending)
+                {
+                    last.settled = true;
+                }
+            }
             session.reset();
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
@@ -1171,7 +1182,7 @@ namespace origo::viewer
                         attempt->primary = execution->graph.result;
                         if (const auto* error = std::get_if<render::SceneSessionError>(&submitted))
                         {
-                            attempt->error = error->kind;
+                            attempt->Rejected(*error);
                         }
                         else
                         {

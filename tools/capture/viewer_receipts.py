@@ -26,6 +26,26 @@ def number(value):
     return str(value)
 
 
+def check_graph(graph, run, operation):
+    status = graph["status"]
+    fields = ("run", "operation", "graph", "submission", "point")
+    require(all(type(graph[k]) is int and 0 <= graph[k] < 2**64 for k in fields),
+            "Invalid Viewer graph identity or point")
+    if status == "none":
+        require(not any(graph[k] for k in fields), "Absent graph carries an identity or point")
+        return
+    require(graph["run"] == run and graph["operation"] == operation and graph["graph"],
+            "Missing or crossed Viewer graph")
+    require(bool(graph["point"]) == (status == "submitted"), "Wrong Viewer graph point")
+    if status in ("submitted", "not-enqueued"):
+        require(graph["submission"], "Missing Viewer submission attempt")
+    elif status in ("recorded", "cancelled"):
+        require(not graph["submission"], "Unsubmitted recording has a submission attempt")
+    else:
+        # Failed recordings have no submit attempt. A failure during Submit retains its ID.
+        require(status == "failed", "Unknown Viewer graph status")
+
+
 def collect(text, report):
     records = []
     attempts = report["attempts"] = []
@@ -62,21 +82,21 @@ def collect(text, report):
             attempts.append(row)
             for role in ("primary", "output"):
                 graph = entry[role]
+                check_graph(graph, entry["run"], entry["operation"])
                 row[role] = graph["status"]
                 if graph["status"] == "submitted":
                     identity = {key: number(graph[key]) for key in
                                 ("run", "operation", "graph", "submission", "point")}
-                    require(identity["run"] == run and identity["operation"] == operation,
-                            "Crossed Viewer graph")
                     report["submissions"].append(dict(role=role, id=identity, color=number(entry["color"])))
-                else:
-                    require(graph["point"] == 0, "Unsubmitted graph has a point")
-                    if graph["graph"]:
-                        require(graph["run"] == entry["run"] and graph["operation"] == entry["operation"],
-                                "Foreign cancelled graph")
-                        row[role + "Graph"] = number(graph["graph"])
-                        if graph["submission"]:
-                            row[role + "SubmitAttempt"] = number(graph["submission"])
+                elif graph["graph"]:
+                    row[role + "Graph"] = number(graph["graph"])
+                    if graph["submission"]:
+                        row[role + "SubmitAttempt"] = number(graph["submission"])
+            if "recordingFailure" in entry:
+                require(entry["recordingFailure"] == "out-of-descriptors" and entry["decision"] == "retry"
+                        and entry["primary"]["status"] == "failed" and not entry["primary"]["submission"],
+                        "Unproven retryable recording failure")
+                row["recordingFailure"] = entry["recordingFailure"]
             if entry["sequence"]:
                 row["publication"] = {key: number(entry[key]) for key in
                                       ("scene", "sequence", "revision", "point", "color")}
@@ -106,11 +126,12 @@ def progress(records, report, plan):
                 require(number(key) not in ids, "Reused operation, graph or submission")
                 ids.add(str(key))
         if attempt["decision"] != "published":
+            retryable = (graph["status"] in ("none", "recorded", "not-enqueued", "cancelled")
+                         or "recordingFailure" in row)
             require(not warmup and attempt["decision"] in ("retry", "cancellation-pending")
-                    and attempt["settled"] is True and graph["status"] in
-                    ("none", "recorded", "not-enqueued", "cancelled") and output["status"] == "none"
-                    and not any(output[k] for k in ("run", "operation", "graph", "submission", "point"))
-                    and not any(attempt[k] for k in ("scene", "sequence", "color", "revision", "point")),
+                    and attempt["settled"] is True and retryable and output["status"] == "none"
+                    and all(type(attempt[k]) is int and attempt[k] == 0
+                            for k in ("scene", "sequence", "color", "revision", "point")),
                     "Retry counted as a publication or measurement replacement")
             continue
         require(graph["status"] == output["status"] == "submitted"
