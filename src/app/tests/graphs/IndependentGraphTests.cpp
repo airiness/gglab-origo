@@ -5,6 +5,9 @@
 #include <origo/app/GraphCapture.h>
 #include <origo/capture/EvidenceIndex.h>
 #endif
+#if ORIGO_TEST_GRAPH_SNAPSHOTS
+#include <origo/capture/Package.h>
+#endif
 #if ORIGO_TEST_GRAPH_PROFILE
 #include <origo/app/GraphProfile.h>
 #if ORIGO_TEST_GRAPH_CAPTURE
@@ -87,7 +90,9 @@ namespace origo::checks
             rg::ExecutionIds ids{app::NewExecutionRun()};
             rg::GpuTimings timings{device, {4, 4, 128, 4}};
 #if ORIGO_TEST_GRAPH_CAPTURE
-            capture::EvidenceIndex evidenceIndex{ids.Run(), {2, 16, 4096, 0, 0, 0}};
+            // Two operations, one pending and one settled version each. No Work storage.
+            static constexpr capture::RetentionBudget kRetention{2, 4, 4, 0, 8 * 1024};
+            capture::EvidenceIndex evidenceIndex{ids.Run(), {2, 16, 4096, 0, 0, 0}, kRetention};
 #endif
             Background background;
             std::optional<Snapshot> last;
@@ -172,10 +177,28 @@ namespace origo::checks
                     const auto measured = delivery->Measure();
                     Require(index < count && !results[index] &&
                                 delivery->point->GetValue() == (*iter)->observation.result.point &&
-                                delivery->plan.passes.size() == 1 &&
-                                delivery->plan.passes.front().name == names[index] &&
                                 std::holds_alternative<rhi::TimestampDelta>(measured),
                             "duplicate, foreign or misattributed timing");
+                    const auto mode = (*iter)->timing.mode;
+                    const auto& plan = delivery->plan;
+                    Require(plan.decision.actual == mode, "unexpected timing fallback");
+                    if (mode == rg::TimingMode::Graph)
+                    {
+                        Require(plan.passes.empty(), "unrequested pass timing");
+                    }
+                    else
+                    {
+                        Require(plan.passes.size() == 1 && plan.passes.front().name == names[index],
+                                "wrong timed pass");
+                        if (mode == rg::TimingMode::Selected)
+                        {
+                            const auto& pass = plan.passes.front();
+                            Require(index == 2 && !pass.occurrence &&
+                                        std::holds_alternative<rhi::TimestampDelta>(
+                                            delivery->Measure(pass.pass)),
+                                    "wrong one-shot timing");
+                        }
+                    }
 #if ORIGO_TEST_GRAPH_CAPTURE
                     const auto& graphics = device.GetGraphicsQueue();
                     const auto ns = std::get<rhi::TimestampDelta>(measured).nanoseconds;
@@ -359,10 +382,78 @@ namespace origo::checks
                     "last successful output replaced");
         }
 
-        void Hardware(rhi::Device& device, std::span<const std::byte> shader)
+#if ORIGO_TEST_GRAPH_SNAPSHOTS
+        struct Selection
+        {
+            capture::HoldKey hold;
+            capture::SnapshotReader early;
+
+            void Select(Sequence& seq, const Operation& op)
+            {
+                auto& index = seq.evidenceIndex;
+                const auto operation = op.primary.observation.operation;
+                const auto cutoff = index.Head({operation, operation});
+                const auto pending = seq.timings.Pending();
+                std::array<capture::IndexedEvidence, 1> rows{};
+                const auto page = index.Browse({cutoff}, rows);
+                const auto& row = rows.front().submission;
+                Require(page.status == capture::PageStatus::Ready && page.written == 1 &&
+                            !page.more && row == *op.evidence && !row.publication && !row.counts,
+                        "wrong independent selection");
+                hold = index.Hold(row.primary.id).key;
+                early = index.Freeze(hold);
+                Require(early && early->row.submission == row && !early->scene &&
+                            early->cutoff == cutoff.position &&
+                            row.primary.timing == capture::Delivery::Pending &&
+                            index.Head(cutoff.range) == cutoff && seq.timings.Pending() == pending,
+                        "query consumed an observation or changed the cutoff");
+            }
+
+            void Export(Sequence& seq, const Operation& op, const std::filesystem::path& root,
+                        const char* name)
+            {
+                auto& index = seq.evidenceIndex;
+                auto late = index.Freeze(hold);
+                Require(late && index.Release(hold) && late->row.submission == *op.evidence &&
+                            late->cutoff > early->cutoff && !late->scene &&
+                            early->row.submission.primary.timing == capture::Delivery::Pending,
+                        "independent delivery crossed a freeze boundary");
+                const auto save = [&](const auto& reader, const char* suffix)
+                {
+                    capture::StagedPackage::StageSnapshot(*reader,
+                                                          root / (std::string(name) + suffix))
+                        .Publish();
+                };
+                save(early, "-pending");
+                save(late, "-settled");
+                early = {};
+                // Supply the original graph receipts to the external check independently
+                // of the manifest and the snapshot encoder.
+                const auto receipt = [&](const char* role, const Trace& trace)
+                {
+                    const auto& r = trace.observation.result;
+                    std::cout << "Graph receipt " << name << ' ' << role << ' ' << r.key.run << ' '
+                              << r.key.operation << ' ' << r.key.graph << ' ' << r.key.submission
+                              << ' ' << r.point << ' ' << op.source->revision << '\n';
+                };
+                receipt("primary", op.primary);
+                if (op.output.observation.result.point)
+                {
+                    receipt("output", op.output);
+                }
+            }
+        };
+#endif
+
+        void Hardware(rhi::Device& device, std::span<const std::byte> shader,
+                      const std::filesystem::path& snapshots)
         {
             Sequence seq(device, shader);
             Operation a(seq.ids, seq.timings, seq.ids.Next());
+            if (!snapshots.empty())
+            {
+                a.primary.timing.mode = a.output.timing.mode = rg::TimingMode::Graph;
+            }
             const auto pixels = Produce(seq, a, true, nullptr);
             Frame frame;
             auto target = frame.graph.CreateTexture(
@@ -392,6 +483,18 @@ namespace origo::checks
             seq.Publish(a, false);
             CheckOutcome(a, true, *seq.last, 0);
             Operation b(seq.ids, seq.timings, seq.ids.Next());
+#if ORIGO_TEST_GRAPH_SNAPSHOTS
+            Selection first, second;
+            constexpr std::array targets{rg::TimingTarget{"Clear", 0}};
+            if (!snapshots.empty())
+            {
+                first.Select(seq, a);
+                // Apply the pass request only to the next primary. Keep the same timing
+                // pool, queue and single Poll path as the graph-only observation.
+                b.primary.timing.mode = rg::TimingMode::Selected;
+                b.primary.timing.targets = targets;
+            }
+#endif
             Produce(seq, b, false, nullptr);
             // Deliberately do not request an image. No acquire status should be invented.
             seq.Publish(b, false);
@@ -399,7 +502,21 @@ namespace origo::checks
                         b.source->revision > a.source->revision,
                     "skipped frame must advance only the producer");
             CheckOutcome(b, false, *seq.last, submitted.point.GetValue());
+#if ORIGO_TEST_GRAPH_SNAPSHOTS
+            if (!snapshots.empty())
+            {
+                second.Select(seq, b);
+            }
+#endif
             seq.Drain(a, b);
+#if ORIGO_TEST_GRAPH_SNAPSHOTS
+            if (!snapshots.empty())
+            {
+                first.Export(seq, a, snapshots, "quadrants");
+                second.Export(seq, b, snapshots, "clear");
+                Require(!seq.evidenceIndex.Retained().activeBytes, "leaked independent snapshots");
+            }
+#endif
             std::cout << "Quadrants: producer=" << a.source->point.GetValue()
                       << " color=" << a.source->revision << " output=" << submitted.point.GetValue()
                       << " draws=" << a.draws << "\nClear: producer=" << b.source->point.GetValue()
@@ -669,7 +786,17 @@ int main(int argc, char** argv)
             Contracts(shader);
             return 0;
         }
-        auto options = Parse(std::span(argv + 2, static_cast<size_t>(argc - 2)));
+        std::filesystem::path snapshots;
+        auto args = std::span(argv + 2, static_cast<size_t>(argc - 2));
+#if ORIGO_TEST_GRAPH_SNAPSHOTS
+        if (args.size() >= 2 && std::string_view(args.front()) == "--snapshots")
+        {
+            snapshots = args[1];
+            Require(!snapshots.empty(), "missing snapshot directory");
+            args = args.subspan(2);
+        }
+#endif
+        auto options = Parse(args);
         Require(!options.window, "independent test is offscreen");
         auto instance = Take(rhi::Instance::Create({options.backend}));
         auto device = OpenDevice(instance, options);
@@ -677,7 +804,7 @@ int main(int argc, char** argv)
         {
             return kNoAdapter;
         }
-        Hardware(*device, shader);
+        Hardware(*device, shader, snapshots);
         Check(std::move(*device).Shutdown());
         return 0;
     }

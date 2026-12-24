@@ -14,16 +14,182 @@ def require(value, reason):
         raise ValueError(reason)
 
 
-def check(root, tool, reader, producer, *viewer):
+def check_graph(moved, read, reject, log, profiled):
+    keys = ("run", "operation", "graph", "submission", "point")
+    receipts = {}
+    for line in log.splitlines():
+        if line.startswith("Graph receipt "):
+            _, _, name, role, *values = line.split()
+            require((name, role) not in receipts and len(values) == len(keys) + 1,
+                    "Duplicate or incomplete graph receipt")
+            receipts[name, role] = dict(zip(keys, values)), values[-1]
+    require(set(receipts) == {("quadrants", "primary"), ("quadrants", "output"), ("clear", "primary")},
+            "Wrong submitted graph roles")
+    producer, color = receipts["quadrants", "primary"]
+    output, imported = receipts["quadrants", "output"]
+    clear, next_color = receipts["clear", "primary"]
+    require(producer["run"] == output["run"] == clear["run"]
+            and producer["operation"] == output["operation"] != clear["operation"]
+            and int(producer["point"]) < int(output["point"]) < int(clear["point"])
+            and color == imported and int(color) < int(next_color), "Crossed graph receipts")
+    versions = {}
+    for step, name in enumerate(("quadrants", "clear"), 1):
+        primary, revision = receipts[name, "primary"]
+        with_output = name == "quadrants"
+        pair = [read(moved / f"{name}-{state}") for state in ("pending", "settled")]
+        versions[name] = pair
+        for settled, report in enumerate(pair):
+            doc = report["execution"]
+            require(report["profile"] == "execution-snapshot/1" and "scene" not in doc and
+                    doc["publication"] is None and doc["color"] == revision and doc["skip"] == "none"
+                    and doc["work"] == dict(state="not-selected", counts=None, first=0,
+                                             limit=0, payload="absent", items=None),
+                    "Invented scene, acquisition or Work")
+            require((doc["output"] is not None) == with_output and
+                    doc["presentation"] == ("offscreen" if with_output else "none"),
+                    "Borrowed output or presentation")
+            for role in (("primary", "output") if with_output else ("primary",)):
+                graph = doc[role]
+                # One marker pair per graph. Only Clear requested an extra pair for its body.
+                require(graph["id"] == receipts[name, role][0]
+                        and graph["markers"] == (2 if with_output else 4)
+                        and graph["timing"] == ("available" if settled else "pending")
+                        and (graph["ns"] is not None) == bool(settled),
+                        "Wrong graph owner, one-shot observation or timing cutoff")
+                if settled:
+                    require(pair[0]["execution"][role] == dict(graph, timing="pending", ns=None),
+                            "Changed graph identity or timing page between cutoffs")
+            if with_output:
+                require(doc["output"]["producer"] == primary and doc["output"]["color"] == imported,
+                        "Wrong composite source")
+            profile = doc["profile"]
+            require((profile is not None) == (profiled and bool(settled)),
+                    "Wrong independent profile coverage")
+            if profile:
+                require(profile["step"] == str(step) and profile["draws"] == str(int(with_output))
+                        and profile["triangles"] == "0", "Wrong independent workload")
+    first, last = versions["quadrants"], versions["clear"]
+    require(len({r["packageId"] for r in first + last}) == 4 and
+            int(first[0]["cutoff"]) < int(last[0]["cutoff"]) < int(last[1]["cutoff"])
+            == int(first[1]["cutoff"]), "Wrong independent freeze boundaries")
+
+    def borrow_output(doc, meta):
+        doc.update(output=first[1]["execution"]["output"], presentation="offscreen")
+        meta["evidence"][0].update(output=output, presentation="offscreen")
+
+    def invent_work(doc, meta):
+        doc["work"].update(state="pending")
+        meta["evidence"][0].update(work="pending")
+
+    reject("clear-settled", borrow_output)
+    reject("clear-settled", invent_work)
+    reject("quadrants-settled", lambda d, m: d["output"].update(producer=clear))
+    reject("quadrants-settled", lambda d, m: d["output"].update(color=next_color))
+    reject("clear-pending", lambda d, m: d["primary"].update(ns=0.0))
+    print("Verified four relocated independent snapshots, three receipts and five rehashed errors,"
+          " profiling =", profiled)
+
+
+def check_window(moved, read, reject, events, profiled):
+    exports = [e for e in events if e["event"] == "investigation-export"]
+    require(len(exports) == 2 and exports[0]["sequence"] == 436, "Missing Viewer selections")
+    job, = [e for e in events if e["event"] == "work-once"]
+    reports = []
+    for detailed, export in enumerate(exports):
+        sequence = export["sequence"]
+
+        def event(kind, key="sequence"):
+            row, = [e for e in events if e["event"] == kind and e[key] == sequence]
+            return row
+
+        source = event("window-publication")
+        actual = event("window-output", "sceneSubmissionSequence")
+        evidence = event("submission-evidence")
+        work = event("geometry-work")
+        report = read(moved / f"scene-{sequence}")
+        reports.append(report)
+        doc = report["execution"]
+        require(doc["cutoff"] == str(export["cutoff"]) and doc["publication"] ==
+                {key: str(source[key]) for key in ("scene", "sequence", "revision")}
+                and source["point"] == actual["sceneSubmissionPoint"] == evidence["primary"]["point"]
+                and source["scene"] == actual["scene"] and source["revision"] == actual["sceneRevision"]
+                and actual["colorRevision"] == source["colorRevision"] == int(doc["color"])
+                and actual["presentExport"] and actual["status"] == doc["presentation"]
+                and actual["outputSubmissionPoint"] == evidence["output"]["point"]
+                and doc["output"]["producer"] == doc["primary"]["id"], "Crossed Viewer output")
+        for role in ("primary", "output"):
+            raw = evidence[role]
+            identity = dict(run=str(evidence["run"]), operation=str(evidence["operation"]),
+                            **{key: str(raw[key]) for key in ("graph", "submission", "point")})
+            require(doc[role]["id"] == identity and doc[role]["ns"] == raw["ns"]
+                    and doc[role]["timing"] == raw["timing"] == ("available" if profiled else "not-selected"),
+                    "Wrong Viewer graph receipt or timing")
+        require((doc["profile"] is not None) == profiled and
+                (not profiled or doc["profile"]["step"] == str(sequence)), "Wrong Viewer profile")
+        counts = doc["work"]["counts"]
+        require(counts["requested"] == work["requestedCount"] and counts["effective"] == work["effectiveCount"]
+                and work["point"] == source["point"], "Wrong Work receipt")
+        if detailed:
+            review = report["sceneReview"]
+            keys = ("instanceSlot", "sectionIndex", "instanceGeneration", "geometryGeneration")
+            expected = [[item[k] for k in keys] for item in work["list"][:counts["effective"]]]
+            require(job["point"] == source["point"] and job["operation"] == evidence["operation"]
+                    and job["submission"] == evidence["primary"]["submission"] and job["run"] == evidence["run"]
+                    and review["consumption"] == "verified" and review["commands"] == "available"
+                    and review["resource"] == ("available" if "resource" in job else "not-selected")
+                    and doc["scene"]["target"] == job.get("resource", {}).get("target", "none")
+                    and job["list"] == work["list"] and doc["work"]["items"] == expected,
+                    "Wrong one-shot delivery")
+        else:
+            require(report["profile"] == "execution-snapshot/1" and doc["work"]["items"] is None,
+                    "Statistics bookmark gained Detailed evidence")
+    old, current = reports
+    require(old["run"] == current["run"] and old["packageId"] != current["packageId"]
+            and int(old["cutoff"]) < int(current["cutoff"]), "Crossed Viewer snapshots")
+    name = f"scene-{exports[1]['sequence']}"
+    prior = old["execution"]
+
+    def borrow_output(doc, meta):
+        doc.update(output=prior["output"])
+        meta["evidence"][0].update(output=prior["output"]["id"])
+
+    reject(name, borrow_output)
+    reject(name, lambda d, m: d["output"].update(producer=prior["primary"]["id"]))
+    reject(name, lambda d, m: d["work"]["counts"].update(primary=prior["primary"]["id"]))
+    reject(name, lambda d, m: d["scene"].update(publication=prior["publication"]))
+    print("Verified two relocated Viewer snapshots, original output receipts and four rehashed errors,"
+          " profiling =", profiled)
+
+
+def check(root, tool, reader, producer, *options):
+    tool = Path(tool).resolve()
+    producer = Path(producer).resolve()
     source, moved = root / "host", root / "moved"
     source.mkdir()
     moved.mkdir()
-    scene_case = viewer and viewer[0] == "--scene"
-    args = ([viewer[1], viewer[2], "--bindings"] if scene_case else
-            [viewer[0], "--snapshots"] if viewer else [])
-    subprocess.run([producer, *args, source], cwd=source, check=True)
+    mode = options[0] if options else None
+    if mode in ("--window", "--recorded-graph"):
+        # Only mutate disposable copies. The original producer has already exited.
+        log = (producer / "native.log").read_text(encoding="utf-8", errors="replace")
+        packages = (producer.glob("scene-*") if mode == "--window"
+                    else (producer / "exports").iterdir())
+        for path in packages:
+            if path.is_dir():
+                shutil.copytree(path, source / path.name)
+    elif mode == "--graph":
+        command = [producer, Path(options[1]).resolve(), "--snapshots", source, "--backend", options[2]]
+        result = subprocess.run(command, cwd=source, stdout=subprocess.PIPE)
+        log = result.stdout.decode("utf-8", errors="replace")
+        print(log)
+        if result.returncode == 77:
+            sys.exit(77)
+        result.check_returncode()
+    else:
+        args = ([options[1], options[2], "--bindings"] if mode == "--scene" else
+                [options[0], "--snapshots"] if options else [])
+        subprocess.run([producer, *args, source], cwd=source, check=True)
     for path in source.iterdir():
-        path.rename(moved / path.name)
+        shutil.move(path, moved / path.name)
     source.rmdir()
     standalone = shutil.copyfile(reader, moved / "reader.pyz")
 
@@ -57,7 +223,18 @@ def check(root, tool, reader, producer, *viewer):
     def reject(name, change):
         change_package(name, change, lambda path: read(path, broken=True))
 
-    if scene_case:
+    if mode in ("--graph", "--recorded-graph", "--window"):
+        require(options[-1] in ("0", "1"), "Specify the expected profiling configuration")
+        profiled = options[-1] == "1"
+        if mode == "--window":
+            events = [json.loads(line.split(" ", 1)[1]) for line in log.splitlines()
+                      if line.startswith("ORIGO_VIEWER ")]
+            check_window(moved, read, reject, events, profiled)
+        else:
+            check_graph(moved, read, reject, log, profiled)
+        return
+
+    if mode == "--scene":
         def package(sequence):
             return moved / f"late-{sequence}"
 
@@ -136,7 +313,7 @@ def check(root, tool, reader, producer, *viewer):
         print("Verified 12 scene snapshots, two coverage gaps and 15 rehashed errors with both readers")
         return
 
-    if not viewer:
+    if not options:
         record = read(moved / "slice")["execution"]
         require(record["work"]["items"] == [[4, 2, 1, 8], [5, 0, 4, 7]] and
                 record["work"]["first"] == 1 and record["presentation"] == "failed" and
@@ -154,7 +331,7 @@ def check(root, tool, reader, producer, *viewer):
         print("Checked two CPU snapshots and seven rehashed counterexamples with both readers")
         return
 
-    profiled = viewer[1] == "1"
+    profiled = options[1] == "1"
     for scenario in ("timing", "early", "work"):
         a, b = (read(moved / (scenario + suffix)) for suffix in ("-a", "-b"))
         require(a["packageId"] != b["packageId"] and a["run"] == b["run"] and

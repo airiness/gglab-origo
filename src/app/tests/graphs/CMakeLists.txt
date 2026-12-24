@@ -58,6 +58,23 @@ endif()
 if(TARGET origo_profile_projection)
     target_link_libraries(origo-independent-graph-tests PRIVATE origo::profile_projection)
 endif()
+if(TARGET origo_graph_capture AND TARGET origo_capture_io)
+    target_link_libraries(origo-independent-graph-tests PRIVATE origo::capture_io)
+    target_compile_definitions(origo-independent-graph-tests PRIVATE ORIGO_TEST_GRAPH_SNAPSHOTS=1)
+    add_dependencies(origo-independent-graph-tests origo-capture)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+    foreach(backend IN LISTS origoGraphChecks)
+        set(snapshotTest "origo-independent-graph-snapshots-${backend}")
+        add_test(NAME ${snapshotTest} COMMAND "${Python3_EXECUTABLE}" -B -I -S
+            "${PROJECT_SOURCE_DIR}/src/devtools/capture/tests/check_snapshot.py"
+            "$<TARGET_FILE:origo-capture>" "${PROJECT_BINARY_DIR}/capture-reader.pyz"
+            "$<TARGET_FILE:origo-independent-graph-tests>" --graph "${composite}"
+            "${backend}" "$<TARGET_EXISTS:origo_profile_projection>")
+        set_tests_properties(${snapshotTest} PROPERTIES LABELS "extended;gpu;capture" SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+else()
+    target_compile_definitions(origo-independent-graph-tests PRIVATE ORIGO_TEST_GRAPH_SNAPSHOTS=0)
+endif()
 origo_source_tree(origo-independent-graph-tests .)
 origo_graph_cases(origo-independent-graph)
 

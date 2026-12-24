@@ -271,11 +271,18 @@ if __name__ == "__main__":
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--resource", choices=("counts", "bucket", "append-counts"))
+    parser.add_argument("--snapshot-tools", nargs=2, type=Path, metavar=("INSPECTOR", "READER"),
+                        help="reopen moved packages with the native CLI and isolated Python reader")
     options = parser.parse_args()
     try:
         query = run(options, True)
         require(query == run(options, False), "investigation changed the first 500 business steps")
+        if options.snapshot_tools:
+            check = Path(__file__).resolve().parents[3] / "src/devtools/capture/tests/check_snapshot.py"
+            subprocess.run([sys.executable, "-I", "-B", "-S", check, *options.snapshot_tools,
+                            options.output / "query", "--window", str(int(options.profile))],
+                           check=True, timeout=60)
         print("Verified 500 paired steps, 436/480, eviction, future Work, graphs and two exports")
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Viewer investigation failed: {error}", file=sys.stderr)
         sys.exit(1)

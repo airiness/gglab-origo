@@ -49,6 +49,37 @@ both operations as their original timings arrive. With Profiler History enabled,
 the same projection as the Viewer links each graph to its own workload and consumes
 later source changes without publishing a second delivery.
 
+Enable both Capture options to add `origo-independent-graph-snapshots-<backend>`.
+The same test executable and deployed Composite shader work without Render,
+Viewer or Profiler. Repeat with profiling compiled and enabled to check that only
+the settled snapshots include the original History summaries.
+
+The snapshot case submits Quadrants and its offscreen Composite. It queries and
+holds that operation while both timings are pending. For the next primary only,
+it requests the first Clear pass in addition to the graph interval. Clear has no
+output. The run checks the selected pass and its measured interval on delivery.
+Graph timings are explicitly requested even without Profiler. The archive stores
+the graph duration, timing source and marker count. Pass ticks and pixel arrays
+stay outside the execution snapshot.
+
+To retain a sample, set `$shader` to the deployed `Composite.orsc` from the
+CTest command and `$sample` to a new directory. Use an explicit adapter for
+device qualification. Use an absolute path for the independent build in `$io`.
+
+```powershell
+New-Item -ItemType Directory -Path "$sample/exports" -ErrorAction Stop | Out-Null
+& "$build/$config/origo-independent-graph-tests.exe" $shader --snapshots "$sample/exports" `
+    --backend $backend --adapter $adapter > "$sample/native.log" 2>&1
+if ($LASTEXITCODE) { throw "Independent graph failed" }
+python -I -B -S src/devtools/capture/tests/check_snapshot.py "$io/Release/origo-capture.exe" `
+    "$io/capture-reader.pyz" $sample --recorded-graph 0
+```
+
+Use `1` as the final argument for a profiled producer. The checker reopens four
+packages after relocation, compares both cutoffs to the three original receipts
+and tests five contradictory packages with fresh digests. The original sample
+stays unchanged. CTest also runs this check with a temporary output directory.
+
 The unsuffixed Core cases use SPIR-V on a controlled device. Backend-suffixed tests use real
 submissions and RGBA8 readback. On Windows, `-window-` tests operate on a private desktop. Use
 `ctest @tests -N -V -R '^origo-(independent-graph|devtools-composition)'` to get the commands with

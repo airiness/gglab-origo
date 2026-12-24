@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -224,7 +225,10 @@ def challenge(directory):
 if __name__ == "__main__":
     records = produce()
     with tempfile.TemporaryDirectory() as root:
-        original = Path(root) / "producer"
-        original.mkdir()
-        save(original, records)
-        challenge(original.rename(Path(root) / "relocated"))
+        # Release the producer directory before verifying an independent copy.
+        # A rename can be denied on Windows while another process scans a new file.
+        moved = Path(root) / "relocated"
+        with tempfile.TemporaryDirectory() as source:
+            save(Path(source), records)
+            shutil.copytree(source, moved)
+        challenge(moved)

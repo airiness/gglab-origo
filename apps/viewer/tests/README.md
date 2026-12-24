@@ -135,9 +135,10 @@ synchronization validation or deploy the D3D12 Debug Layer. Start with a new out
 directory for each run.
 
 ```powershell
-cmake --build $build --config Develop --target origo-viewer origo-capture-reader
+cmake --build $build --config Develop --target origo-viewer origo-capture
 python -B apps/viewer/tests/check_investigation.py --viewer "$build/Develop/origo-viewer.exe" `
-    --backend $backend --adapter $adapter --profile --output $output
+    --backend $backend --adapter $adapter --profile --output $output `
+    --snapshot-tools "$build/Develop/origo-capture.exe" "$build/capture-reader.pyz"
 Get-ChildItem "$output/query/scene-*" -Directory | ForEach-Object {
     python -I -B -S "$build/capture-reader.pyz" $_.FullName
     if ($LASTEXITCODE) { throw "Invalid snapshot: $($_.Name)" }
@@ -165,6 +166,18 @@ also contains the frozen Statistics and Detailed packages. The Detailed export
 must agree with the submitted commands, section and Work counters. When a resource
 was requested, the checker compares the frozen boundaries to the live delivery.
 Command sampling alone must leave the original inspector graph pair unchanged.
+
+`--snapshot-tools` runs the native and isolated Python readers on relocated copies
+after both processes exit. It matches the primary and output with the publication,
+actual presentation and graph timings, verifies the one-shot Work keys, and
+rejects crossed output, producer, Work and scene references with fresh digests.
+The tools can come from a separate build with only Capture IO enabled. To repeat
+the handoff on an existing sample, pass `1` for a profiled producer or `0` otherwise.
+
+```powershell
+python -I -B -S src/devtools/capture/tests/check_snapshot.py "$io/Release/origo-capture.exe" `
+    "$io/capture-reader.pyz" "$output/query" --window 1
+```
 
 ## Window and offscreen checks
 

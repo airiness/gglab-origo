@@ -349,6 +349,16 @@ A missing input blocks that comparison while independent headers remain readable
 Missing required files, damaged digests or contradictory values reject the package.
 This profile cannot reconstruct a whole graph, a mesh or an arbitrary edit journal.
 
+### Cross-process investigation checks
+
+The [independent graph](../../app/tests/README.md#independent-graph-and-composition)
+and [Viewer](../../../apps/viewer/tests/README.md#investigation-panel) recipes
+reopen packages in a new directory with both readers. They also compare the
+selected executions to the original host receipts. Keep the native log with each
+sample to check what was submitted. The no-scene producer uses version 1 for
+both cutoffs, including the operation without output. Its explicit RenderGraph
+timing request is independent of the optional Profiler summary.
+
 ### `measurement-window/1`
 
 One `window` evidence item (`measurement.window/1`) refers to `report`, the original
