@@ -575,7 +575,7 @@ namespace
         const auto capturedUsage = std::get<rhi::TextureDesc>(allocation.spec).usage;
         const auto cancelled = observed.Cancel();
         origo::core::Require(
-            observed.GetRunRecord().schemaVersion == 4 && distinct && !cancelled &&
+            observed.GetRunRecord().schemaVersion == 5 && distinct && !cancelled &&
                 allocation.resource == target.GetResourceIndex() && allocation.name == "Color" &&
                 capturedUsage == (desc.usage | rhi::TextureUsage::CopySource) &&
                 std::get<rhi::TextureDesc>(plan.GetResources().front().spec).usage == desc.usage,
@@ -1371,6 +1371,99 @@ namespace
                              "reused descriptors must stay live for GPU work");
     }
 
+    void TestShaderInputs()
+    {
+        using origo::core::Require;
+        using Word = uint32_t;
+        struct Push
+        {
+            Word left, right, capacity;
+        };
+        constexpr uint32_t kLeft = offsetof(Push, left);
+        constexpr uint32_t kRight = offsetof(Push, right);
+        constexpr uint32_t kCapacity = offsetof(Push, capacity);
+        constexpr uint64_t kProgram = 13, kVariant = 17;
+        constexpr std::array<std::byte, 4> fakeShader{};
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{12, 4});
+        auto& device = fixture.GetDevice();
+        TransientPool pool(device);
+        const auto pipeline = Take(device.CreateComputePipeline(
+            {{rhi::ShaderStage::Compute, rhi::ShaderProfile::VulkanSpirv16,
+              rhi::BindlessStrategy::VulkanMutableV1, "main", fakeShader, 0, sizeof(Push)},
+             {1, 1, 1}}));
+        Graph graph;
+        constexpr uint64_t kHalfBytes = 256;
+        constexpr rhi::BufferRange full{0, 2 * kHalfBytes};
+        constexpr auto usage = rhi::BufferUsage::ShaderReadWrite;
+        const auto a = graph.CreateBuffer("A", {full.sizeBytes, rhi::MemoryUsage::GpuOnly, usage});
+        const auto b = graph.CreateBuffer("B", {full.sizeBytes, rhi::MemoryUsage::GpuOnly, usage});
+        const auto pass = graph.AddPass("Outputs", PassKind::Compute);
+        constexpr AccessUse write{Usage::StructuredUav, rhi::PipelineStage::ComputeShader};
+        const auto first = graph.Write(pass, a, write, full, WriteCoverage::FullOverwrite);
+        const auto second = graph.Write(pass, b, write, full, WriteCoverage::FullOverwrite);
+        const auto plan = Take(graph.Compile({.sharedBufferUavBindings = true}));
+        constexpr std::array capacities{7u, 11u};
+        const auto record = [&](bool capture, bool invalid)
+        {
+            const auto dispatch = [&](ComputeContext& context)
+            {
+                for (size_t i = 0; i < capacities.size(); ++i)
+                {
+                    // Keep declaration and binding order fixed, swapping only the shader slots.
+                    const rhi::BufferRange range{i * kHalfBytes, kHalfBytes};
+                    constexpr auto kind = rhi::DescriptorKind::StructuredBufferUav;
+                    const std::array views{
+                        ViewBinding{first.token, kind, i ? kRight : kLeft, range, sizeof(Word)},
+                        ViewBinding{second.token, kind, i ? kLeft : kRight, range, sizeof(Word)}};
+                    const std::array fields{PushField{"left", kLeft, PushFieldKind::View},
+                                            PushField{"right", kRight, PushFieldKind::View},
+                                            PushField{"capacity", invalid && i ? kLeft : kCapacity,
+                                                      PushFieldKind::Uint32}};
+                    const ShaderInputLayout layout{kProgram, kVariant, fields};
+                    const Push push{0, 0, capacities[i]};
+                    static_cast<void>(context.Dispatch(pipeline.GetHandle(), {1, 1, 1},
+                                                       {.push = std::as_bytes(std::span{&push, 1}),
+                                                        .views = views,
+                                                        .inputLayout = &layout},
+                                                       "Write"));
+                }
+            };
+            const std::array callbacks{PassCallback{pass, ComputeCallback{dispatch}}};
+            auto batch = Take(RecordOffscreen(
+                plan, device, {}, callbacks,
+                RecordingOptions{.transients = &pool, .captureShaderInputs = capture}));
+            Require(!batch.GetRecordingError(), "Optional input recording changed dispatch");
+            fixture.Complete(Take(batch.Submit()).point);
+            GraphRunRecord run;
+            std::move(batch).TransferRecording(run);
+            Require(run.commands.size() == 2 &&
+                        run.commands[0].accesses == run.commands[1].accesses,
+                    "Expected two dispatches with identical access order");
+            return run;
+        };
+        const auto off = record(false, false);
+        Require(off.inputStatus == ShaderInputStatus::NotRequested && off.shaderInputs.empty(),
+                "Disabled recording retained shader inputs");
+        const auto bad = record(true, true);
+        Require(bad.inputStatus == ShaderInputStatus::InvalidLayout && bad.shaderInputs.empty(),
+                "A descriptor index was exported as a scalar or left partial evidence");
+        const auto run = record(true, false);
+        Require(run.inputStatus == ShaderInputStatus::Available && run.shaderInputs.size() == 2,
+                "Missing shader inputs after transfer");
+        for (size_t i = 0; i < capacities.size(); ++i)
+        {
+            const auto& inputs = run.shaderInputs[i];
+            const auto& left = std::get<RecordedView>(inputs.fields.at(0).value);
+            const auto& right = std::get<RecordedView>(inputs.fields.at(1).value);
+            Require(inputs.commandIndex == i && inputs.programId == kProgram &&
+                        inputs.variantId == kVariant && left.access == i && right.access == 1 - i &&
+                        left.bytes == rhi::BufferRange{i * kHalfBytes, kHalfBytes} &&
+                        right.bytes == left.bytes && inputs.fields.at(2).name == "capacity" &&
+                        std::get<Word>(inputs.fields.at(2).value) == capacities[i],
+                    "Repeated dispatch lost its own shader slots, range or capacity");
+        }
+    }
+
     enum class ComputeRecording
     {
         None,
@@ -1537,6 +1630,7 @@ int main()
         TestTerminalCpuWrite(rhi::RhiErrorKind::DeviceLost);
         TestTerminalCpuWrite(rhi::RhiErrorKind::ExecutionUnknown);
         TestReadViewReuse();
+        TestShaderInputs();
         TestComputeCoverage(ComputeRecording::None);
         TestComputeCoverage(ComputeRecording::MissingOutput);
         TestComputeCoverage(ComputeRecording::Alias);

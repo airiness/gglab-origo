@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zlib
 
-from courtyard_reference import FIXED, SHOTS, verify_courtyard_data
+from courtyard_reference import FIXED, INSTANCES, SECTIONS, SHOTS, verify_courtyard_data
 from viewer_test_support import (
     PREFIX, add_work_options, artifact_hashes, require, validation_environment, validation_evidence,
     verify_work, work_options, work_request,
@@ -46,7 +46,7 @@ def verify_geometry(frame, first):
     fields = ("geometryUploads", "geometryBytes", "geometryDirectoryBytes", "geometrySectionBytes",
               "geometryPaddingBytes", "geometryClearBytes", "geometryClearDispatches")
     actual = [frame[name] for name in fields]
-    expected = [5, 74664, 160, 96, 24, 128 * 1024, 1] if first else [0] * len(fields)
+    expected = [5, 74664, 160, 96, 24, COURTYARD_GEOMETRY_BYTES, 1] if first else [0] * len(fields)
     require(actual == expected, f"unexpected geometry storage traffic {actual}")
 
 
@@ -62,7 +62,55 @@ def verify_graphs(scene, output, scene_point, output_point, revision, target):
             and target in names, "composite must read the exact Scene Color revision")
 
 
+def verify_command_inputs(graph, inspection, capacity):
+    require(graph.get("shaderInputs") == "available" and graph.get("runSchemaVersion") == 5,
+            "missing recorded shader inputs")
+    commands = graph["commands"]
+    draws = [c for c in commands if c["name"] == "Draw geometry section"]
+    require(len(draws) == len(FIXED), "missing geometry draws")
+
+    def check_view(command, role, resource, size_bytes, stride_bytes, output=False):
+        view = command["inputs"]["views"][role]
+        index = view["access"]
+        accesses = graph["passes"][command["pass"]]["accesses"]
+        require(0 <= index < len(accesses) and index in command["accesses"],
+                f"missing recorded access for {role}")
+        planned = accesses[index]
+        require(view["offsetBytes"] == 0 and view["sizeBytes"] == size_bytes
+                and view["strideBytes"] == stride_bytes
+                and graph["resources"][planned["resource"]]["name"] == resource
+                and ("outputVersion" in planned) == output,
+                f"wrong binding for {role}: {view}")
+        return planned
+
+    for command, key in zip(draws, FIXED):
+        slot, section = key["instanceSlot"], key["sectionIndex"]
+        start, triangles = SECTIONS[INSTANCES[slot][0]][section][:2]
+        require(command["inputs"]["uint32"] == dict(instanceSlot=slot, sectionIndex=section,
+                                                     firstIndex=3 * start)
+                and command["draw"] == dict(firstVertex=0, vertexCount=3 * triangles,
+                                            firstInstance=0, instanceCount=1),
+                f"wrong geometry draw for {slot}/{section}")
+        check_view(command, "geometryData", "Scene geometry", COURTYARD_GEOMETRY_BYTES, 0)
+
+    finalize = [c for c in commands if c["name"] == "Finalize work"]
+    require(len(finalize) == int(bool(inspection)), "unexpected Finalize count")
+    if inspection:
+        command, = finalize
+        require(command["inputs"]["uint32"] == {"capacity": capacity},
+                "Finalize capacity differs from the requested Work capacity")
+        counts = check_view(command, "counts", "Work counts", WORK_HEADER_BYTES, WORK_HEADER_BYTES)
+        bucket = check_view(command, "bucket", "Work bucket", WORK_HEADER_BYTES, WORK_HEADER_BYTES,
+                            output=True)
+        source, = counts["sources"]
+        require(graph["passes"][source["producer"]]["name"] == "Append work"
+                and source["version"] == counts["inputVersion"]
+                and bucket["inputVersion"] != bucket["outputVersion"],
+                "Finalize lost the Append output or bucket version")
+
+
 def verify_work_graph(graph, status, inspection, capacity):
+    verify_command_inputs(graph, inspection, capacity)
     dispatches = set()
     copies = set()
     if inspection:
@@ -105,7 +153,9 @@ def verify_work_graph(graph, status, inspection, capacity):
 
 
 # Expected wire sizes are independent of the renderer's budget planner.
-METADATA_BYTES = 3 * 16
+COURTYARD_GEOMETRY_BYTES = 128 * 1024
+WORK_HEADER_BYTES = 16
+METADATA_BYTES = 3 * WORK_HEADER_BYTES
 ITEM_BYTES = 16
 CHECK_BYTES = 96
 

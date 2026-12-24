@@ -1,6 +1,8 @@
 #include "GeometryWork.h"
 #include "WorkPush.h"
 
+#include <SceneShaders/FinalizeWork.h>
+
 #include <origo/core/Bytes.h>
 #include <origo/core/DevAssert.h>
 
@@ -157,23 +159,32 @@ namespace origo::render::detail
                 "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, usage});
             const auto bucket = graph.Write(finish, storage, kUav, bucketRange, kFull);
             using Finalize = SceneAbi::FinalizeWorkIndices;
+            namespace program = shader::ids::SceneShaders::FinalizeWork;
+            static constexpr std::array fields{
+                rg::PushField{"counts", offsetof(Finalize, counts), rg::PushFieldKind::View},
+                rg::PushField{"bucket", offsetof(Finalize, bucket), rg::PushFieldKind::View},
+                rg::PushField{"capacity", offsetof(Finalize, capacity), rg::PushFieldKind::Uint32}};
+            static constexpr rg::ShaderInputLayout layout{program::kProgramId,
+                                                          program::kDefaultVariantId, fields};
             const std::array views{rg::ViewBinding{raw, rhi::DescriptorKind::StructuredBufferSrv,
                                                    offsetof(Finalize, counts), countsRange,
                                                    sizeof(SceneAbi::WorkCounts)},
                                    rg::ViewBinding{bucket.token, kOutput,
                                                    offsetof(Finalize, bucket), bucketRange,
                                                    sizeof(SceneAbi::WorkBucket)}};
-            passes.Add(views.size(),
-                       {finish, rg::ComputeCallback{
-                                    [pipeline = work.programs.compact->finalize,
-                                     capacity = plan.capacity, views](rg::ComputeContext& context)
-                                    {
-                                        const Finalize push{.capacity = capacity};
-                                        static_cast<void>(context.Dispatch(
-                                            pipeline, {1, 1, 1},
-                                            {.push = core::Bytes(push), .views = views},
-                                            "Finalize work"));
-                                    }}});
+            passes.Add(
+                views.size(),
+                {finish,
+                 rg::ComputeCallback{
+                     [pipeline = work.programs.compact->finalize, capacity = plan.capacity,
+                      views](rg::ComputeContext& context)
+                     {
+                         const Finalize push{.capacity = capacity};
+                         static_cast<void>(context.Dispatch(
+                             pipeline, {1, 1, 1},
+                             {.push = core::Bytes(push), .views = views, .inputLayout = &layout},
+                             "Finalize work"));
+                     }}});
             return {plan, buffers.list, bucket.version, buffers.diagnostics};
         }
     }

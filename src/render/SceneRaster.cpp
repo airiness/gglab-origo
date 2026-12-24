@@ -335,6 +335,17 @@ namespace origo::render::detail
             }
         }
         frame.stats.draws = draws.size();
+        using Indices = SceneAbi::GeometryDrawIndices;
+        namespace program = shader::ids::SceneShaders::Geometry;
+        static constexpr std::array fields{
+            rg::PushField{"geometryData", offsetof(Indices, geometryData), rg::PushFieldKind::View},
+            rg::PushField{"instanceSlot", offsetof(Indices, instanceSlot),
+                          rg::PushFieldKind::Uint32},
+            rg::PushField{"sectionIndex", offsetof(Indices, sectionIndex),
+                          rg::PushFieldKind::Uint32},
+            rg::PushField{"firstIndex", offsetof(Indices, firstIndex), rg::PushFieldKind::Uint32}};
+        static constexpr rg::ShaderInputLayout layout{program::kProgramId,
+                                                      program::kDefaultVariantId, fields};
         passes.Add(
             bindings.size(),
             {pass, rg::GraphicsCallback{
@@ -344,7 +355,7 @@ namespace origo::render::detail
                            for (const auto& draw : draws)
                            {
                                if (rootCommand.Draw(commands, color, pipeline, draw.arguments,
-                                                    core::Bytes(draw.indices), bindings))
+                                                    core::Bytes(draw.indices), bindings, layout))
                                {
                                    break;
                                }

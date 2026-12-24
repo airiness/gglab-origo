@@ -170,6 +170,15 @@ namespace origo::devtools
                 total.Add(command.name.capacity() + 1);
                 total.Array(command.accesses);
             }
+            total.Array(run.shaderInputs);
+            for (const auto& inputs : run.shaderInputs)
+            {
+                total.Array(inputs.fields);
+                for (const auto& field : inputs.fields)
+                {
+                    total.Add(field.name.capacity() + 1);
+                }
+            }
             return total.bytes;
         }
 

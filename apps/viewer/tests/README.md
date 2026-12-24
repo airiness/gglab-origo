@@ -230,6 +230,34 @@ and executable, shader, and image hashes. It requires identical no-edit repeats 
 image criterion. Keep the Win32 desktop configuration unchanged when comparing window images.
 The window/offscreen comparison allows differences from window composition.
 
+### Recorded shader inputs
+
+With scene graph diagnostics enabled, the courtyard checker reads the registered
+fields on the recorded commands. It resolves the named views through the same
+pass's access list, checks the producer of Work counts and the bucket version,
+and compares every draw's instance, section, first index and vertex count to
+`courtyard_reference.py`. The program and variant IDs are decimal strings.
+Commands without a registered layout have no `inputs` entry. These fields are
+part of the graph diagnostics. Frozen execution packages still contain the
+submission summary and selected Work keys.
+
+Build `origo-rendergraph-execution-tests` and `origo-viewer`. Run the following
+for each supported backend and adapter, using a fresh evidence root. All three
+capacities dispatch one Finalize group. The controlled graph test also swaps two
+equal-size view slots and checks that an invalid layout cannot change submission.
+
+```powershell
+ctest --test-dir $build -C Develop -R '^origo-rendergraph-execution$' --output-on-failure --no-tests=error
+foreach ($capacity in 0, 8, 25) {
+    python -B apps/viewer/tests/run_courtyard_capture.py --viewer $viewer `
+        --backend $backend --adapter $adapter --strict-validation --offscreen-only `
+        --geometry-work "detailed:$capacity" --output "$evidence/$backend-$capacity"
+    if ($LASTEXITCODE) { throw "Courtyard command check failed" }
+}
+```
+
+Omit `--offscreen-only` on a Windows desktop to check both paths together.
+
 Use `--courtyard-shot overview|reverse|reverse-edited` to open one shot. Add
 `--capture-offscreen <image.ppm>` to write a full sRGB PPM without opening a window.
 

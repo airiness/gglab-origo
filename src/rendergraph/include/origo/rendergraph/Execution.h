@@ -141,6 +141,27 @@ namespace origo::rendergraph
         std::span<const ImportedViewBinding> views;
     };
 
+    // Opt in only the push fields needed to explain a command. Offsets refer to the
+    // shader ABI, independent of the order in which a pass supplied its views.
+    enum class PushFieldKind
+    {
+        Uint32,
+        View
+    };
+
+    struct PushField
+    {
+        std::string_view name;
+        uint32_t offsetBytes;
+        PushFieldKind kind;
+    };
+
+    struct ShaderInputLayout
+    {
+        uint64_t programId, variantId;
+        std::span<const PushField> fields;
+    };
+
     // Push views patch indices in the command's push bytes. Frozen constant views register the
     // original descriptors already encoded in the supplied constant slice, in manifest order.
     struct ShaderBindings
@@ -150,6 +171,7 @@ namespace origo::rendergraph
         std::span<const ViewBinding> views;
         std::span<const SamplerBinding> samplers;
         std::optional<FrozenConstantUse> frozenConstants;
+        const ShaderInputLayout* inputLayout = nullptr; // Borrowed only for Draw or Dispatch.
     };
 
     class GraphicsContext
@@ -298,6 +320,36 @@ namespace origo::rendergraph
         std::vector<size_t> accesses;
     };
 
+    struct RecordedView
+    {
+        // Resolve through the recorded command's pass, including both versions for an update.
+        size_t access;
+        rhi::DescriptorKind kind;
+        rhi::BufferRange bytes;
+        uint32_t strideBytes;
+    };
+
+    struct RecordedPushField
+    {
+        std::string name;
+        std::variant<uint32_t, RecordedView> value;
+    };
+
+    struct RecordedShaderInputs
+    {
+        size_t commandIndex;
+        uint64_t programId, variantId;
+        std::vector<RecordedPushField> fields;
+    };
+
+    enum class ShaderInputStatus
+    {
+        NotRequested,
+        Available,
+        InvalidLayout,
+        OutOfMemory
+    };
+
     struct RecordedBarrier
     {
         PlannedBarrier barrier;
@@ -315,13 +367,17 @@ namespace origo::rendergraph
 
     struct GraphRunRecord
     {
-        uint32_t schemaVersion = 4;
+        uint32_t schemaVersion = 5;
         std::vector<PassIndex> passes;
         std::vector<TransientAllocation> allocations;
         std::vector<RecordedBarrier> barriers;
         std::vector<RecordedCapture> captures;
         std::vector<RecordedCommand> commands;
         std::optional<rhi::SyncPoint> point;
+        // Sparse, in command order. An invalid layout or allocation failure drops
+        // this optional evidence for the whole graph without changing execution.
+        ShaderInputStatus inputStatus = ShaderInputStatus::NotRequested;
+        std::vector<RecordedShaderInputs> shaderInputs;
     };
 
     struct SubmittedGraph
@@ -469,6 +525,7 @@ namespace origo::rendergraph
         std::optional<CaptureDiagnostic>* skippedCapture = nullptr;
         TimingRequest* timing = nullptr;
         ExecutionObservation* observation = nullptr;
+        bool captureShaderInputs = false;
     };
 
     using RecordingResult = std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>;

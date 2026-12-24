@@ -65,7 +65,7 @@ namespace origo::render::detail
                         return std::move(recorded);
                     }
                 },
-                work.Record(observation, execution));
+                work.Record(observation, execution, includeGraphDiagnostics));
         }
     }
 
@@ -805,16 +805,16 @@ namespace origo::render::detail
         return std::monostate{};
     }
 
-    SceneGpuStatus SceneGpu::Work::Record(WorkObservation* observation,
-                                          [[maybe_unused]] SceneExecution* execution)
+    SceneGpuStatus SceneGpu::Work::Record(WorkObservation* observation, SceneExecution* execution,
+                                          bool captureShaderInputs)
     {
-        return Record(nullptr, {}, observation, execution);
+        return Record(nullptr, {}, observation, execution, captureShaderInputs);
     }
 
     SceneGpuStatus SceneGpu::Work::Record(rg::CapturePool* pool,
                                           std::span<const rg::CaptureRequest> captures,
-                                          WorkObservation* observation,
-                                          [[maybe_unused]] SceneExecution* execution)
+                                          WorkObservation* observation, SceneExecution* execution,
+                                          bool captureShaderInputs)
     {
         // Capture tokens belong to an already compiled submission, not to a rebuild or a borrowed read.
         if (pool && (!m_Candidate || !m_Plan))
@@ -861,7 +861,8 @@ namespace origo::render::detail
                                  .capturePool = pool,
                                  .captures = captures,
                                  .timing = execution ? execution->timing : nullptr,
-                                 .observation = execution ? &execution->graph : nullptr});
+                                 .observation = execution ? &execution->graph : nullptr,
+                                 .captureShaderInputs = captureShaderInputs});
         if (auto* batch = std::get_if<rg::ExecutionBatch>(&recorded))
         {
             m_Batch.emplace(std::move(*batch));

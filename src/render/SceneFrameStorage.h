@@ -31,8 +31,8 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<rhi::RhiError>
         Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
              rhi::GraphicsPipelineHandle pipeline, const rhi::DrawArguments& arguments,
-             std::span<const std::byte> push,
-             std::span<const rendergraph::ViewBinding> pushViews) const;
+             std::span<const std::byte> push, std::span<const rendergraph::ViewBinding> pushViews,
+             const rendergraph::ShaderInputLayout& layout) const;
 
     private:
         friend class SceneRootBinding;

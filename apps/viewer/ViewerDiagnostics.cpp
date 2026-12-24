@@ -8,6 +8,47 @@ namespace origo::viewer
     {
         using Json = nlohmann::json;
 
+        const char* InputStatus(rendergraph::ShaderInputStatus status)
+        {
+            using enum rendergraph::ShaderInputStatus;
+            switch (status)
+            {
+            case NotRequested:
+                return "not-requested";
+            case Available:
+                return "available";
+            case InvalidLayout:
+                return "invalid-layout";
+            case OutOfMemory:
+                return "out-of-memory";
+            }
+            return "unknown";
+        }
+
+        Json DescribeInputs(const rendergraph::RecordedShaderInputs& inputs)
+        {
+            auto values = Json::object();
+            auto views = Json::object();
+            for (const auto& field : inputs.fields)
+            {
+                if (const auto* value = std::get_if<uint32_t>(&field.value))
+                {
+                    values[field.name] = *value;
+                    continue;
+                }
+                const auto& view = std::get<rendergraph::RecordedView>(field.value);
+                views[field.name] = {{"access", view.access},
+                                     {"kind", view.kind},
+                                     {"offsetBytes", view.bytes.offsetBytes},
+                                     {"sizeBytes", view.bytes.sizeBytes},
+                                     {"strideBytes", view.strideBytes}};
+            }
+            return {{"programId", std::to_string(inputs.programId)},
+                    {"variantId", std::to_string(inputs.variantId)},
+                    {"uint32", std::move(values)},
+                    {"views", std::move(views)}};
+        }
+
         void DescribeStatistics(Json& record, const render::GeometryWorkStatistics& stats)
         {
             record.update({{"observedSequence", stats.observedSequence},
@@ -275,7 +316,19 @@ namespace origo::viewer
             {
                 value["groups"] = *groups;
             }
+            else
+            {
+                const auto& draw = std::get<rhi::DrawArguments>(command.arguments);
+                value["draw"] = {{"firstVertex", draw.firstVertex},
+                                 {"vertexCount", draw.vertexCount},
+                                 {"firstInstance", draw.firstInstance},
+                                 {"instanceCount", draw.instanceCount}};
+            }
             commands.push_back(std::move(value));
+        }
+        for (const auto& inputs : run.shaderInputs)
+        {
+            commands.at(inputs.commandIndex)["inputs"] = DescribeInputs(inputs);
         }
         auto exports = Json::array();
         for (const auto& access : graph.exports)
@@ -283,6 +336,8 @@ namespace origo::viewer
             exports.push_back(describeAccess(access));
         }
         return {{"snapshotSchemaVersion", graph.schemaVersion},
+                {"runSchemaVersion", run.schemaVersion},
+                {"shaderInputs", InputStatus(run.inputStatus)},
                 {"point", run.point ? Json(run.point->GetValue()) : Json(nullptr)},
                 {"resources", std::move(resources)},
                 {"passes", std::move(passes)},

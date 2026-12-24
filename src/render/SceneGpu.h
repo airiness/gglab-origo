@@ -131,7 +131,8 @@ namespace origo::render::detail
             [[nodiscard]] SceneGpuStatus Build(WorkObservation* observation = nullptr,
                                                SceneExecution* execution = nullptr);
             [[nodiscard]] SceneGpuStatus Record(WorkObservation* observation = nullptr,
-                                                SceneExecution* execution = nullptr);
+                                                SceneExecution* execution = nullptr,
+                                                bool captureShaderInputs = false);
             [[nodiscard]] SceneGpuSubmission Submit(bool includeGraphDiagnostics = false,
                                                     SceneExecution* execution = nullptr);
             [[nodiscard]] std::optional<rhi::RhiError> Cancel();
@@ -158,7 +159,8 @@ namespace origo::render::detail
             [[nodiscard]] SceneGpuStatus
             Record(rendergraph::CapturePool* pool,
                    std::span<const rendergraph::CaptureRequest> captures,
-                   WorkObservation* observation = nullptr, SceneExecution* execution = nullptr);
+                   WorkObservation* observation = nullptr, SceneExecution* execution = nullptr,
+                   bool captureShaderInputs = false);
             [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;

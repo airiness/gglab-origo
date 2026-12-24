@@ -57,10 +57,12 @@ namespace origo::render::detail
     SceneRootCommand::Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
                            rhi::GraphicsPipelineHandle pipeline,
                            const rhi::DrawArguments& arguments, std::span<const std::byte> push,
-                           std::span<const rendergraph::ViewBinding> pushViews) const
+                           std::span<const rendergraph::ViewBinding> pushViews,
+                           const rendergraph::ShaderInputLayout& layout) const
     {
-        return context.Draw(color, pipeline, arguments, GetBindings(push, pushViews),
-                            "Draw geometry section");
+        auto bindings = GetBindings(push, pushViews);
+        bindings.inputLayout = &layout;
+        return context.Draw(color, pipeline, arguments, bindings, "Draw geometry section");
     }
 
     SceneRootBinding::SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views)

@@ -189,7 +189,8 @@ namespace origo::rendergraph::detail
         std::variant<ExecutionBatch, rhi::RhiError, CaptureDiagnostic>
         Record(std::span<const ImportBinding> imports, std::span<const PassCallback> callbacks,
                std::span<const CaptureRequest> requests = {}, const RecordPreamble& preamble = {},
-               ExecutionObservation* observation = nullptr, TimingRequest* timing = nullptr)
+               ExecutionObservation* observation = nullptr, TimingRequest* timing = nullptr,
+               bool captureShaderInputs = false)
         {
             if (observation)
             {
@@ -294,6 +295,10 @@ namespace origo::rendergraph::detail
                                                    std::move(storage.slot), storage.layout));
             }
             ExecutionBatch batch(queue);
+            if (captureShaderInputs)
+            {
+                batch.m_Recording->run.inputStatus = ShaderInputStatus::Available;
+            }
             batch.m_Recording->sync = std::move(sync);
             batch.m_Recording->updates =
                 std::get<std::vector<ExecutionBatch::StateUpdate>>(std::move(updates));
@@ -399,6 +404,7 @@ namespace origo::rendergraph::detail
             auto& command = m_Batch->m_Recording->run.commands.emplace_back(
                 RecordedCommand{m_Pass, std::string(name), arguments, {token.m_Access}});
             RecordBindings(command, bindings);
+            RecordShaderInputs(bindings, prepared);
             return {};
         }
 
@@ -435,6 +441,7 @@ namespace origo::rendergraph::detail
             auto& command = m_Batch->m_Recording->run.commands.emplace_back(
                 RecordedCommand{m_Pass, std::string(name), groups, {}});
             RecordBindings(command, bindings);
+            RecordShaderInputs(bindings, prepared);
             return {};
         }
 
@@ -1295,6 +1302,77 @@ namespace origo::rendergraph::detail
             }
         }
 
+        static bool ReadFields(const ShaderBindings& bindings, const PreparedBindings& prepared,
+                               RecordedShaderInputs& inputs)
+        {
+            const auto fields = bindings.inputLayout->fields;
+            if (fields.empty() || fields.size() > prepared.push.size() / sizeof(uint32_t))
+            {
+                return false;
+            }
+            inputs.fields.reserve(fields.size());
+            for (const auto& field : fields)
+            {
+                const auto offset = field.offsetBytes;
+                if (field.name.empty() || offset % sizeof(uint32_t) ||
+                    offset > prepared.push.size() - sizeof(uint32_t) ||
+                    std::ranges::find(inputs.fields, field.name, &RecordedPushField::name) !=
+                        inputs.fields.end())
+                {
+                    return false;
+                }
+                if (field.kind == PushFieldKind::Uint32)
+                {
+                    // Descriptor indices are device-local and never portable scalar evidence.
+                    if (std::ranges::find(prepared.indexOffsets, offset) !=
+                        prepared.indexOffsets.end())
+                    {
+                        return false;
+                    }
+                    uint32_t value;
+                    std::memcpy(&value, prepared.push.data() + offset, sizeof(value));
+                    inputs.fields.push_back({std::string(field.name), value});
+                    continue;
+                }
+                const auto view =
+                    std::ranges::find(bindings.views, offset, &ViewBinding::pushOffsetBytes);
+                if (field.kind != PushFieldKind::View || view == bindings.views.end())
+                {
+                    return false;
+                }
+                inputs.fields.push_back(
+                    {std::string(field.name), RecordedView{view->access.m_Access, view->kind,
+                                                           view->bytes, view->strideBytes}});
+            }
+            return true;
+        }
+
+        void RecordShaderInputs(const ShaderBindings& bindings, const PreparedBindings& prepared)
+        {
+            const auto* layout = bindings.inputLayout;
+            auto& run = m_Batch->m_Recording->run;
+            if (!layout || run.inputStatus != ShaderInputStatus::Available)
+            {
+                return;
+            }
+            try
+            {
+                RecordedShaderInputs inputs{
+                    run.commands.size() - 1, layout->programId, layout->variantId, {}};
+                if (ReadFields(bindings, prepared, inputs))
+                {
+                    run.shaderInputs.push_back(std::move(inputs));
+                    return;
+                }
+                run.inputStatus = ShaderInputStatus::InvalidLayout;
+            }
+            catch (const std::bad_alloc&)
+            {
+                run.inputStatus = ShaderInputStatus::OutOfMemory;
+            }
+            run.shaderInputs.clear();
+        }
+
         void RecordBindings(RecordedCommand& command, const ShaderBindings& bindings)
         {
             if (bindings.constants)
@@ -1717,7 +1795,7 @@ namespace origo::rendergraph
             {
                 return detail::Recorder(plan, device, options.transients, pool, swapchain, image)
                     .Record(imports, callbacks, requests, options.preamble, options.observation,
-                            options.timing);
+                            options.timing, options.captureShaderInputs);
             };
             auto result = record(options.capturePool, options.captures);
             if (auto* error = std::get_if<CaptureDiagnostic>(&result);
