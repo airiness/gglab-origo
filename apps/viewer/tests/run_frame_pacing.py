@@ -34,6 +34,7 @@ def summarize(rows):
     return {"operations": [rows[0]["operation"], rows[-1]["operation"]],
             "sequences": [rows[0]["sequence"], rows[-1]["sequence"]], "count": len(rows),
             "medianNs": statistics.median(intervals), "p95Ns": intervals[math.ceil(.95 * len(rows)) - 1],
+            "maximumNs": intervals[-1],
             "scenes": sum(bool(r["scenePoint"]) for r in rows),
             "outputs": sum(bool(r["outputPoint"]) for r in rows),
             "busyIntervals": sum(r["frameNotReady"] > 0 for r in rows),
@@ -115,11 +116,16 @@ def check(records, fps, vsync=None):
     result = {"device": device, "conditions": surface, "workload": workload,
               "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:]),
               "allIntervals": summarize(rows[1:])}
+    selected = []
     for name, start in (("before", WARMUP), ("moving", MOVING), ("after", STILL)):
-        sample = summarize(rows[start:start + MEMBERS])
+        segment = rows[start:start + MEMBERS]
+        selected.extend(segment)
+        sample = summarize(segment)
         require(sample["count"] == sample["scenes"] == sample["outputs"] == MEMBERS,
                 f"incomplete submission coverage in {name}")
         result[name] = sample
+    # Take one percentile over all fixed members, excluding the transition guards.
+    result["sample"] = summarize(selected)
     return result
 
 

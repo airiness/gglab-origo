@@ -287,7 +287,7 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARG
         origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
         target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py
-            tests/capture_pairs.py tests/check_measurement_lock.py)
+            tests/capture_pairs.py tests/check_measurement_lock.py tests/run_capture_costs.py)
         target_link_libraries(origo-viewer-window-tests PRIVATE origo::profile_inspection origo::graph_profile)
         add_test(NAME origo-viewer-frame-pacing-logs COMMAND "${Python3_EXECUTABLE}" -B -E -S
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_pacing.py")

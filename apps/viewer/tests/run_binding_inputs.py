@@ -1,14 +1,14 @@
 """Verify a relocated test sample after the scene, device and producer have gone away."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
-from viewer_test_support import PREFIX, require
+from viewer_test_support import PREFIX, require, verify_device
 from work_reference import verify_details, verify_projection
 
 
@@ -20,14 +20,41 @@ MAP_BYTES = 32
 
 
 def produce():
-    executable, backend, shaders = sys.argv[1:]
-    result = subprocess.run([executable, backend, shaders, "--bindings"],
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable")
+    parser.add_argument("backend", choices=("vulkan", "d3d12"))
+    parser.add_argument("shaders")
+    parser.add_argument("--adapter")
+    parser.add_argument("--snapshots", type=Path)
+    args = parser.parse_args()
+    command = [args.executable, args.backend, args.shaders, "--bindings"]
+    if args.snapshots:
+        args.snapshots.mkdir(parents=True)
+        command.append(args.snapshots.resolve())
+    if args.adapter is not None:
+        command.extend(("--adapter", args.adapter))
+    result = subprocess.run(command,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     output = result.stdout.decode("utf-8", errors="replace")
     print(output, flush=True)
     result.check_returncode()
-    return [json.loads(line[len(PREFIX):]) for line in output.splitlines()
-            if line.startswith(PREFIX)]
+    records = [json.loads(line[len(PREFIX):]) for line in output.splitlines()
+               if line.startswith(PREFIX)]
+    if args.adapter is not None:
+        device, = (row for row in records if row["event"] == "device")
+        verify_device(device, args.backend, args.adapter)
+    if args.snapshots:
+        expected = {f"{phase}-{i}" for i in SEQUENCES for phase in ("early", "late")}
+        require({p.parent.name for p in args.snapshots.glob("*/manifest.json")} == expected,
+                "missing or unexpected frozen scene packages")
+        for row in (entry for entry in records if entry["event"] == "publication"):
+            for phase in ("early", "late"):
+                package = args.snapshots / f"{phase}-{row['sequence']}"
+                doc = json.loads((package / "execution.json").read_bytes())
+                require(doc["publication"] == {k: str(row[k]) for k in ("scene", "sequence", "revision")}
+                        and doc["primary"]["id"]["point"] == str(row["point"]),
+                        "snapshot differs from the submitted scene")
+    return records
 
 
 def encode(value):

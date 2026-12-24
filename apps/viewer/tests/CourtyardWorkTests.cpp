@@ -12,6 +12,7 @@
 #include <origo/render/test/WorkBudget.h>
 #include <origo/render/test/FixedWorkFixture.h>
 #include <origo/render/test/FrustumReference.h>
+#include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/test/ResultTestSupport.h>
@@ -22,6 +23,8 @@
 #include <format>
 #include <iostream>
 #include <numbers>
+#include <optional>
+#include <string>
 
 namespace
 {
@@ -1422,7 +1425,21 @@ int wmain(int argc, wchar_t** argv)
 try
 {
     using namespace origo;
-    core::Require(argc == 4 || argc == 5, "expected backend and shader paths");
+    std::optional<rhi::AdapterRequest> requested;
+    if (argc >= 6 && std::wstring_view(argv[argc - 2]) == L"--adapter")
+    {
+        std::string id;
+        for (const auto ch : std::wstring_view(argv[argc - 1]))
+        {
+            core::Require(ch <= 0x7f, "expected an ASCII adapter ID");
+            id.push_back(static_cast<char>(ch));
+        }
+        requested = rhi::ParseAdapterRequest(id);
+        core::Require(requested.has_value(), "expected a UUID or luid:<16 hex digits>");
+        argc -= 2;
+    }
+    core::Require((argc == 4 || argc == 5) && std::wstring_view(argv[argc - 1]) != L"--adapter",
+                  "expected backend and shader paths, optionally followed by --adapter <id>");
     const std::wstring_view task = argv[3];
     const bool cost = task == L"--cost" || task == L"--check-cost";
     core::Require(argc == 4 || task == L"--bindings" || cost,
@@ -1432,12 +1449,30 @@ try
     auto instance = rhi::tests::Take(rhi::Instance::Create(
         {backend == L"vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
     const rhi::BindlessDesc bindless{256, 8};
-    auto selection =
-        rhi::SelectAdapters(rhi::tests::Take(instance.EnumerateAdapters({.bindless = bindless})));
+    auto selection = rhi::SelectAdapters(
+        rhi::tests::Take(instance.EnumerateAdapters({.bindless = bindless})), requested);
+    // The normal preference order can try several devices with a common UUID.
+    // A measurement must identify exactly one physical adapter, even before filtering.
+    if (requested && std::holds_alternative<rhi::AdapterUuid>(*requested))
+    {
+        const auto& uuid = std::get<rhi::AdapterUuid>(*requested);
+        core::Require(std::ranges::count_if(selection.candidates, [&](const auto& candidate)
+                                            { return candidate.adapter.deviceUuid == uuid; }) == 1,
+                      "expected a unique adapter UUID");
+    }
     auto device = rhi::tests::Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
         selection, "courtyard work", [&](const rhi::AdapterId& adapter)
         { return instance.CreateDevice(adapter, {.bindless = bindless}); }));
-    std::cout << device.GetAdapterInfo().name << '\n';
+    if (requested)
+    {
+        viewer::Emit({{"event", "device"},
+                      {"backend", backend == L"vulkan" ? "vulkan" : "d3d12"},
+                      {"adapter", viewer::DescribeAdapter(device.GetAdapterInfo())}});
+    }
+    else
+    {
+        std::cout << device.GetAdapterInfo().name << '\n';
+    }
     if (cost)
     {
         core::Require(argc == 5, "expected scene cost mode");

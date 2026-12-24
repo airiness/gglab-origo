@@ -3,6 +3,7 @@
 import unittest
 
 import run_frame_pacing as pacing
+from run_capture_costs import scene_result
 from capture_pairs import compare
 
 
@@ -65,13 +66,45 @@ class CapturePairTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 compare(self.rows[:-1] + [dict(self.rows[-1], **changed)], "ns", 2)
 
+    def test_scene_cost_requires_actual_adapter_coverage_and_commands(self):
+        adapter = "luid:0100000000000000"
+        device = ('ORIGO_VIEWER {"event":"device","backend":"vulkan",'
+                  '"adapter":{"luid":"' + adapter + '"}}\n')
+        once = device + "Scene cost 900 10 900 920 900 2 7 43 4 20 300"
+        self.assertEqual(scene_result(once, "vulkan", adapter, "once", True)["metricNs"], 1)
+        for bad in (once.replace(adapter, "luid:0000000000000000"), once.replace("920 900", "920 899"),
+                    once.replace("2 7", "0 7"), once.replace("43 4", "43 2"),
+                    once.replace("10 900", "901 900"), once + "\n" + once):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scene_result(bad, "vulkan", adapter, "once", True)
+        with self.assertRaises(ValueError):
+            scene_result(once, "vulkan", adapter, "once", False)
+        with self.assertRaises(ValueError):
+            scene_result(once, "vulkan", adapter, "copy", True)
+
 
 class FramePacingTests(unittest.TestCase):
     def test_complete_samples(self):
         result = pacing.check(history(), "uncapped", "off")
+        self.assertEqual(result["sample"]["count"], 360)
         for name in ("before", "moving", "after"):
             sample = result[name]
             self.assertEqual((sample["count"], sample["scenes"], sample["outputs"]), (120, 120, 120))
+
+    def test_combined_window_tail_excludes_guards(self):
+        records = history()
+        rows = [r for r in records if r["event"] == "window-profile"]
+        # Ten slower members change one segment's P95, but not the combined P95.
+        for i in range(pacing.MOVING, pacing.MOVING + 10):
+            rows[i]["hostIntervalNs"] = 2000
+        rows[pacing.MOVING - 1]["hostIntervalNs"] = 9000
+        for previous, row in zip(rows, rows[1:]):
+            row["hostStartNs"] = previous["hostStartNs"] + row["hostIntervalNs"]
+        result = pacing.check(records, "uncapped", "off")
+        self.assertEqual(result["moving"]["p95Ns"], 2000)
+        self.assertEqual(result["sample"]["p95Ns"], 1000)
+        self.assertEqual(result["sample"]["maximumNs"], 2000)
+        self.assertEqual(result["allIntervals"]["maximumNs"], 9000)
 
     def test_consistently_wrong_points_are_not_submission_evidence(self):
         records = history()

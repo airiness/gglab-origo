@@ -176,6 +176,12 @@ def check(root, tool, reader, producer, *options):
         for path in packages:
             if path.is_dir():
                 shutil.copytree(path, source / path.name)
+    elif mode == "--recorded-scene":
+        # The same twelve originals must survive all destructive reader tests.
+        for phase in ("early", "late"):
+            for sequence in range(1, 7):
+                name = f"{phase}-{sequence}"
+                shutil.copytree(producer / name, source / name)
     elif mode == "--graph":
         command = [producer, Path(options[1]).resolve(), "--snapshots", source, "--backend", options[2]]
         result = subprocess.run(command, cwd=source, stdout=subprocess.PIPE)
@@ -234,7 +240,7 @@ def check(root, tool, reader, producer, *options):
             check_graph(moved, read, reject, log, profiled)
         return
 
-    if mode == "--scene":
+    if mode in ("--scene", "--recorded-scene"):
         def package(sequence):
             return moved / f"late-{sequence}"
 
@@ -253,10 +259,13 @@ def check(root, tool, reader, producer, *options):
                     "override coverage leaked across a missing edit")
 
         reports = []
+        runs = set()
         for sequence in range(1, 7):
             first = read(moved / f"early-{sequence}")
             last = read(package(sequence))
             a, b = first["execution"], last["execution"]
+            runs.add(b["primary"]["id"]["run"])
+            require(len(runs) == 1, "scene packages belong to different runs")
             s, t = a["scene"], b["scene"]
             require(first["profile"] == last["profile"] == "execution-snapshot/2"
                     and a["schema"] == b["schema"] == "origo.execution/2"

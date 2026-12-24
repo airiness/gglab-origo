@@ -297,13 +297,24 @@ cmake --build $build --config Develop --target origo-viewer-work-tests origo-cap
 ctest --test-dir $build -C Develop -V --no-tests=error -R '^origo-capture-snapshot-scene-(vulkan|d3d12)$'
 ```
 
-To retain the packages, set `$output` to a fresh directory and `$backend` to
-`vulkan` or `d3d12`. Use the same validation environment as for the other GPU checks.
+For an explicit device, append `--adapter $adapter` to a work-test invocation,
+including `--bindings`, `--cost` and `--check-cost`. Use a LUID from the current
+boot or a unique Vulkan UUID. The test emits the created device as a Viewer
+event and fails if the requested adapter cannot run the test. An unqualified
+CTest run can still pick a different device.
+
+To retain and review the same twelve packages, use a fresh output directory,
+the validation environment for the backend, and a Release reader build in `$io`.
+The producer checks the original submission points and the independent sample.
+The reader tests use disposable copies and reject mixed runs.
 
 ```powershell
-New-Item -ItemType Directory -Path $output -ErrorAction Stop | Out-Null
-& "$build/Develop/origo-viewer-work-tests.exe" $backend "$build/Develop/shaders/SceneShaders" --bindings $output
-python -I -S -B "$build/capture-reader.pyz" "$output/late-3" --override-history "$output/late-4" "$output/late-5" "$output/late-6"
+python -B apps/viewer/tests/run_binding_inputs.py "$build/Develop/origo-viewer-work-tests.exe" `
+    $backend "$build/Develop/shaders/SceneShaders" --adapter $adapter --snapshots $output
+if ($LASTEXITCODE) { throw "Binding input check failed" }
+python -I -S -B src/devtools/capture/tests/check_snapshot.py "$io/Release/origo-capture.exe" `
+    "$io/capture-reader.pyz" $output --recorded-scene
+if ($LASTEXITCODE) { throw "Scene snapshot review failed" }
 ```
 
 ## Courtyard image baseline and acceptance
@@ -441,6 +452,47 @@ foreach ($backend in "vulkan", "d3d12") {
 
 ## Capture cost comparisons
 
+Use `run_capture_costs.py` for a reproducible comparison on a Windows desktop.
+Supply the same source tree and matching CMake settings for both builds.
+`$build` enables Capture, Capture IO, profiling and the Viewer window.
+`$removed` differs only in disabling the two Capture options. Build the same
+configuration and shader deployment. The script checks settings, the selected
+device, binary and shader hashes, command coverage and all planned members.
+Keep the display topology and power policy fixed and record them separately.
+
+| Case | Control | Comparison | Limit unit |
+|---|---|---|---|
+| offscreen | Capture compiled out | runtime off, same Detailed workload | percent |
+| window | Capture compiled out | runtime off, fixed 60 Hz FIFO | ns |
+| index | runtime off | index and submission diagnostics | ns |
+| panel | index and diagnostics | open investigation panel | ns |
+| graph | plain Detailed | record every scene graph | percent |
+| copy | record every scene graph | also read both count headers | percent |
+| once | plain Detailed | record and copy once in 900 scenes | percent |
+
+Run `check` in Develop with the validation layers installed, then calibrate
+and measure with validation off. Use a new directory per phase. The example
+uses ten blocks and a 5% investigation threshold. Choose both for the device
+and workload before measurement. Use `--config Release` for Release timing.
+The threshold is recorded for review. A successful run means the comparison
+is complete, without making a budget claim.
+
+```powershell
+$common = @("--case", "copy", "--backend", $backend, "--adapter", $adapter,
+            "--build", $build, "--removed", $removed)
+foreach ($phase in "check", "calibrate", "measure") {
+    python -B apps/viewer/tests/run_capture_costs.py @common --phase $phase `
+        --blocks 10 --limit 5 --output "$out/$phase"
+    if ($LASTEXITCODE) { throw "Capture comparison stopped in $phase" }
+}
+```
+
+`plan.json` records both modes and their order. The first timed phase repeats
+one mode. Each process writes a numbered JSON record beside its native log
+or window directory. Recompute `result.json` from those records in index order
+with `capture_pairs.compare(rows, "metricNs", blocks)`. Keep aborted attempts
+separate and preserve all slow runs.
+
 For a window comparison use the same [device arguments](#window-frame-pacing), `--window-fps 60 --vsync on`
 and a new output directory per process. Run each mode with `--validate` first,
 then omit it for timing. Use the normal pacing command below for the control,
@@ -464,7 +516,7 @@ if ($LASTEXITCODE) { throw "Measurement lock failed" }
 
 For a scene-only comparison, use the Develop work test and the scene shaders
 from the same deployment. Run each process separately on the same adapter.
-Check the adapter printed by the test. Use strict backend validation with
+Pin the requested device and check the emitted device identity. Use strict backend validation with
 `--check-cost` before timing. Disable validation and debugger injection for
 `--cost`. The mode only controls traversal of the recorded graph to count commands,
 barriers and resources. Set the validation environment separately, as in
@@ -473,8 +525,8 @@ barriers and resources. Set the validation environment separately, as in
 
 ```powershell
 $bin = "$build/Develop"
-& "$bin/origo-viewer-work-tests.exe" $backend "$bin/shaders/SceneShaders" --check-cost copy
-& "$bin/origo-viewer-work-tests.exe" $backend "$bin/shaders/SceneShaders" --cost copy
+& "$bin/origo-viewer-work-tests.exe" $backend "$bin/shaders/SceneShaders" --check-cost copy --adapter $adapter
+& "$bin/origo-viewer-work-tests.exe" $backend "$bin/shaders/SceneShaders" --cost copy --adapter $adapter
 ```
 
 Use `base`, `graph`, `copy` and `once` for plain Detailed, every graph,
