@@ -160,6 +160,13 @@ namespace origo::viewer
                 {
                     options.view.captureSubmissions = true;
                 }
+#if ORIGO_VIEWER_LIVE
+                else if (arg == "--capture-live")
+                {
+                    core::Require(!options.view.captureLive, "expected one --capture-live");
+                    options.view.captureLive = true;
+                }
+#endif
 #endif
                 else if (arg == "--geometry-work")
                 {
@@ -344,6 +351,12 @@ namespace origo::viewer
             core::Require(!options.view.captureSubmissions ||
                               (!options.action && options.view.displayMeasurement.empty()),
                           "--capture-submissions requires a window outside display measurement");
+#if ORIGO_VIEWER_LIVE
+            core::Require(
+                !options.view.captureLive ||
+                    (options.view.captureSubmissions && !options.view.shot),
+                "--capture-live requires --capture-submissions and an interactive window");
+#endif
             if (options.view.captureWorkOnce || options.view.captureWorkReady)
             {
                 options.view.captureWorkReady = true;
@@ -461,6 +474,9 @@ namespace origo::viewer
                        "       --window-diagnostics logs window controls and submissions\n"
 #if ORIGO_VIEWER_CAPTURE
                        "       --capture-submissions correlates existing window evidence\n"
+#if ORIGO_VIEWER_LIVE
+                       "       --capture-live shares read-only summaries with this Windows logon\n"
+#endif
                        "       --capture-work-ready preloads Detailed for future panel requests\n"
                        "       --capture-work-once <attempt> requests Detailed once on a "
                        "Statistics window\n"

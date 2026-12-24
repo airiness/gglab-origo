@@ -78,6 +78,15 @@ else()
         SceneEvidence.cpp SceneEvidence.h)
     list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE=0)
 endif()
+set(liveSources LiveCapture.h LiveCapture.cpp Win32LiveCapture.cpp)
+if(WIN32 AND ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
+    target_sources(origo-viewer-runtime PRIVATE ${liveSources} "${PROJECT_SOURCE_DIR}/tools/capture/live.py")
+    target_link_libraries(origo-viewer-runtime PRIVATE advapi32)
+    list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_LIVE=1)
+else()
+    origo_exclude_sources(${liveSources})
+    list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_LIVE=0)
+endif()
 target_compile_definitions(origo-viewer-runtime PRIVATE ${viewerProfilingDefinitions})
 add_library(origo::viewer ALIAS origo-viewer-runtime)
 target_sources(origo-viewer-runtime PUBLIC
@@ -334,6 +343,29 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo_profiler_panel AND PROJECT_IS_TOP_
     origo_source_tree(origo-measurement-review .)
 else()
     origo_exclude_sources(tests/ReviewMeasurement.cpp)
+endif()
+
+if(WIN32 AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE AND PROJECT_IS_TOP_LEVEL
+    AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-viewer-live-tests tests/LiveCaptureTests.cpp tests/check_live.py
+        tests/check_live_window.py)
+    target_compile_definitions(origo-viewer-live-tests PRIVATE ${viewerProfilingDefinitions})
+    target_link_libraries(origo-viewer-live-tests PRIVATE origo::viewer origo::graph_capture
+        origo::render_session nlohmann_json::nlohmann_json)
+    if(TARGET origo_profile_projection)
+        target_link_libraries(origo-viewer-live-tests PRIVATE origo::profile_projection)
+    endif()
+    origo_set_msvc_options(origo-viewer-live-tests)
+    set_property(TARGET origo-viewer-live-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-live-tests .)
+    add_test(NAME origo-viewer-live-evidence COMMAND origo-viewer-live-tests)
+    add_test(NAME origo-viewer-live-pipe COMMAND "${Python3_EXECUTABLE}" -B -I -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_live.py" "$<TARGET_FILE:origo-viewer-live-tests>"
+        "${PROJECT_SOURCE_DIR}/tools/capture/live.py")
+    set_tests_properties(origo-viewer-live-evidence PROPERTIES LABELS "core;viewer;capture" TIMEOUT 15)
+    set_tests_properties(origo-viewer-live-pipe PROPERTIES LABELS "extended;viewer;capture" TIMEOUT 45)
+else()
+    origo_exclude_sources(tests/LiveCaptureTests.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)

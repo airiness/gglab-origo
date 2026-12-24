@@ -35,6 +35,7 @@ namespace origo::viewer
         BeginOperation(app::FrameTime start, const WindowConditions& conditions,
                        WindowTiming& timing, bool probesPending);
         [[nodiscard]] bool Measuring() const { return m_Measurement.Active(); }
+        [[nodiscard]] bool MeasurementStarting() const { return m_Measurement.Starting(); }
         [[nodiscard]] bool Collecting() const { return m_Measurement.Collecting(); }
         [[nodiscard]] std::optional<app::FrameTime> Deadline() const
         {

@@ -165,6 +165,31 @@ python -I -B -S "$build/capture-reader.pyz" "$dir/timing-b"
 The [archive checks](../../../src/devtools/capture/README.md#hold-and-freeze)
 also cover nonempty ranges, independent graphs, relocation and tampered origins.
 
+## Live submission queries
+
+Build the Windows Viewer with Capture and testing enabled. Test the read model and
+real cross-process pipe independently of the GPU. The pipe test runs the production
+client against a host with a small real index and controls the fixture over stdin.
+
+```powershell
+cmake --build $build --config Develop --target origo-viewer origo-viewer-live-tests origo-viewer-window-arguments-tests
+ctest --test-dir $build -C Develop -R '^origo-viewer-(live-.*|window-arguments)$' --no-tests=error --output-on-failure
+```
+
+For a desktop check, use an explicit adapter and a fresh output directory. Repeat
+for Vulkan and D3D12. Include `--measurement` with Profiling enabled. Omit it for
+the build with Profiling and Capture IO disabled.
+
+```powershell
+python -B apps/viewer/tests/check_live_window.py "$build/Develop/origo-viewer.exe" --backend $api --adapter $adapter --output $fresh --measurement
+```
+
+The driver compares 500 complete scene/output pairs with and without live sharing.
+It checks discovery, lookup, eviction, minimized reads, the native receipt and
+revocation. The measurement check requires status-only access, 300 joint members
+after two warm-up submissions and resumed access afterwards. Preserve both native
+logs and the client replies. These checks verify coverage and ordering, not latency.
+
 ## Investigation panel
 
 Use a Windows desktop, a Develop build with the Viewer window and both Capture

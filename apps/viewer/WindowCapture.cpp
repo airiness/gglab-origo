@@ -705,28 +705,28 @@ namespace origo::viewer
         ++m_Rejected;
     }
 
+    Json DescribeSubmission(const capture::Submission& row)
+    {
+        const auto& origin = *row.publication;
+        return {{"event", "submission-evidence"},
+                {"run", row.primary.id.run},
+                {"operation", row.primary.id.operation},
+                {"queue", "graphics"},
+                {"scene", origin.scene},
+                {"revision", origin.revision},
+                {"sequence", origin.sequence},
+                {"colorRevision", row.colorRevision},
+                {"primary", Describe(row.primary)},
+                {"acquire", AcquireName(row)},
+                {"output", row.output ? Describe(*row.output) : Json(nullptr)},
+                {"presentation", PresentationName(row.presentation)},
+                {"work", DeliveryName(row.work)},
+                {"requested", row.counts ? Json(row.counts->requested) : Json(nullptr)},
+                {"effective", row.counts ? Json(row.counts->effective) : Json(nullptr)}};
+    }
+
     namespace
     {
-        Json Describe(const capture::Submission& row)
-        {
-            const auto& origin = *row.publication;
-            return {{"event", "submission-evidence"},
-                    {"run", row.primary.id.run},
-                    {"operation", row.primary.id.operation},
-                    {"queue", "graphics"},
-                    {"scene", origin.scene},
-                    {"revision", origin.revision},
-                    {"sequence", origin.sequence},
-                    {"colorRevision", row.colorRevision},
-                    {"primary", Describe(row.primary)},
-                    {"acquire", AcquireName(row)},
-                    {"output", row.output ? Describe(*row.output) : Json(nullptr)},
-                    {"presentation", PresentationName(row.presentation)},
-                    {"work", DeliveryName(row.work)},
-                    {"requested", row.counts ? Json(row.counts->requested) : Json(nullptr)},
-                    {"effective", row.counts ? Json(row.counts->effective) : Json(nullptr)}};
-        }
-
         Json DescribeHistory(const capture::EvidenceIndex& history)
         {
             const auto head = history.Head();
@@ -740,7 +740,7 @@ namespace origo::viewer
                 for (const auto& row : std::span{batch}.first(page.written))
                 {
                     const auto& id = row.submission.primary.id;
-                    Json item = {{"evidence", Describe(row.submission)},
+                    Json item = {{"evidence", DescribeSubmission(row.submission)},
                                  {"profile", nullptr},
                                  {"list", nullptr}};
                     if (row.profile)
@@ -797,7 +797,7 @@ namespace origo::viewer
             [&](const Record& row)
             {
                 pending += row.Pending();
-                Emit(Describe(row));
+                Emit(DescribeSubmission(row));
             },
             closing);
         if (m_Once && !m_Reported && (closing || m_Once->State() == capture::BatchState::Released))

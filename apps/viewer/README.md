@@ -78,6 +78,54 @@ counts and durations are null. Use `--window-diagnostics` alongside it to compar
 the original receipts. See [submission checks](tests/README.md#submission-evidence).
 Offscreen runs and display measurements reject this option.
 
+### Read a running Viewer
+
+On Windows, explicitly add `--capture-live` to an interactive `--capture-submissions`
+run to share read-only summaries with processes in your Windows logon. This grants
+access to **all eligible local processes in that logon**. Leave it off for private
+work. No Profiler, archive writer or MCP service is required.
+
+```powershell
+& "$build/Develop/origo-viewer.exe" --backend vulkan --capture-submissions --capture-live
+```
+
+From a second terminal at the checkout root, use Windows CPython and select the
+exact endpoint printed by the Viewer or returned by `list`. Keep the same endpoint
+and the two primary IDs to revisit a submission.
+
+```powershell
+$client = "tools/capture/live.py"
+python -B -I -S $client list
+$endpoint = Read-Host "Viewer endpoint"
+python -B -I -S $client status $endpoint
+$reply = python -B -I -S $client --json latest $endpoint | ConvertFrom-Json
+if ($reply.status -eq "ok") {
+    python -B -I -S $client --json show $endpoint $reply.evidence.operation $reply.evidence.primary.submission
+}
+```
+
+The client checks the server PID and Windows session. The local named pipe restricts
+opening to the logon SID and checks the peer's user and Windows session before replying.
+Endpoint names are public routing information. Discovery verifies candidates individually
+and never switches to another Viewer. The service accepts one request per connection,
+with a 256-byte request, a 4 KiB reply limit, a 500 ms peer I/O timeout and at least
+50 ms between connections. A busy or closed endpoint can be unavailable.
+
+The `origo.viewer-live/1` response identifies the Viewer, backend, build, Run and device
+generation. `latest` and `show` read one primary scene submission with its related
+output, presentation, Work counts and timings at the published cutoff. Pending or absent
+observations retain their original state. Only the last 64 indexed rows are shared.
+An expired range has unknown coverage. A lookup never follows a recycled slot, changes
+selection, starts an observation or exports data.
+
+An interactive measurement restricts the endpoint to `status` from the pending start
+through collection. **Stop sharing** withdraws the endpoint for this Viewer run.
+Closing the Viewer also withdraws it. Already delivered data stays with its reader.
+Exit codes are 0 for success, 1 for unavailable transport, 2 for invalid input or
+reply, 3 for access denied or measurement restrictions, 4 for expired coverage,
+5 for no match and 6 for a stale or mismatched identity.
+See [live checks](tests/README.md#live-submission-queries).
+
 ### Investigate a submission
 
 Open **Investigate** in a window started with `--capture-submissions`. Enter a scene

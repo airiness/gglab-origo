@@ -6,6 +6,7 @@
 #include <origo/capture/EvidenceIndex.h>
 #include <origo/capture/WorkObservation.h>
 #include <origo/rhi/Swapchain.h>
+#include <nlohmann/json_fwd.hpp>
 #if ORIGO_VIEWER_PROFILING
 #include <origo/app/ProfileProjection.h>
 #endif
@@ -16,6 +17,7 @@ namespace origo::viewer
     const char* DeliveryName(capture::Delivery state);
     const char* PresentationName(capture::Presentation state);
     const char* AcquireName(const capture::Submission& row);
+    [[nodiscard]] nlohmann::json DescribeSubmission(const capture::Submission& row);
 
     // In-flight records survive rolling index eviction. No native receipt enters the index.
     class WindowCapture

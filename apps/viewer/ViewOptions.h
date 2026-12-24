@@ -21,6 +21,9 @@ namespace origo::viewer
         bool diagnostics = false;
 #if ORIGO_VIEWER_CAPTURE
         bool captureSubmissions = false;
+#if ORIGO_VIEWER_LIVE
+        bool captureLive = false;
+#endif
         bool captureWorkReady = false;
         uint64_t captureWorkOnce = 0;
 #endif

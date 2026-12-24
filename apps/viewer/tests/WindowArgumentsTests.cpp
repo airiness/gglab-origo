@@ -30,6 +30,12 @@ try
 {
     Check({"viewer"}, true);
     Check({"viewer", "--capture-submissions"}, ORIGO_VIEWER_CAPTURE);
+    Check({"viewer", "--capture-live"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live"}, ORIGO_VIEWER_LIVE);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--offscreen-check"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--measure-display", "hidden"},
+          false);
     Check({"viewer", "--capture-submissions", "--geometry-work", "auto", "--capture-work-ready"},
           ORIGO_VIEWER_CAPTURE);
     Check({"viewer", "--geometry-work", "auto", "--capture-work-ready"}, false);

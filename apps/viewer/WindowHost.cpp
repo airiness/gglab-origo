@@ -9,6 +9,9 @@
 #include "WindowDiagnostics.h"
 #include "WindowOutput.h"
 #include "WindowSchedule.h"
+#if ORIGO_VIEWER_LIVE
+#include "LiveCapture.h"
+#endif
 #if ORIGO_VIEWER_CAPTURE
 #include "Investigation.h"
 #include "WindowCapture.h"
@@ -163,6 +166,14 @@ namespace origo::viewer
                 }
                 m_Output.SetCapture(m_Capture.get());
                 m_History.SetCapture(m_Capture.get());
+#if ORIGO_VIEWER_LIVE
+                if (options.captureLive)
+                {
+                    m_Live.emplace(m_Capture->History(),
+                                   presentation.deviceInfo.at("backend").get<std::string>());
+                    Emit({{"event", "live-capture"}, {"endpoint", m_Live->Endpoint()}});
+                }
+#endif
 #endif
             }
 
@@ -180,6 +191,18 @@ namespace origo::viewer
                     while (Pump())
                     {
                         Tick();
+#if ORIGO_VIEWER_LIVE
+                        // Publish after the last poll, including a tick that puts the host
+                        // to sleep. A queued measurement starts on the next operation.
+                        if (m_Live)
+                        {
+                            bool restricted = MeasurementLocked();
+#if ORIGO_VIEWER_PROFILING
+                            restricted |= m_Profiler.MeasurementStarting();
+#endif
+                            m_Live->Publish(m_Capture->History(), restricted);
+                        }
+#endif
 #if ORIGO_VIEWER_PROFILING
                         if (m_Profiler.DisplayDone())
                         {
@@ -207,6 +230,10 @@ namespace origo::viewer
                     m_Profiler.FinishAttempt(profiling::Presentation::Failed);
 #endif
                 }
+#if ORIGO_VIEWER_LIVE
+                // Withdraw access before draining submissions, including exceptional shutdown.
+                m_Live.reset();
+#endif
                 Close(failure);
 #if ORIGO_VIEWER_CAPTURE
                 ReportCapture(true);
@@ -1037,6 +1064,24 @@ namespace origo::viewer
                 }
                 ReportControl(m_Diagnostics, "Profiler");
 #endif
+#if ORIGO_VIEWER_LIVE
+                if (m_Live && m_Live->Active())
+                {
+                    if (ImGui::SmallButton("Stop sharing"))
+                    {
+                        m_Live->Revoke();
+                    }
+                    ReportControl(m_Diagnostics, "Stop sharing");
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(MeasurementLocked() ? "Live: status only"
+                                                               : "Live: read-only submissions");
+                    if (const auto peer = m_Live->Peer())
+                    {
+                        ImGui::SameLine();
+                        ImGui::Text("PID %u", peer);
+                    }
+                }
+#endif
 #if ORIGO_VIEWER_CAPTURE
                 const devtools::ProfileInspection* inspection = nullptr;
 #if ORIGO_VIEWER_PROFILING
@@ -1465,6 +1510,9 @@ namespace origo::viewer
             std::unique_ptr<WindowCapture> m_Capture;
             std::optional<render::SceneOverrideEdit> m_PendingOverride;
             std::optional<Investigation> m_Investigation;
+#if ORIGO_VIEWER_LIVE
+            std::optional<LiveCapture> m_Live;
+#endif
 #endif
             WindowOutput m_Output;
             bool m_Diagnostics;
