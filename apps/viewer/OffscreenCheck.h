@@ -16,6 +16,14 @@ namespace origo::rhi
 
 namespace origo::viewer
 {
+    struct OffscreenReceipts;
+
+    // Retry the same view only after the previous operation releases its pending cancellation.
+    render::SceneViewReceipt SubmitOffscreenView(render::SceneSession& session, rhi::Queue& queue,
+                                                 const render::SceneViewRequest& request,
+                                                 WorkHistory* history, OffscreenReceipts* receipts,
+                                                 uint64_t step);
+
     struct BenchmarkOptions
     {
         uint32_t warmup;
@@ -33,8 +41,10 @@ namespace origo::viewer
     void RunWorldCheck(rhi::Device& device, const render::SceneShaderArtifacts& shaders);
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          const WorkOptions& options, DetailedExport* detailed);
+                          const WorkOptions& options, DetailedExport* detailed,
+                          OffscreenReceipts* receipts);
     void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                             CourtyardShot shot, const BenchmarkOptions& benchmark,
-                            const WorkOptions& options, const nlohmann::json& deviceInfo);
+                            const WorkOptions& options, const nlohmann::json& deviceInfo,
+                            OffscreenReceipts* receipts);
 }

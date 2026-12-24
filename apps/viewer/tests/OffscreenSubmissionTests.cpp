@@ -1,4 +1,10 @@
+#include "../OffscreenCheck.h"
+#include "../OffscreenReceipts.h"
 #include "../OffscreenSubmission.h"
+#include "../OrbitCamera.h"
+#include "../SceneShaders.h"
+#include "../ViewerError.h"
+#include "../ViewerScene.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/test/ResultTestSupport.h>
@@ -61,6 +67,48 @@ namespace
         }
     };
 
+    void CheckRetry(const std::filesystem::path& directory)
+    {
+        using namespace viewer;
+        rhi::test::TestDevice gpu{rhi::BindlessDesc{256, 8}, false, kViewerGeometryStorageBytes};
+        const auto shaders = SceneShaders::Load(directory, true);
+        auto scene = ViewerScene::CreateCourtyardForShot(CourtyardShot::Reverse);
+        auto session = viewer::Take(render::SceneSession::Create(gpu.GetDevice(), scene.GetScene(),
+                                                                 shaders.GetArtifacts(),
+                                                                 kViewerGeometryStorageBytes));
+        auto view =
+            OrbitCamera::ForCourtyardShot(CourtyardShot::Reverse).GetView(kCourtyardShotExtent);
+        view.directionalLight = kCourtyardLight;
+        OffscreenReceipts receipts(2);
+        const auto publish = [&](uint64_t step)
+        {
+            const auto frame = SubmitOffscreenView(*session, gpu.GetDevice().GetGraphicsQueue(),
+                                                   {.view = view}, nullptr, &receipts, step);
+            Require(frame.publication.sequence == step, "A rejected graph advanced the scene");
+            gpu.Complete(frame.publication.point);
+        };
+        publish(1);
+        gpu.RejectNextSubmit();
+        publish(2);
+        Require(receipts.attempts.size() == 3 && gpu.GetSubmitAttempts() == 3,
+                "Wrong attempt count");
+        const auto& first = receipts.attempts[0];
+        const auto& rejected = receipts.attempts[1];
+        const auto& accepted = receipts.attempts[2];
+        Require(first.sequence == 1 && rejected.step == 2 && accepted.step == 2 &&
+                    rejected.operation != accepted.operation && rejected.settled &&
+                    rejected.error == render::SceneSessionErrorKind::Retry &&
+                    rejected.primary.status == rg::ExecutionStatus::NotEnqueued &&
+                    !rejected.primary.point && !rejected.sequence && !rejected.output.point &&
+                    accepted.primary.status == rg::ExecutionStatus::Submitted &&
+                    accepted.primary.key.graph != rejected.primary.key.graph &&
+                    first.revision == accepted.revision && accepted.sequence == 2 &&
+                    accepted.point == first.point + 1,
+                "A retry must keep its logical input and use a fresh execution");
+        Require(session->Close().canDestroy && !gpu.HasBackendViolations(), "Unsettled retry");
+        receipts.Write();
+    }
+
     void CheckCancellation(bool timeout, bool loseDevice)
     {
         rhi::test::TestDevice fixture;
@@ -122,6 +170,11 @@ namespace
 int main(int argc, char** argv)
 try
 {
+    if (argc == 3 && std::string_view(argv[1]) == "--retry")
+    {
+        CheckRetry(argv[2]);
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--timeout")
     {
         CheckCancellation(true, false);

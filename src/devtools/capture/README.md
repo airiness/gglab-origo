@@ -280,13 +280,13 @@ validation or a deployed D3D12 debug layer. An optional `--environment FILE`
 is checked against the resolved plan. Use the bundle and relative file layout
 from one trusted build. Its inventory pins the checker, reader, executable,
 Composite shader and applicable SDK files by SHA-256. The runner checks the
-actual device, build, binding and runtime from the child process. Only the
-two registered offscreen hosts can launch. The Viewer recipes remain check-only.
+actual device, build, binding and runtime from the child process. Only
+deployed, registered cases can launch. Viewer cases use the offscreen host.
 
 Use a new `--output` path outside prior runs and archives. The tool claims it
 exclusively, copies the inputs, saves `check.json` and replaces a running
 `replay.json` with the final `origo.replay-result/1` report. Exit 0 requires
-the host checks and both archive readers to pass. On failure inspect `stage`,
+the host and case checks to pass. Both readers verify each required package. On failure inspect `stage`,
 `error`, the native log and any submitted prefix. A failure before host startup
 has no Run. A failed device selection has a Run and no submissions. A failed
 export can retain real submissions and partial files. Retry into a new directory.
@@ -299,6 +299,56 @@ export can retain real submissions and partial files. Retry into a new directory
   settled snapshots share the same primary and optional output identities.
   Only Quadrants has an output. Two primary submissions advance the recipe.
   The Composite submission has a separate point and imports the first color.
+
+### Viewer replay
+
+In the same build, enable `ORIGO_BUILD_VIEWER` and `ORIGO_BUILD_RENDER`.
+The window is optional. Enable both `ORIGO_BUILD_PROFILING` and
+`ORIGO_ENABLE_PROFILING` for the fixed measurement. Deploy the matching Scene
+shaders with the Viewer. The runner checks the three Work programs and the six
+base programs. Detailed additionally requires all four verification programs.
+It accepts the device the Viewer actually opened only if the adapter, backend,
+configuration, binding and runtime checks pass.
+
+The following PowerShell 7 commands use a Develop build with both backends.
+Select an explicit lowercase adapter from the listing. Each invocation needs
+a new destination. Add `--strict-validation` for native diagnostics.
+
+```powershell
+$b = "build/windows-vs2026-x64"
+cmake --build $b --config Develop --target origo-capture-replay
+& "$b/Develop/origo-viewer.exe" --list-adapters --backend vulkan
+$adapter = Read-Host "Adapter UUID or luid"
+$cases = (& "$b/Develop/origo-capture.exe" list-cases | ConvertFrom-Json).cases
+foreach ($case in "viewer-courtyard","viewer-measurement") {
+    $entry = $cases | Where-Object { $_.template.case -eq $case }
+    $r = $entry.template
+    $r | Add-Member -NotePropertyName conditions -NotePropertyValue @{
+        backend="vulkan"; adapter=$adapter; configuration="Develop"; binding="VulkanMutableV1"; fallback="none"
+    }
+    $r | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8NoBOM "$b/$case.json"
+    $inputFile = "src/devtools/capture/recipes/" + $entry.inputName
+    python -B -I -S "$b/capture-replay-Develop.pyz" "$b/$case.json" $inputFile --output "$b/new-$case"
+    if ($LASTEXITCODE) { throw "Replay failed for $case" }
+}
+ctest --test-dir $b -C Develop -R '^origo-(viewer-offscreen-retry|capture-replay-viewer-.*)$' --no-tests=error --output-on-failure
+```
+
+- Courtyard applies the fixed shot once. Its initial and unchanged publications
+  each own a scene and an output submission. A rejected attempt keeps the same
+  logical step. A retry gets a fresh operation after cancellation settles.
+  Check `color.ppm`, the graph and Work events in `native.log` and the image
+  digest in `replay.json`. Detailed also exports two verified packages, one
+  per publication. Each retains its own import digest.
+- Measurement records both warmup pairs and the 300 subsequent pairs. The
+  host rejects failed submissions without replacing a member. The report maps
+  each member to its operation, sequence, primary and output points. See
+  `cutoff` for the recipe count and last sequence, and `progress.historyCutoff`
+  for the frozen History position. `measurement/` contains the verified report
+  and manifest. The native Run also owns the window.
+- Use the [Viewer receipt checks](../../../apps/viewer/tests/README.md#offscreen-execution-receipts)
+  for the controlled retry and negative cases. Strict validation and receipt
+  collection change the workload. Keep these results separate from timing baselines.
 
 ## Measuring CPU costs
 

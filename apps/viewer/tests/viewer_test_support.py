@@ -7,7 +7,9 @@ import sys
 
 from work_reference import ARRAYS, UNKNOWN_STATUS, require, verify_details, verify_projection
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+# A deployed zipapp already contains these modules. Never search its surrounding directories.
+if Path(__file__).is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 

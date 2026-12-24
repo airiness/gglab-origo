@@ -21,6 +21,17 @@ if(TARGET origo-independent-graph-tests AND TARGET origo_graph_capture)
     endif()
 endif()
 
+if(TARGET origo-viewer)
+    list(APPEND replayHosts origo-viewer)
+    get_target_property(scenePrograms origo-viewer ORIGO_SCENE_PROGRAMS)
+    get_target_property(detailedPrograms origo-viewer ORIGO_DETAILED_PROGRAMS)
+    list(APPEND replayOptions --viewer "$<TARGET_FILE:origo-viewer>"
+        --scene ${scenePrograms} --detailed ${detailedPrograms})
+    if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+        list(APPEND replayOptions --measurement)
+    endif()
+endif()
+
 # Bind the launcher to the deployed artifacts, including the configuration-specific shader.
 # No process or platform dependencies are added to the offline reader or Capture IO.
 add_custom_target(origo-capture-replay ALL
@@ -29,7 +40,8 @@ add_custom_target(origo-capture-replay ALL
         --reader "${PROJECT_BINARY_DIR}/capture-reader.pyz"
         --clear "$<TARGET_FILE:origo-rhi-readback-tests>" ${replayOptions}
     BYPRODUCTS "${replay}"
-    SOURCES build_replay.py replay.py graph_receipts.py tests/check_replay_run.py
+    SOURCES build_replay.py replay.py graph_receipts.py viewer_receipts.py
+        tests/check_replay_run.py tests/check_viewer_replay.py
     VERBATIM)
 add_dependencies(origo-capture-replay ${replayHosts})
 origo_source_tree(origo-capture-replay .)
@@ -48,5 +60,13 @@ foreach(api IN ITEMS vulkan d3d12)
         add_test(NAME origo-capture-replay-${api} COMMAND ${checkReplay} --backend ${api} ${validation})
         set_tests_properties(origo-capture-replay-${api} PROPERTIES
             LABELS "extended;capture;gpu" TIMEOUT 180 SKIP_RETURN_CODE 77)
+        if(TARGET origo-viewer)
+            add_test(NAME origo-capture-replay-viewer-${api}
+                COMMAND "${Python3_EXECUTABLE}" -B -I -S
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_viewer_replay.py"
+                    "${replay}" --backend ${api} ${validation})
+            set_tests_properties(origo-capture-replay-viewer-${api} PROPERTIES
+                LABELS "extended;capture;gpu;viewer" TIMEOUT 240 SKIP_RETURN_CODE 77)
+        endif()
     endif()
 endforeach()

@@ -89,12 +89,19 @@ def check_request(args, tool, report):
     return check
 
 
-def select_host(inventory, report):
+def select_host(inventory, report, plan):
     case = report["case"]
-    require(case in ("offscreen-clear", "independent-graph") and report["caseVersion"] == 1,
+    require(case in ("offscreen-clear", "independent-graph", "viewer-courtyard", "viewer-measurement")
+            and report["caseVersion"] == 1,
             "No registered replay host for this case")
     graph = case == "independent-graph"
     deps = ["graph", "composite"] if graph else ["clear"]
+    if case.startswith("viewer-"):
+        require("viewer" in inventory["files"], "Viewer not deployed")
+        require(case != "viewer-measurement" or inventory["measurement"], "Viewer profiling unavailable")
+        deps = ["viewer"] + inventory["scene"]
+        if plan["observations"]["inspection"] == "detailed":
+            deps.extend(inventory["detailed"])
     conditions = report["conditions"]
     backend = conditions["backend"]
     require(inventory["configuration"] == conditions["configuration"], "Wrong build configuration")
@@ -186,14 +193,22 @@ def verify_device(report, paths):
                 "Missing Vulkan runtime details")
 
 
-def graph_host(out, paths, report):
-    cmd = [paths["graph"], paths["composite"], "--snapshots", "exports",
-           "--backend", report["conditions"]["backend"], "--adapter", report["conditions"]["adapter"]]
+def native_host(out, paths, report, plan, viewer):
     api = report["conditions"]["backend"]
     strict = report["strictValidation"]
     settings, env = readback.environment(api, strict)
     report["validationSettings"] = settings
-    (out / "exports").mkdir()
+    if viewer:
+        import viewer_receipts
+        cmd = [paths["viewer"], *viewer_receipts.arguments(plan)]
+        if report["case"] == "viewer-measurement" and not strict:
+            from viewer_test_support import measurement_environment
+            env = measurement_environment()
+            report["validationSettings"] = {"VK_LOADER_LAYERS_DISABLE": "~all~", "ORIGO_D3D12_DEBUG_LAYER": "0"}
+    else:
+        (out / "exports").mkdir()
+        cmd = [paths["graph"], paths["composite"], "--snapshots", "exports"]
+    cmd += ["--backend", api, "--adapter", report["conditions"]["adapter"]]
     log = out / "native.log"
     with log.open("xb") as sink:
         result = subprocess.run(cmd, env=env, cwd=out, stdout=sink, stderr=subprocess.STDOUT,
@@ -203,7 +218,7 @@ def graph_host(out, paths, report):
     if result.returncode:
         detail = next((s for s in reversed(text.splitlines()) if s.strip()
                        and not s.startswith(("ORIGO_", "[Vulkan Loader]", "Graph receipt "))), "")
-        raise ValueError(f"Graph host exited {result.returncode}: {detail}, see native.log")
+        raise ValueError(f"Host exited {result.returncode}: {detail}, see native.log")
     check_teardown(text)
     if strict:
         evidence = (d3d12_evidence(text, allowed_warnings=()) if api == "d3d12"
@@ -250,6 +265,29 @@ def verify_clear(receipt, out, paths, report):
             "Wrong clear import or cutoff")
 
 
+def verify_viewer(out, paths, report, plan, records):
+    import viewer_receipts
+    require(records[-1] == {"event": "complete", "status": "passed"}, "Missing Viewer shutdown")
+    published = viewer_receipts.progress(records, report, plan)
+    if report["case"] == "viewer-measurement":
+        exports = viewer_receipts.measurement(out, records, report, plan, published)
+    else:
+        exports = viewer_receipts.courtyard(out, records, report, plan, published)
+        report["image"] = dict(path="color.ppm", sha256=digest(out / "color.ppm"))
+    for kind, source, cutoff in exports:
+        name = "measurement" if kind == "measurement" else "detailed-" + source.stem
+        package = out / name
+        command([paths["tool"], "pack-" + kind, source, package], out, name + ".pack.log")
+        result = inspect(package, out, paths, report)
+        expected = report["run"] if kind == "measurement" else dict(scope="import", id=digest(source))
+        require(result["success"] and result["run"] == expected and result["cutoff"] == cutoff,
+                "Wrong Viewer package source, outcome or cutoff")
+        if kind == "measurement":
+            require(digest(source) == digest(package / "measurement.json"),
+                    "Frozen measurement differs from archived report")
+            report["progress"]["memberSetSha256"] = result["memberSetSha256"]
+
+
 def execute(args, root, inventory, report):
     out = args.output
     report["stage"] = "deployment"
@@ -257,29 +295,40 @@ def execute(args, root, inventory, report):
     report["stage"] = "recipe"
     check = check_request(args, tool, report)
     report["stage"] = "requirements"
-    deps = select_host(inventory, report)
+    plan = check["plan"]
+    deps = select_host(inventory, report, plan)
+    viewer = report["case"].startswith("viewer-")
     graph = report["case"] == "independent-graph"
     report["stage"] = "deployment"
     paths = dict(tool=tool)
     for key in ["reader"] + deps:
         paths[key] = deployed(root, inventory, report, key)
 
-    log = out / "native.log" if graph else out / "source" / clear.LOGS[report["conditions"]["backend"]]
+    log = (out / "native.log" if graph or viewer else
+           out / "source" / clear.LOGS[report["conditions"]["backend"]])
     report["stage"] = "host"
     try:
-        if graph:
-            graph_host(out, paths, report)
+        if graph or viewer:
+            native_host(out, paths, report, plan, viewer)
         else:
             receipt = clear_host(out, paths, report)
     finally:
         if log.is_file():
             report["log"] = dict(path=log.relative_to(out).as_posix(), sha256=digest(log))
-            collect(log.read_text(encoding="utf-8", errors="replace"), report, graph)
+            text = log.read_text(encoding="utf-8", errors="replace")
+            if viewer:
+                import viewer_receipts
+                records = viewer_receipts.collect(text, report)
+            else:
+                collect(text, report, graph)
 
     report["stage"] = "device"
     verify_device(report, paths)
     report["stage"] = "evidence"
-    if graph:
+    if viewer:
+        verify_viewer(out, paths, report, plan, records)
+        report["cutoff"] = dict(check["recipe"]["cutoff"], sequence=report["progress"]["lastSequence"])
+    elif graph:
         def read(name):
             result = inspect(out / "exports" / name, out, paths, report)
             require(result["run"] == report["run"], "Wrong native snapshot Run")
@@ -316,7 +365,7 @@ def run(args, bundle):
         with zipfile.ZipFile(bundle) as archive:
             inventory = json.loads(archive.read("deployment.json"))
         execute(args, bundle.parent, inventory, report)
-    except (*readback.ERRORS, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+    except (*readback.ERRORS, IndexError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         report.update(status="failed", error=str(error))
     pending = out / "replay.pending"
     save(pending, report)

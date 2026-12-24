@@ -8,6 +8,7 @@ add_library(origo-viewer-runtime STATIC
     DetailedExport.cpp
     DetailedExport.h
     Run.cpp
+    OffscreenReceipts.cpp OffscreenReceipts.h
     OffscreenCheck.cpp
     OffscreenCheck.h
     OffscreenProfile.cpp
@@ -91,8 +92,12 @@ origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(deployCommands)
-foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
-        ClearCompactWork AppendWork FinalizeWork ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
+set(viewerScenePrograms ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
+    ClearCompactWork AppendWork FinalizeWork)
+set(viewerDetailedPrograms ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
+set_target_properties(origo-viewer PROPERTIES ORIGO_SCENE_PROGRAMS "${viewerScenePrograms}"
+    ORIGO_DETAILED_PROGRAMS "${viewerDetailedPrograms}")
+foreach(program IN LISTS viewerScenePrograms viewerDetailedPrograms)
     list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
         "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
@@ -111,7 +116,15 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp
         tests/CheckOutputTimeout.cmake tests/check_command_output.py)
     target_link_libraries(origo-viewer-output-tests PRIVATE origo::rendergraph
-        origo_rhi_test_support origo_rhi_result_test_support)
+        origo::viewer origo::render_session origo_rhi_test_support origo_rhi_result_test_support
+        nlohmann_json::nlohmann_json)
+    target_compile_definitions(origo-viewer-output-tests PRIVATE ${viewerProfilingDefinitions})
+    if("spirv_1_6" IN_LIST viewerProfiles)
+        add_dependencies(origo-viewer-output-tests origo-viewer-shaders)
+        add_test(NAME origo-viewer-offscreen-retry COMMAND origo-viewer-output-tests --retry
+            "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+        set_tests_properties(origo-viewer-offscreen-retry PROPERTIES LABELS "core;viewer" TIMEOUT 30)
+    endif()
     origo_set_msvc_options(origo-viewer-output-tests)
     set_property(TARGET origo-viewer-output-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-output-tests .)

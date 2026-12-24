@@ -32,7 +32,8 @@ namespace origo::viewer
         static constexpr uint32_t kInteractiveGroups = 1024;
         ViewerProfile(rhi::Device& device, render::RenderScene& scene, std::string_view mode,
                       size_t members = kWindowMembers, size_t budgetBytes = kDefaultBudget,
-                      uint32_t historyGroups = kHistoryGroups, WindowCapture* capture = nullptr);
+                      uint32_t historyGroups = kHistoryGroups, WindowCapture* capture = nullptr,
+                      rendergraph::ExecutionIds* offscreenIds = nullptr);
         ~ViewerProfile();
         void Select(std::string_view mode);
         void Configure(const ViewerRecording& recording);

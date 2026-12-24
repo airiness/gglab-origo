@@ -2,6 +2,7 @@
 
 #include "DetailedExport.h"
 #include "OffscreenCheck.h"
+#include "OffscreenReceipts.h"
 #include "SceneShaders.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
@@ -55,6 +56,7 @@ namespace origo::viewer
             std::filesystem::path captureImage;
             std::filesystem::path detailedDirectory;
             BenchmarkOptions benchmark{};
+            bool receipts = false;
             std::string_view profile;
         };
 
@@ -213,6 +215,10 @@ namespace origo::viewer
                         }
                     }
                     core::Require(options.view.shot.has_value(), "unknown courtyard shot");
+                }
+                else if (arg == "--execution-receipts" && !options.receipts)
+                {
+                    options.receipts = true;
                 }
                 else if (arg == "--export-detailed")
                 {
@@ -373,6 +379,10 @@ namespace origo::viewer
 #endif
             const bool offscreenShot =
                 options.action == Action::Capture || options.action == Action::Benchmark;
+            core::Require(
+                !options.receipts || options.action == Action::Capture ||
+                    !options.benchmark.report.empty(),
+                "--execution-receipts requires --capture-offscreen or --measure-offscreen");
             core::Require(options.detailedDirectory.empty() ||
                               (options.action == Action::Capture &&
                                work.Inspection() == render::GeometryWorkInspection::Detailed),
@@ -461,6 +471,8 @@ namespace origo::viewer
                        "view\n"
                        "       --capture-offscreen <image.ppm> captures that shot without a "
                        "window\n"
+                       "       --execution-receipts records offscreen capture or measurement "
+                       "attempts\n"
                        "       --export-detailed <new-directory> saves each delivered Detailed "
                        "observation for that offscreen shot\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
@@ -488,6 +500,14 @@ namespace origo::viewer
                 window.emplace(DescribeViewerWindow(options.view));
             }
 #endif
+            std::optional<OffscreenReceipts> receipts;
+            if (options.receipts)
+            {
+                constexpr size_t kCapturePublications = 2;
+                receipts.emplace(options.action == Action::Capture
+                                     ? kCapturePublications
+                                     : size_t{options.benchmark.warmup} + options.benchmark.frames);
+            }
             result.stage = "instance";
             auto instance = Take(rhi::Instance::Create({options.backend, !options.action}));
             std::optional<rhi::Surface> surface;
@@ -541,6 +561,20 @@ namespace origo::viewer
                                 {"configuration", ORIGO_VIEWER_BUILD_CONFIGURATION},
                                 {"adapter", DescribeAdapter(device.GetAdapterInfo())}};
                 std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
+                if (receipts)
+                {
+                    Json runtime = Json::object();
+                    for (const auto& detail : instance.GetBackendDetails())
+                    {
+                        runtime[detail.key] = detail.value;
+                    }
+                    const auto binding = device.GetBindlessInfo();
+                    core::Require(binding && binding->strategy ==
+                                                 (vulkan ? rhi::BindlessStrategy::VulkanMutableV1
+                                                         : rhi::BindlessStrategy::D3d12DirectV1),
+                                  "Unexpected device binding");
+                    Emit({{"event", "execution-runtime"}, {"details", std::move(runtime)}});
+                }
                 result.stage = "shader";
                 const auto directory = platform::GetExecutableDirectory();
                 if (const auto* error = std::get_if<std::error_code>(&directory))
@@ -577,7 +611,8 @@ namespace origo::viewer
                     try
                     {
                         CaptureCourtyard(device, shaders.GetArtifacts(), shot, options.captureImage,
-                                         options.view.work, detailed ? &*detailed : nullptr);
+                                         options.view.work, detailed ? &*detailed : nullptr,
+                                         receipts ? &*receipts : nullptr);
                     }
                     catch (...)
                     {
@@ -607,7 +642,8 @@ namespace origo::viewer
                 else if (options.action == Action::Benchmark)
                 {
                     BenchmarkCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
-                                       options.benchmark, options.view.work, boot);
+                                       options.benchmark, options.view.work, boot,
+                                       receipts ? &*receipts : nullptr);
                 }
                 else if (options.action == Action::Offscreen)
                 {
@@ -629,7 +665,15 @@ namespace origo::viewer
                     result.cleanupFailed = true;
                     std::cerr << "Viewer cleanup: " << rhi::FormatError(*error) << '\n';
                 }
+                if (receipts)
+                {
+                    receipts->Write();
+                }
                 throw;
+            }
+            if (receipts)
+            {
+                receipts->Write();
             }
             if (const auto error = std::move(device).Shutdown())
             {

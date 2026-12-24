@@ -302,6 +302,13 @@ def offscreen(cmd, env, cwd, out, shot, args):
     require(records[-1] == {"event": "complete", "status": "passed"}, "offscreen shutdown failed")
     device, = [record for record in records if record["event"] == "device"]
     require(device["backend"] == args.backend, "incorrect offscreen backend")
+    rgb, evidence = verify_offscreen(records, image, shot, args)
+    return rgb, dict(evidence, nativeLog=logpath.name,
+                     validation=validation_evidence(text, args.backend, args.strict_validation))
+
+
+def verify_offscreen(records, image, shot, args):
+    device, = [record for record in records if record["event"] == "device"]
     initial, repeat = [record for record in records if record["event"] == "courtyard-capture"]
     work = verify_courtyard_work(records, args, shot)
     require(not initial["repeat"] and repeat["repeat"]
@@ -323,9 +330,7 @@ def offscreen(cmd, env, cwd, out, shot, args):
                       frame["outputSubmissionPoint"], frame["colorRevision"], "Offscreen output")
     rgb = read_ppm(image)
     verify_image(rgb)
-    return rgb, {"device": device, "frames": [initial, repeat], "nativeLog": logpath.name,
-                 **work_evidence(work),
-                 "validation": validation_evidence(text, args.backend, args.strict_validation)}
+    return rgb, {"device": device, "frames": [initial, repeat], **work_evidence(work)}
 
 
 def capture_window(cmd, env, cwd, out, shot, offscreen_view, args):

@@ -245,6 +245,36 @@ Each output directory must be new. Strict mode fails if the requested validation
 active. The GPU-enabled CTest cases run the same evidence checks without requiring validation-layer
 installation, and report a skip if there is no suitable adapter.
 
+### Offscreen execution receipts
+
+The [controlled replay tool](../../../src/devtools/capture/README.md#viewer-replay)
+uses `--execution-receipts` with `--capture-offscreen` or `--measure-offscreen`.
+Viewer emits an `execution-run` before device selection, the selected device and
+runtime, then one `execution-attempt` per call to submit a view. Numeric receipts
+are buffered across the measured batch and printed after it finishes or unwinds.
+An abrupt termination can leave only a prefix. Existing commands omit the flag
+and keep their normal output.
+
+`origo-viewer-offscreen-retry` uses the controlled RHI device with Vulkan shaders.
+It rejects the second submission, checks cancellation settlement and verifies a
+new operation publishes the unchanged step exactly once. The measurement host
+ends the run on rejection. It never inserts a later success into the frozen set.
+
+For explicit GPU acceptance, build `origo-capture-replay` and use a fresh directory
+for each backend. The test driver accepts an explicit UUID for Vulkan or LUID for
+either backend. Use a deployed debug layer for strict D3D12 validation.
+
+```powershell
+$b = "build/windows-vs2026-x64"
+$adapter = Read-Host "Adapter UUID or luid"
+python -B -I -S tools/capture/tests/check_viewer_replay.py "$b/capture-replay-Develop.pyz" --backend vulkan --adapter $adapter --strict-validation --output "$b/check-viewer-replay"
+```
+
+The driver checks repeatability of the fixed inputs, a Detailed diagnostic,
+a zero-capacity variant and, when available, two full measurement windows.
+It also exercises missing hardware, an image write failure after submission,
+unsettled cancellation, stale graph identities and an altered member set.
+
 ### First World offscreen check
 
 Run `--world-check` for the First World pixel fixture. It submits geometry and depth through

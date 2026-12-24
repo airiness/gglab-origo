@@ -64,10 +64,13 @@ namespace origo::viewer
 
     ViewerProfile::ViewerProfile(rhi::Device& device, render::RenderScene& scene,
                                  std::string_view mode, size_t members, size_t budgetBytes,
-                                 uint32_t historyGroups, [[maybe_unused]] WindowCapture* capture)
+                                 uint32_t historyGroups, [[maybe_unused]] WindowCapture* capture,
+                                 rendergraph::ExecutionIds* offscreenIds)
         : m_Queue(device.GetGraphicsQueue()), m_Scene(scene),
 #if ORIGO_VIEWER_CAPTURE
-          m_Capture(capture), m_Writer("profile", capture ? &capture->Ids() : nullptr),
+          m_Capture(capture), m_Writer("profile", capture ? &capture->Ids() : offscreenIds),
+#else
+          m_Writer("profile", offscreenIds),
 #endif
           m_History(m_Writer.Run(), 1,
                     app::ProfileHistoryBudget(historyGroups, kOutstanding, members, budgetBytes),

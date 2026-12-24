@@ -76,7 +76,8 @@ def contracts(args, out, cases, inventory):
     bad = dict(recipe, conditions=dict(recipe["conditions"], configuration=different))
     launch(bundle, bad, out / "configuration", "requirements")
     for name in ("viewer-courtyard", "viewer-measurement"):
-        launch(bundle, request(cases, name, api, MISSING, config), out / name, "requirements")
+        if "viewer" not in inventory["files"] or (name == "viewer-measurement" and not inventory["measurement"]):
+            launch(bundle, request(cases, name, api, MISSING, config), out / name, "requirements")
     launch(bundle, dict(recipe, executable="unregistered"), out / "command", "recipe")
     launch(bundle, recipe, out / "input", "recipe", input_path=source(GRAPH))
     launch(bundle, recipe, out / "declaration", "recipe", env=source(CLEAR))
@@ -106,6 +107,24 @@ def contracts(args, out, cases, inventory):
                 failure = launch(moved, probe, out / (key + "-" + label), "deployment")
                 require(key in failure["error"], failure)
         shutil.copyfile(bundle.parent / relative, dest)
+
+    if "viewer" in inventory["files"]:
+        # Use the same incomplete copy to reject a missing camera host, an altered scene
+        # shader and a missing Detailed program before selecting any device.
+        probe = request(cases, "viewer-courtyard", api, MISSING, config)
+        for key in ["viewer"] + inventory["scene"] + inventory["detailed"]:
+            relative = Path(inventory["files"][key]["path"])
+            dest = copy / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if key in ("viewer", "Geometry", "ConsumeWork"):
+                current = probe
+                if key == "Geometry":
+                    dest.write_bytes(b"wrong shader")
+                if key == "ConsumeWork":
+                    current = dict(probe, mode="diagnostic", overrides=dict(inspection="detailed"))
+                failure = launch(moved, current, out / ("unavailable-" + key), "deployment")
+                require(key in failure["error"], failure)
+            shutil.copyfile(bundle.parent / relative, dest)
 
     # A submission can survive a failed wait. Never turn the prefix into a completion.
     lines = ("ORIGO_READBACK device vulkan Develop 00000000-0000-0000-0000-000000000001 - test\n"
