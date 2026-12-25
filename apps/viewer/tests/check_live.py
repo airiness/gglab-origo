@@ -21,11 +21,31 @@ def cli(client, *args, code=0):
     return reply
 
 
+def check_snapshot_reply(live):
+    row = dict(key="9", id="11", kind="export", timeoutMs=2000, phase="complete",
+               decision="granted", freezeId="7", operation="123", submission="456", point="567",
+               sequence="32", cutoff="1234", directory="origo-live-123-11")
+
+    def verify(**changes):
+        live.check_job(dict(restricted=False, run="123", job={**row, **changes}), "export 9 2000 7")
+
+    verify()
+    for changes in (dict(directory="../other"), dict(directory="origo-live-123-12"),
+                    dict(freezeId="8"), dict(cutoff="0"), dict(phase="writing"),
+                    dict(decision="failed"), dict(kind="freeze"), dict(point="")):
+        try:
+            verify(**changes)
+        except (KeyError, ValueError):
+            continue
+        raise ValueError(f"accepted an inconsistent export reply {changes}")
+
+
 def run(host, client):
     sys.path.insert(0, str(client.parent))
     import live
     import _winapi as win
 
+    check_snapshot_reply(live)
     child = subprocess.Popen([host, "--serve"], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True)
     try:
@@ -41,7 +61,8 @@ def run(host, client):
         status = cli(client, "status", endpoint)
         check(status["backend"] == "vulkan" and int(status["run"]) == (1 << 60) + 1 and
               status["operations"] == ["status", "latest", "show"], status)
-        for command in (("observe", "1", "250", "65536"), ("job", "1"), ("cancel", "1", "1")):
+        for command in (("observe", "1", "250", "65536"), ("job", "1"), ("cancel", "1", "1"),
+                        ("freeze", "1", "250", "1", "3"), ("export", "2", "250", "1")):
             reply = cli(client, command[0], endpoint, *command[1:], code=3)
             check(reply["status"] == "denied" and "job" not in reply, reply)
         check(cli(client, "observe", endpoint, "01", "200", "100", code=2)["status"] == "invalid",
@@ -68,7 +89,8 @@ def run(host, client):
             wrong[field] += "1"
             reply = live.exchange(endpoint, (".".join(wrong) + " latest").encode("ascii"))
             check(reply == {"schema": "origo.viewer-live/1", "status": "stale"}, reply)
-        for suffix in (b" export", b" latest\x00", b" edit", b" show 01 3", b" start"):
+        for suffix in (b" export", b" export 1 250 3 ../out", b" freeze 2 250 1 0",
+                       b" latest\x00", b" edit", b" show 01 3", b" start"):
             denied = live.exchange(endpoint, endpoint.encode("ascii") + suffix)
             check(denied["status"] == "invalid" and "evidence" not in denied, denied)
         try:

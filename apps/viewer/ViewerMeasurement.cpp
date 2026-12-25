@@ -64,16 +64,16 @@ namespace origo::viewer
 
     void ViewerMeasurement::StartIfRequested(ViewerProfile& profile,
                                              const WindowConditions& conditions,
-                                             app::FrameTime start, bool readbackPending)
+                                             app::FrameTime start, bool diagnosticsPending)
     {
         if (m_Command.kind != Command::Start)
         {
             return;
         }
         m_Command.kind = Command::None;
-        if (readbackPending)
+        if (diagnosticsPending)
         {
-            m_Message = "GPU readback in flight. Start again after it completes.";
+            m_Message = "Readback or export in flight. Start again after it completes.";
             return;
         }
         const auto& s = m_Command.settings;

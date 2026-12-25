@@ -50,7 +50,7 @@ namespace origo::viewer
     {
     public:
         LiveCapture(const capture::EvidenceIndex& history, std::string_view backend,
-                    bool work = false);
+                    bool work = false, uint32_t exportItems = 0);
         ~LiveCapture();
         void Publish(const capture::EvidenceIndex& history, bool restricted) noexcept;
         void Revoke() noexcept;

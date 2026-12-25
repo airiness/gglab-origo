@@ -170,6 +170,63 @@ starts on admission and continues while minimized. An observation never forces a
 frame. Stopping a reader leaves submitted GPU storage under normal settlement.
 Measurement restricts all job commands and consumes pending requests without replay.
 
+### Freeze and export a live submission
+
+Build the Windows Viewer with Capture and Capture IO. Start it in a trusted,
+writable working directory. Adding `--capture-live-export` grants **all eligible
+processes in this logon** the right to retain submissions and write packages there.
+The grant is independent of `--capture-live-work`. Add both grants and preload
+Detailed if clients should also be able to request an observation.
+
+```powershell
+& "$build/Develop/origo-viewer.exe" --backend vulkan --geometry-work auto --capture-submissions --capture-live --capture-live-export
+```
+
+From another terminal, choose a fresh key for each command. The example uses
+101 and 102. Run the block together while the selected row is still available.
+
+```powershell
+$client = "tools/capture/live.py"
+$endpoint = Read-Host "Viewer endpoint"
+function Read-ViewerJob($key) {
+    do {
+        $reply = python -B -I -S $client --json job $endpoint $key | ConvertFrom-Json
+        if ($reply.status -ne "ok") { throw "Cannot check job $key" }
+    } while ($reply.job.phase -in "queued","writing")
+    if ($reply.job.phase -ne "complete") { throw $reply.job.decision }
+    $reply.job
+}
+$row = (python -B -I -S $client --json latest $endpoint | ConvertFrom-Json).evidence
+python -B -I -S $client freeze $endpoint 101 10000 $row.operation $row.primary.submission
+if ($LASTEXITCODE) { throw "Check freeze key 101 before retrying" }
+$snapshot = Read-ViewerJob 101
+python -B -I -S $client export $endpoint 102 10000 $snapshot.freezeId
+if ($LASTEXITCODE) { throw "Check export key 102 before retrying" }
+$published = Read-ViewerJob 102
+$published | Select-Object directory, freezeId, operation, submission, sequence, point, cutoff
+```
+
+- `freeze` selects the exact operation and primary submission on this endpoint.
+  The host briefly holds the row and freezes the available evidence at its next
+  service boundary. Check the returned cutoff. Pending and missing data stay
+  that way. To include a future Detailed observation, wait for its completion
+  and pass that job's operation and submission. An evicted row can no longer be frozen.
+- Two versions can be retained for 30 seconds each. The freeze job ID identifies
+  the version. The same request key returns the same result without extending
+  retention. All operations share the 16 job slots and the 1–60000 ms timeout range.
+- `export` takes only the freeze ID after the key and timeout. A single background
+  writer saves a new `origo-live-<run>-<export-job-id>` directory under the Viewer's
+  initial working directory. There are at most 16 write attempts per session.
+  An active writer can return `busy`. Only a completed export returns a directory.
+  Keep the receipt and use [both readers](tests/README.md#live-submission-queries)
+  to inspect the package after exit. Publication alone does not verify its contents.
+- Query the job after a lost reply. A failed write can leave an unpublished
+  directory. To retry explicitly, use a new export key with the same unexpired
+  freeze ID. The writer checks cancellation, deadline and revocation before
+  staging and again before publication. An admitted publication runs to completion.
+  A measurement cannot start during a write. Requests refused by the measurement
+  lock must be made again explicitly.
+
 ### Investigate a submission
 
 Open **Investigate** in a window started with `--capture-submissions`. Enter a scene

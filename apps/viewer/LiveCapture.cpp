@@ -115,7 +115,20 @@ namespace origo::viewer
                 locked ? Json::array({"status"}) : Json::array({"status", "latest", "show"});
             if (!locked && m_Work)
             {
-                reply["operations"].insert(reply["operations"].end(), {"observe", "job", "cancel"});
+                auto& operations = reply["operations"];
+                if (m_Work->CanObserve())
+                {
+                    operations.push_back("observe");
+                }
+#if ORIGO_VIEWER_CAPTURE_IO
+                if (m_Work->CanExport())
+                {
+                    operations.insert(operations.end(), {"freeze", "export"});
+                    reply["snapshotSlots"] = LiveSnapshots::kVersions;
+                    reply["exportAttempts"] = LiveSnapshots::kAttempts;
+                }
+#endif
+                operations.insert(operations.end(), {"job", "cancel"});
                 reply["maxTimeoutMs"] = LiveWork::kMaxTimeoutMs;
                 reply["retentionMs"] = LiveWork::kRetentionMs;
                 reply["jobSlots"] = LiveWork::kSlots;
@@ -123,11 +136,12 @@ namespace origo::viewer
             return result("ok");
         }
         const auto verb = command.substr(0, command.find(' '));
-        const size_t count = verb == "observe"                    ? 3
-                             : verb == "job"                      ? 1
-                             : verb == "cancel" || verb == "show" ? 2
-                                                                  : 0;
-        std::array<uint64_t, 3> values{};
+        const size_t count = verb == "freeze"                        ? 4
+                             : verb == "observe" || verb == "export" ? 3
+                             : verb == "job"                         ? 1
+                             : verb == "cancel" || verb == "show"    ? 2
+                                                                     : 0;
+        std::array<uint64_t, 4> values{};
         const auto args = std::span{values}.first(count);
         const bool latest = command == "latest";
         if (!latest && (!count || !ParseArguments(command, args)))

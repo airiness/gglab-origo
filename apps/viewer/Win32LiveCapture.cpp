@@ -118,15 +118,17 @@ namespace origo::viewer
         std::thread worker;
 
         Service(const capture::EvidenceIndex& history, std::string_view backend,
-                uint64_t generation, bool work)
-            : jobs(work ? std::make_unique<LiveWork>(
-                              [thread = GetCurrentThreadId()]
-                              {
-                                  // The window pump drains thread messages even while minimized.
-                                  core::Require(PostThreadMessageW(thread, WM_NULL, 0, 0) != 0,
-                                                "Cannot wake live capture host");
-                              })
-                        : nullptr),
+                uint64_t generation, bool work, uint32_t exportItems)
+            : jobs(work || exportItems
+                       ? std::make_unique<LiveWork>(
+                             [thread = GetCurrentThreadId()]
+                             {
+                                 // The window pump drains thread messages even while minimized.
+                                 core::Require(PostThreadMessageW(thread, WM_NULL, 0, 0) != 0,
+                                               "Cannot wake live capture host");
+                             },
+                             work, exportItems)
+                       : nullptr),
               evidence(Registration(backend, history.Head().run, generation), history.Head().run,
                        backend, generation, jobs.get())
         {
@@ -243,18 +245,22 @@ namespace origo::viewer
             {
                 // An optional diagnostic failure retires this endpoint only.
             }
+            if (jobs)
+            {
+                jobs->Revoke();
+            }
             SetEvent(stop.get());
             pipe.reset();
         }
     };
 
     LiveCapture::LiveCapture(const capture::EvidenceIndex& history, std::string_view backend,
-                             bool work)
+                             bool work, uint32_t exportItems)
     {
         // A Viewer host owns exactly one device until shutdown. Hub re-entry attaches
         // a new device even when the backend, adapter and process do not change.
         static std::atomic<uint64_t> generation{0};
-        m_Service = std::make_unique<Service>(history, backend, ++generation, work);
+        m_Service = std::make_unique<Service>(history, backend, ++generation, work, exportItems);
     }
 
     LiveCapture::~LiveCapture() = default;
@@ -270,7 +276,7 @@ namespace origo::viewer
         {
             const auto policy = m_Service->evidence.Policy();
             jobs->Advance(capture.ActiveWork(), restricted || !Active() ? policy | 1 : policy,
-                          available && capture.CanStartWork(), ObservationTime());
+                          available && capture.CanStartWork(), ObservationTime(), &capture);
         }
     }
 
@@ -284,6 +290,10 @@ namespace origo::viewer
 
     void LiveCapture::Revoke() noexcept
     {
+        if (auto* jobs = Jobs())
+        {
+            jobs->Revoke();
+        }
         SetEvent(m_Service->stop.get());
     }
 

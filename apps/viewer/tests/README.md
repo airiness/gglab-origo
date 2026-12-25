@@ -201,6 +201,27 @@ Afterwards a one-byte budget must fail. The client disconnects after the first
 byte of a valid reply, reconnects by key and checks the retry against exactly one
 Detailed delivery, the original submission, graphics point and native Work counts.
 
+For live package handoff, build the writer with `ORIGO_BUILD_CAPTURE_IO=ON` and
+build `origo-capture` in a separate reader-only tree with both backends disabled.
+Use a clean working directory per run. Repeat for each backend. Use the second
+command with the writer enabled and Profiling disabled.
+
+```powershell
+cmake --build $io --config Release --target origo-capture
+$readers = @("--snapshot-tools", "$io/Release/origo-capture.exe", "$io/capture-reader.pyz")
+python -B apps/viewer/tests/check_live_window.py "$build/Develop/origo-viewer.exe" --backend $api --adapter $adapter --output "$fresh-export" --measurement --work @readers
+python -B apps/viewer/tests/check_live_window.py "$unprofiled/Develop/origo-viewer.exe" --backend $api --adapter $adapter --output "$fresh-unprofiled" @readers
+```
+
+The test freezes a Statistics row while minimized and forces a directory collision.
+It checks the old version after eviction, refusal during measurement, an explicit
+retry and exactly one published package per successful job. With Work enabled it
+also freezes the single Detailed delivery, checks the two-version limit and
+independently verifies consumption. Without Work it checks observation denial.
+After the Viewer exits, the test moves each package, matches it to the native
+scene and output receipts and runs both readers. Keep `private`, `shared` and
+`moved` together. The empty collision directory in `shared` is intentional.
+
 ## Investigation panel
 
 Use a Windows desktop, a Develop build with the Viewer window and both Capture

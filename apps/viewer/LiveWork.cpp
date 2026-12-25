@@ -7,16 +7,83 @@ namespace origo::viewer
 {
     using capture::Decision;
 
+    LiveWork::LiveWork(std::function<void()> wake, bool observe,
+                       [[maybe_unused]] uint32_t exportItems)
+        : m_Wake(std::move(wake)), m_Observe(observe)
+    {
+#if ORIGO_VIEWER_CAPTURE_IO
+        if (exportItems)
+        {
+            m_Snapshots = std::make_unique<LiveSnapshots>(exportItems, m_Wake);
+        }
+#endif
+    }
+
+    bool LiveWork::CanExport() const noexcept
+    {
+#if ORIGO_VIEWER_CAPTURE_IO
+        return bool(m_Snapshots);
+#else
+        return false;
+#endif
+    }
+
+    bool LiveWork::Writing() const noexcept
+    {
+#if ORIGO_VIEWER_CAPTURE_IO
+        return m_Snapshots && m_Snapshots->Writing();
+#else
+        return false;
+#endif
+    }
+
+    void LiveWork::Revoke() noexcept
+    {
+#if ORIGO_VIEWER_CAPTURE_IO
+        if (m_Snapshots)
+        {
+            m_Snapshots->Revoke();
+        }
+#endif
+    }
+
     nlohmann::json LiveWork::Slot::Describe(Phase state) const
     {
-        static constexpr const char* names[] = {"empty",     "queued",   "waiting",  "recording",
-                                                "submitted", "complete", "rejected", "cancelled",
-                                                "expired",   "failed"};
+        static constexpr const char* names[] = {"empty",     "queued",  "waiting",  "recording",
+                                                "submitted", "writing", "complete", "rejected",
+                                                "cancelled", "expired", "failed"};
         nlohmann::json row{{"key", std::to_string(key)},
                            {"id", std::to_string(id)},
                            {"timeoutMs", timeoutMs},
-                           {"byteLimit", std::to_string(byteLimit)},
                            {"phase", names[static_cast<size_t>(state)]}};
+        if (kind == Kind::Observe)
+        {
+            row["byteLimit"] = std::to_string(byteLimit);
+        }
+#if ORIGO_VIEWER_CAPTURE_IO
+        else
+        {
+            row["kind"] = kind == Kind::Freeze ? "freeze" : "export";
+            row["freezeId"] = std::to_string(frozen);
+            if (kind == Kind::Freeze)
+            {
+                row["targetOperation"] = std::to_string(targetOperation);
+                row["targetSubmission"] = std::to_string(targetSubmission);
+            }
+            if (state >= Phase::Writing && snapshot.cutoff)
+            {
+                row["operation"] = std::to_string(snapshot.graph.operation);
+                row["submission"] = std::to_string(snapshot.graph.submission);
+                row["point"] = std::to_string(snapshot.graph.point);
+                row["sequence"] = std::to_string(snapshot.sequence);
+                row["cutoff"] = std::to_string(snapshot.cutoff);
+                if (kind == Kind::Export && state == Phase::Complete)
+                {
+                    row["directory"] = LiveSnapshots::Directory(snapshot.graph.run, id);
+                }
+            }
+        }
+#endif
         if (state >= Phase::Recording && operation)
         {
             row["operation"] = std::to_string(operation);
@@ -46,15 +113,23 @@ namespace origo::viewer
                                        uint64_t policy, uint64_t nowMs, nlohmann::json& reply)
     {
         const bool observe = verb == "observe";
+        const bool freeze = verb == "freeze";
+        const bool save = verb == "export";
+        const bool create = observe || freeze || save;
+        const auto kind = freeze ? Kind::Freeze : save ? Kind::Export : Kind::Observe;
         if (policy & 1)
         {
             return "restricted";
         }
-        if (observe            ? args.size() != 3 || args[1] > kMaxTimeoutMs
+        if (create             ? args.size() != (freeze ? 4u : 3u) || args[1] > kMaxTimeoutMs
             : verb == "cancel" ? args.size() != 2
                                : verb != "job" || args.size() != 1)
         {
             return "invalid";
+        }
+        if ((observe && !CanObserve()) || ((freeze || save) && !CanExport()))
+        {
+            return "denied";
         }
         Slot* free = nullptr;
         for (auto& slot : m_Slots)
@@ -73,10 +148,18 @@ namespace origo::viewer
             {
                 continue;
             }
-            if (observe && (args[1] != slot.timeoutMs || args[2] != slot.byteLimit))
+            if (create && (kind != slot.kind || args[1] != slot.timeoutMs ||
+                           (observe && args[2] != slot.byteLimit)))
             {
                 return "conflict";
             }
+#if ORIGO_VIEWER_CAPTURE_IO
+            if ((freeze && (args[2] != slot.targetOperation || args[3] != slot.targetSubmission)) ||
+                (save && args[2] != slot.frozen))
+            {
+                return "conflict";
+            }
+#endif
             if (verb == "cancel")
             {
                 if (args[1] != slot.id)
@@ -91,7 +174,7 @@ namespace origo::viewer
             reply["job"] = slot.Describe(state);
             return "ok";
         }
-        if (!observe)
+        if (!create)
         {
             return "not-found";
         }
@@ -105,7 +188,14 @@ namespace origo::viewer
         free->policy = policy;
         free->timeoutMs = args[1];
         free->deadlineMs = nowMs + args[1];
-        free->byteLimit = args[2];
+        free->kind = kind;
+        free->byteLimit = observe ? args[2] : 0;
+#if ORIGO_VIEWER_CAPTURE_IO
+        free->targetOperation = freeze ? args[2] : 0;
+        free->targetSubmission = freeze ? args[3] : 0;
+        free->frozen = save ? args[2] : free->id;
+        free->snapshot = {};
+#endif
         free->operation = free->reader = free->bytes = 0;
         free->graph.reset();
         free->counts.reset();
@@ -125,22 +215,35 @@ namespace origo::viewer
         phase.store(result);
     }
 
+    bool LiveWork::Slot::Ready(bool locked, uint64_t nowMs) noexcept
+    {
+        if (locked)
+        {
+            Finish(Phase::Rejected, Decision::Locked, nowMs);
+        }
+        else if (nowMs >= deadlineMs)
+        {
+            Finish(Phase::Expired, Decision::Expired, nowMs);
+        }
+        else if (cancel.load())
+        {
+            Finish(Phase::Cancelled, Decision::Cancelled, nowMs);
+        }
+        else
+        {
+            return true;
+        }
+        return false;
+    }
+
     void LiveWork::Slot::Update(capture::WorkObservation* work, bool locked, bool available,
                                 uint64_t nowMs) noexcept
     {
         if (!reader)
         {
-            if (locked)
+            if (!Ready(locked, nowMs))
             {
-                return Finish(Phase::Rejected, Decision::Locked, nowMs);
-            }
-            if (nowMs >= deadlineMs)
-            {
-                return Finish(Phase::Expired, Decision::Expired, nowMs);
-            }
-            if (cancel.load())
-            {
-                return Finish(Phase::Cancelled, Decision::Cancelled, nowMs);
+                return;
             }
             if (!available)
             {
@@ -188,12 +291,56 @@ namespace origo::viewer
         }
     }
 
+#if ORIGO_VIEWER_CAPTURE_IO
+    void LiveWork::Slot::UpdateSnapshot(LiveSnapshots& snapshots, WindowCapture& capture,
+                                        bool locked, uint64_t nowMs) noexcept
+    {
+        if (phase.load() == Phase::Writing)
+        {
+            const auto result = snapshots.Poll();
+            if (result == Decision::Unknown)
+            {
+                return;
+            }
+            const auto terminal = result == Decision::Granted     ? Phase::Complete
+                                  : result == Decision::Cancelled ? Phase::Cancelled
+                                  : result == Decision::Expired   ? Phase::Expired
+                                                                  : Phase::Failed;
+            return Finish(terminal, result, nowMs);
+        }
+        if (!Ready(locked, nowMs))
+        {
+            return;
+        }
+        const auto result = kind == Kind::Freeze
+                                ? snapshots.Freeze(capture, targetOperation, targetSubmission, id,
+                                                   nowMs + kRetentionMs, snapshot)
+                                : snapshots.Start(frozen, id, deadlineMs, cancel, snapshot);
+        if (result != Decision::Granted)
+        {
+            return Finish(result == Decision::Expired ? Phase::Expired : Phase::Rejected, result,
+                          nowMs);
+        }
+        if (kind == Kind::Freeze)
+        {
+            return Finish(Phase::Complete, result, nowMs);
+        }
+        phase.store(Phase::Writing);
+    }
+#endif
+
     void LiveWork::Advance(capture::WorkObservation* work, uint64_t policy, bool available,
-                           uint64_t nowMs) noexcept
+                           uint64_t nowMs, [[maybe_unused]] WindowCapture* capture) noexcept
     {
         m_Waiting = false;
         m_Pending = 0;
         m_DeadlineMs = 0;
+#if ORIGO_VIEWER_CAPTURE_IO
+        if (m_Snapshots)
+        {
+            m_DeadlineMs = m_Snapshots->Expire(nowMs);
+        }
+#endif
         if (work && work->State() == capture::BatchState::Submitted)
         {
             work->Expire(nowMs);
@@ -205,7 +352,30 @@ namespace origo::viewer
             {
                 continue;
             }
-            slot.Update(work, (policy & 1) || slot.policy != policy, available, nowMs);
+            const bool locked = (policy & 1) || slot.policy != policy;
+#if ORIGO_VIEWER_CAPTURE_IO
+            if (slot.kind != Kind::Observe)
+            {
+                if (capture)
+                {
+                    slot.UpdateSnapshot(*m_Snapshots, *capture, locked, nowMs);
+                }
+                else
+                {
+                    slot.Finish(Phase::Rejected, Decision::Unsupported, nowMs);
+                }
+                const auto next = slot.phase.load();
+                m_Pending += next == Phase::Writing;
+                if (next == Phase::Complete &&
+                    (!m_DeadlineMs || nowMs + kRetentionMs < m_DeadlineMs))
+                {
+                    // A new frozen reader must expire even if drawing stays paused.
+                    m_DeadlineMs = nowMs + kRetentionMs;
+                }
+                continue;
+            }
+#endif
+            slot.Update(work, locked, available, nowMs);
             const auto next = slot.phase.load();
             if (next >= Phase::Complete || next == Phase::Queued)
             {

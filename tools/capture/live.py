@@ -1,4 +1,4 @@
-"""Inspect a shared Viewer or request one authorized Detailed observation."""
+"""Inspect a shared Viewer and request authorized observations, freezes and exports."""
 
 import argparse
 import ctypes
@@ -30,8 +30,9 @@ EXIT = {"ok": 0, "unavailable": 1, "invalid": 2, "denied": 3, "restricted": 3, "
         "not-found": 5, "mismatch": 6, "stale": 6, "conflict": 7, "busy": 8}
 ARGUMENTS = {"status": (), "latest": (), "show": ("operation", "submission"),
              "observe": ("key", "timeout_ms", "byte_limit"), "job": ("key",),
-             "cancel": ("key", "job_id")}
-WORK = ["observe", "job", "cancel"]
+             "freeze": ("key", "timeout_ms", "operation", "submission"),
+             "export": ("key", "timeout_ms", "freeze_id"), "cancel": ("key", "job_id")}
+JOBS = ("observe", "freeze", "export", "job", "cancel")
 
 
 def positive(value):
@@ -41,15 +42,42 @@ def positive(value):
 def check_job(reply, command):
     verb, key, *params = command.split()
     row = reply["job"]
+    kind = row.get("kind", "observe")
     if (reply["restricted"] or row["key"] != key or not positive(row["id"])
-            or row["phase"] not in ("queued", "waiting", "recording", "submitted", "complete",
+            or type(row["timeoutMs"]) is not int or not 1 <= row["timeoutMs"] <= 60000
+            or kind not in ("observe", "freeze", "export")
+            or verb not in (kind, "job", "cancel")
+            or row["phase"] not in ("queued", "waiting", "recording", "submitted", "writing", "complete",
                                     "expired", "cancelled", "rejected", "failed")
             or (verb == "cancel" and params != [row["id"]])
             or (verb == "observe" and params != [str(row["timeoutMs"]), row["byteLimit"]])):
         raise ValueError("Wrong live job")
-    if row["phase"] in ("submitted", "complete") and not all(
+    if row["phase"] == "complete" and row["decision"] != "granted":
+        raise ValueError("Inconsistent job completion")
+    if row["phase"] in ("submitted", "writing", "complete") and not all(
             positive(row[k]) for k in ("operation", "submission", "point")):
         raise ValueError("Missing live job submission")
+    if kind == "observe":
+        if row["phase"] == "writing" or "directory" in row or not positive(row["byteLimit"]):
+            raise ValueError("Unexpected observation output")
+        return
+    if (not positive(row["freezeId"]) or row["phase"] in ("waiting", "recording", "submitted")
+            or (kind == "freeze" and (row["freezeId"] != row["id"] or row["phase"] == "writing"
+                                      or not positive(row["targetOperation"])
+                                      or not positive(row["targetSubmission"])))
+            or (verb == "freeze" and params != [str(row["timeoutMs"]), row["targetOperation"],
+                                                row["targetSubmission"]])
+            or (verb == "export" and params != [str(row["timeoutMs"]), row["freezeId"]])):
+        raise ValueError("Wrong live snapshot request")
+    if row["phase"] in ("writing", "complete"):
+        if (not positive(row["cutoff"]) or not positive(row["sequence"])
+                or (kind == "freeze" and (row["operation"] != row["targetOperation"]
+                                         or row["submission"] != row["targetSubmission"]))):
+            raise ValueError("Wrong frozen submission")
+    published = kind == "export" and row["phase"] == "complete"
+    if (("directory" in row) != published
+            or (published and row["directory"] != f"origo-live-{reply['run']}-{row['id']}")):
+        raise ValueError("Wrong live export directory")
 
 
 def registration(endpoint):
@@ -130,13 +158,24 @@ def query(endpoint, command):
     if reply["status"] == "ok":
         if command == "status":
             allowed = ["status"] if reply["restricted"] else ["status", "latest", "show"]
-            if not reply["restricted"] and reply.get("operations") == allowed + WORK:
+            operations = reply["operations"]
+            if not reply["restricted"] and operations != allowed:
+                if "observe" in operations:
+                    allowed.append("observe")
+                if "freeze" in operations:
+                    allowed.extend(["freeze", "export"])
+                    if not all(type(reply[k]) is int and reply[k] > 0
+                               for k in ("snapshotSlots", "exportAttempts")):
+                        raise ValueError("Missing live snapshot limits")
+                if "observe" not in operations and "freeze" not in operations:
+                    raise ValueError("Missing live job capability")
+                allowed.extend(["job", "cancel"])
                 if not all(type(reply[k]) is int and reply[k] > 0
                            for k in ("maxTimeoutMs", "retentionMs", "jobSlots")):
                     raise ValueError("Missing live job limits")
-            elif reply.get("operations") != allowed:
+            if operations != allowed:
                 raise ValueError("Wrong live capability set")
-        elif command.partition(" ")[0] in WORK:
+        elif command.partition(" ")[0] in JOBS:
             check_job(reply, command)
         else:
             row = reply["evidence"]
@@ -180,7 +219,8 @@ def human(reply):
     if "job" in reply:
         row = reply["job"]
         details = "  ".join(f"{k} {row[k]}" for k in (
-            "decision", "operation", "submission", "requiredBytes", "requested", "effective") if k in row)
+            "kind", "decision", "operation", "submission", "freezeId", "cutoff", "directory",
+            "requiredBytes", "requested", "effective") if k in row)
         return f"Run {reply['run']}  key {row['key']}  job {row['id']}  {row['phase']}  {details}".rstrip()
     row = reply["evidence"]
     return (f"Run {reply['run']}  operation {row['operation']}  "

@@ -160,7 +160,8 @@ def verify_export(records, directory, event):
     result, = [r for r in records if r["event"] == "geometry-work" and r["sequence"] == row["sequence"]]
     if result["inspection"] == "Detailed":
         scene = doc["scene"]
-        job, = [r for r in records if r["event"] == "work-once"]
+        job, = [r for r in records if r["event"] == "work-once"
+                and r["submission"] == row["primary"]["submission"]]
         capture = job.get("resource")
         require(doc["schema"] == "origo.execution/2" and scene["primary"] == doc["primary"]["id"]
                 and scene["inputs"] == scene["commands"] == "available"

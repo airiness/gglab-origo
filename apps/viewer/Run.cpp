@@ -172,6 +172,14 @@ namespace origo::viewer
                                   "expected one --capture-live-work");
                     options.view.captureLiveWork = true;
                 }
+#if ORIGO_VIEWER_CAPTURE_IO
+                else if (arg == "--capture-live-export")
+                {
+                    core::Require(!options.view.captureLiveExport,
+                                  "expected one --capture-live-export");
+                    options.view.captureLiveExport = true;
+                }
+#endif
 #endif
 #endif
                 else if (arg == "--geometry-work")
@@ -362,6 +370,10 @@ namespace origo::viewer
                 !options.view.captureLive ||
                     (options.view.captureSubmissions && !options.view.shot),
                 "--capture-live requires --capture-submissions and an interactive window");
+#if ORIGO_VIEWER_CAPTURE_IO
+            core::Require(!options.view.captureLiveExport || options.view.captureLive,
+                          "--capture-live-export requires --capture-live");
+#endif
             core::Require(!options.view.captureLiveWork ||
                               (options.view.captureLive && options.view.captureWorkReady),
                           "--capture-live-work requires --capture-live and --capture-work-ready");
@@ -487,6 +499,10 @@ namespace origo::viewer
                        "       --capture-live shares read-only summaries with this Windows logon\n"
                        "       --capture-live-work also accepts next Detailed requests with "
                        "--capture-work-ready\n"
+#if ORIGO_VIEWER_CAPTURE_IO
+                       "       --capture-live-export allows freezing submissions and saving "
+                       "packages here\n"
+#endif
 #endif
                        "       --capture-work-ready preloads Detailed for future panel requests\n"
                        "       --capture-work-once <attempt> requests Detailed once on a "

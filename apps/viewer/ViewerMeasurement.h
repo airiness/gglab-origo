@@ -19,7 +19,7 @@ namespace origo::viewer
         void Prepare(ViewerProfile& profile, rhi::Queue& queue, const WindowConditions& conditions,
                      bool workEnabled, bool changed);
         void StartIfRequested(ViewerProfile& profile, const WindowConditions& conditions,
-                              app::FrameTime start, bool readbackPending);
+                              app::FrameTime start, bool diagnosticsPending);
         void Advance(ViewerProfile& profile, bool rebuild = false);
         void Close(ViewerProfile& profile);
         void Observe(profiling::Handle handle);

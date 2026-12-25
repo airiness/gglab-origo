@@ -1802,6 +1802,107 @@ namespace origo::viewer
 
         using SnapshotPair = std::array<capture::SnapshotReader, 2>;
 
+#if ORIGO_VIEWER_LIVE && ORIGO_VIEWER_CAPTURE_IO
+        void CheckLiveSnapshots(WindowCapture& capture, capture::GraphId id)
+        {
+            LiveWork jobs([] {}, false, kCourtyardMapCapacity);
+            constexpr uint64_t kTimeoutMs = 100;
+            uint64_t now = ObservationTime();
+            uint64_t policy = 0;
+            const auto call = [&](std::string_view verb, std::initializer_list<uint64_t> args)
+            {
+                nlohmann::json reply;
+                Require(jobs.Request(verb, args, policy, now, reply) == "ok", "snapshot request");
+                return reply.at("job");
+            };
+            const auto advance = [&] { jobs.Advance(nullptr, policy, false, now, &capture); };
+            const auto used = [&] { return capture.History().Retained(); };
+            const auto freeze = [&](uint64_t key)
+            { return call("freeze", {key, kTimeoutMs, id.operation, id.submission}); };
+            freeze(1);
+            call("cancel", {1, 1});
+            advance();
+            Require(call("job", {1}).at("phase") == "cancelled" && !used().readers,
+                    "cancelled freeze retained a reader");
+            freeze(2);
+            now += kTimeoutMs;
+            advance();
+            Require(call("job", {2}).at("phase") == "expired" && !used().readers,
+                    "late freeze retained a reader");
+            freeze(3);
+            advance();
+            const auto frozen = call("job", {3});
+            const auto expiry = now + LiveWork::kRetentionMs;
+            Require(frozen.at("cutoff") == std::to_string(capture.History().Head().position) &&
+                        frozen.at("point") == std::to_string(id.point) && !used().holds &&
+                        used().readers == 1 && used().versions == 1 && jobs.DeadlineMs() == expiry,
+                    "wrong frozen version, deadline or Hold lifetime");
+            call("export", {4, kTimeoutMs, 3});
+            call("cancel", {4, 4});
+            advance();
+            Require(call("job", {4}).at("phase") == "cancelled" && !jobs.Writing(),
+                    "cancelled export started writing");
+            freeze(5);
+            call("export", {6, kTimeoutMs, 3});
+            ++policy;
+            advance();
+            ++policy;
+            advance();
+            Require(call("job", {5}).at("decision") == "locked" &&
+                        call("job", {6}).at("decision") == "locked" && !jobs.Writing() &&
+                        freeze(3) == frozen && used().readers == 1,
+                    "measurement replayed a request or replaced the old snapshot");
+            now = expiry;
+            call("export", {7, kTimeoutMs, 3});
+            advance();
+            Require(call("job", {7}).at("phase") == "expired" && !used().activeBytes &&
+                        !jobs.DeadlineMs(),
+                    "old version survived expiry");
+            freeze(3);
+            advance();
+            Require(call("job", {3}).at("id") != frozen.at("id") && used().readers == 1,
+                    "recycled a frozen identity");
+            jobs.Revoke();
+            advance();
+            Require(!used().activeBytes && !jobs.Writing(), "revocation retained a version");
+        }
+
+        void CheckLiveWriter(WindowCapture& capture, capture::GraphId id)
+        {
+            using capture::Decision;
+            std::binary_semaphore done{0};
+            std::atomic<bool> cancel{false};
+            LiveSnapshots snapshots(kCourtyardMapCapacity, [&] { done.release(); });
+            LiveSnapshots::Reference snapshot;
+            const auto now = ObservationTime();
+            const auto expiry = now + LiveWork::kRetentionMs;
+            constexpr uint64_t kFrozen = 1;
+            Require(snapshots.Freeze(capture, id.operation, id.submission, kFrozen, expiry,
+                                     snapshot) == Decision::Granted,
+                    "missing writer input");
+            // The first deadline is already due when the writer receives the immutable reader.
+            // The remaining writes receive a cancellation before the worker can stage anything.
+            for (size_t i = 0; i < LiveSnapshots::kAttempts; ++i)
+            {
+                cancel.store(i != 0);
+                const auto job = kFrozen + i + 1;
+                Require(snapshots.Start(kFrozen, job, i ? expiry : now, cancel, snapshot) ==
+                                Decision::Granted &&
+                            snapshots.Start(kFrozen, job + 1, expiry, cancel, snapshot) !=
+                                Decision::Granted &&
+                            snapshots.Writing() && done.try_acquire_for(std::chrono::seconds{2}),
+                        "writer failed to serialize transfers");
+                Require(snapshots.Poll() == (i ? Decision::Cancelled : Decision::Expired) &&
+                            !snapshots.Writing() && capture.History().Retained().readers == 1,
+                        "writer lost cancellation or kept its reader");
+            }
+            Require(snapshots.Start(kFrozen, kFrozen + LiveSnapshots::kAttempts + 1, expiry, cancel,
+                                    snapshot) == Decision::OverLimit &&
+                        !snapshots.Expire(expiry) && !capture.History().Retained().activeBytes,
+                    "export budget or last reader was not settled");
+        }
+#endif
+
         SnapshotPair CheckSnapshotOrder(const render::SceneShaderArtifacts& shaders,
                                         SnapshotOrder order)
         {
@@ -1848,6 +1949,13 @@ namespace origo::viewer
             Require(history.Browse({history.Head()}, rows).written == 1,
                     "missing skipped execution");
             const auto id = rows[0].submission.primary.id;
+#if ORIGO_VIEWER_LIVE && ORIGO_VIEWER_CAPTURE_IO
+            if (order == SnapshotOrder::TimingFirst)
+            {
+                CheckLiveSnapshots(capture, id);
+                CheckLiveWriter(capture, id);
+            }
+#endif
             const auto held = capture.Hold(id, {0, 8});
             Require(held && id.point == a.receipt.point.GetValue(), "wrong retained submission");
             run.fixture.Complete(a.receipt.point);

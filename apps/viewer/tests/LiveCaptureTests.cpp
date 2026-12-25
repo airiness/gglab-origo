@@ -90,6 +90,8 @@ namespace
             Require(read(request).at("status") == "invalid", "accepted malformed Work request");
         }
         Require(read("other observe 1 5000 64").at("status") == "stale" &&
+                    read("test freeze 1 5000 1 3").at("status") == "denied" &&
+                    read("test export 2 5000 1").at("status") == "denied" &&
                     read("test job 1").at("status") == "not-found" && !wakes,
                 "unauthorized observation reached the host");
         const auto request = "test observe 1 5000 64";
@@ -108,6 +110,37 @@ namespace
                     read(request).at("job").at("decision") == "locked" && wakes == 1,
                 "replayed work across a policy change");
     }
+
+#if ORIGO_VIEWER_CAPTURE_IO
+    void CheckSnapshotProtocol()
+    {
+        size_t wakes = 0;
+        viewer::LiveWork jobs([&] { ++wakes; }, false, 1);
+        viewer::LiveEvidence live("test", kRun, "vulkan", 1, &jobs);
+        const auto read = [&](std::string_view request)
+        { return Json::parse(live.Answer(request, live.Policy())); };
+        Require(read("test status").at("operations") ==
+                        Json::array(
+                            {"status", "latest", "show", "freeze", "export", "job", "cancel"}) &&
+                    read("test observe 1 5000 64").at("status") == "denied",
+                "snapshot access granted GPU observation");
+        for (auto request :
+             {"test freeze 1 5000 1", "test freeze 1 5000 1 3 4", "test freeze 1 5000 1 03",
+              "test export 2 60001 1", "test export 2 5000 1 path", "test export 2 5000 0"})
+        {
+            Require(read(request).at("status") == "invalid", "invalid snapshot request");
+        }
+        const auto queued = read("test freeze 1 5000 1 3");
+        Require(queued.at("job").at("phase") == "queued" &&
+                    read("test freeze 1 5000 1 3") == queued &&
+                    read("test freeze 1 5000 1 4").at("status") == "conflict" &&
+                    read("test freeze 1 5000 2 3").at("status") == "conflict" &&
+                    read("test export 1 5000 1").at("status") == "conflict" &&
+                    read("test export 2 5000 1").at("job").at("phase") == "queued" &&
+                    read("test export 2 5000 3").at("status") == "conflict" && wakes == 2,
+                "snapshot identity was not stable across retries");
+    }
+#endif
 
     struct WorkClient
     {
@@ -292,6 +325,9 @@ try
     {
         CheckReader();
         CheckWorkProtocol();
+#if ORIGO_VIEWER_CAPTURE_IO
+        CheckSnapshotProtocol();
+#endif
         CheckRetention();
         CheckSharedWork();
         CheckAbandonedWork();

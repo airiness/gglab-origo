@@ -158,11 +158,10 @@ namespace origo::viewer
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
 #if ORIGO_VIEWER_CAPTURE
+                const auto maps = options.courtyard ? kCourtyardMapCapacity : kFixtureMapCapacity;
                 if (m_Capture && !m_Shot)
                 {
-                    m_Investigation.emplace(*m_Capture, m_Diagnostics,
-                                            options.courtyard ? kCourtyardMapCapacity
-                                                              : kFixtureMapCapacity);
+                    m_Investigation.emplace(*m_Capture, m_Diagnostics, maps);
                 }
                 m_Output.SetCapture(m_Capture.get());
                 m_History.SetCapture(m_Capture.get());
@@ -171,7 +170,7 @@ namespace origo::viewer
                 {
                     m_Live.emplace(m_Capture->History(),
                                    presentation.deviceInfo.at("backend").get<std::string>(),
-                                   options.captureLiveWork);
+                                   options.captureLiveWork, options.captureLiveExport ? maps : 0);
                     Emit({{"event", "live-capture"}, {"endpoint", m_Live->Endpoint()}});
                 }
 #endif
@@ -606,17 +605,20 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
-                    bool readbackPending = m_PendingProbeSequence.has_value();
+                    bool diagnosticsPending = m_PendingProbeSequence.has_value();
 #if ORIGO_VIEWER_CAPTURE
                     // Cancelling the last reader does not retire the submitted GPU copy.
                     if (m_Capture && m_Capture->LastWork())
                     {
-                        readbackPending |=
+                        diagnosticsPending |=
                             m_Capture->LastWork()->State() != capture::BatchState::Released;
                     }
 #endif
+#if ORIGO_VIEWER_LIVE
+                    diagnosticsPending |= m_Live && m_Live->Jobs() && m_Live->Jobs()->Writing();
+#endif
                     const auto role = m_Profiler.BeginOperation(start, m_Presentation.conditions,
-                                                                m_Timing, readbackPending);
+                                                                m_Timing, diagnosticsPending);
                     recordScene = role == devtools::GraphRole::Scene;
                     recordOutput = role == devtools::GraphRole::Output;
                     execution = profile->Scene();
@@ -1126,7 +1128,9 @@ namespace origo::viewer
                     ImGui::SameLine();
                     if (!MeasurementLocked() && m_Live->Jobs())
                     {
-                        ImGui::Text("Live: next Detailed (%zu pending)", m_Live->Jobs()->Pending());
+                        const auto& jobs = *m_Live->Jobs();
+                        ImGui::Text("Live:%s%s (%zu pending)", jobs.CanObserve() ? " Detailed" : "",
+                                    jobs.CanExport() ? " export" : "", jobs.Pending());
                     }
                     else
                     {

@@ -32,6 +32,12 @@ try
     Check({"viewer", "--capture-submissions"}, ORIGO_VIEWER_CAPTURE);
     Check({"viewer", "--capture-live"}, false);
     Check({"viewer", "--capture-submissions", "--capture-live"}, ORIGO_VIEWER_LIVE);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-export"},
+          ORIGO_VIEWER_LIVE && ORIGO_VIEWER_CAPTURE_IO);
+    Check({"viewer", "--capture-submissions", "--capture-live-export"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-export",
+           "--capture-live-export"},
+          false);
     Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-work",
            "--capture-work-ready", "--geometry-work", "auto"},
           ORIGO_VIEWER_LIVE);

@@ -3,11 +3,12 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 
-from check_investigation import business
+from check_investigation import business, verify_export
 from check_live import cli
 from run_window_check import Driver, verify_submission_evidence
 from viewer_test_support import require, validation_environment, validation_evidence, verify_device
@@ -26,7 +27,7 @@ def await_job(query, key, phase):
         row = query("job", key)["job"]
         if row["phase"] == phase:
             return row
-        require(row["phase"] in ("queued", "waiting", "recording", "submitted")
+        require(row["phase"] in ("queued", "waiting", "recording", "submitted", "writing")
                 and time.monotonic() < until, (phase, row))
 
 
@@ -91,7 +92,55 @@ def verify_work(records, completed):
             "job does not match the single Detailed delivery")
 
 
-def measure(driver, query, work):
+def freeze(query, key, operation, submission):
+    args = (key, TIMEOUT_MS, str(operation), str(submission))
+    first = query("freeze", *args)["job"]
+    frozen = await_job(query, key, "complete")
+    require(frozen["id"] == frozen["freezeId"] == first["id"]
+            and frozen["operation"] == str(operation) and frozen["submission"] == str(submission)
+            and query("freeze", *args)["job"] == frozen, "freeze followed a different execution")
+    return frozen
+
+
+def export(query, key, frozen):
+    args = (key, TIMEOUT_MS, frozen["id"])
+    first = query("export", *args)["job"]
+    saved = await_job(query, key, "complete")
+    require(saved["id"] == first["id"] and query("export", *args)["job"] == saved
+            and all(saved[field] == frozen[field] for field in
+                    ("operation", "submission", "point", "sequence", "cutoff", "freezeId")),
+            "export recaptured or lost a frozen version")
+    return saved
+
+
+def verify_packages(folder, records, exports, tools):
+    require({p.parent.name for p in folder.glob("origo-live-*/manifest.json")}
+            == {job["directory"] for job in exports}, "unexpected package count")
+    if not exports:
+        return
+    inspector, reader = (tool.resolve() for tool in tools)
+    moved = folder.parent / "moved"
+    moved.mkdir()
+    for job in exports:
+        path = moved / job["directory"]
+        shutil.move(folder / path.name, path)
+        verify_export(records, path, {key: int(job[key]) for key in ("sequence", "cutoff")})
+        for label, cmd in (("native", [inspector, "inspect"]), ("python", [sys.executable,
+                           "-I", "-B", "-S", reader])):
+            result = subprocess.run([*cmd, path], cwd=moved, capture_output=True, timeout=15)
+            (moved / f"{path.name}-{label}.log").write_bytes(result.stdout + result.stderr)
+            require(result.returncode == 0, (label, result.stdout, result.stderr))
+        report = json.loads(result.stdout)
+        doc = report["execution"]
+        require(doc == json.loads((path / "execution.json").read_bytes())
+                and all(doc["primary"]["id"][key] == job[key]
+                        for key in ("operation", "submission", "point")), "reader changed identity")
+        if doc["work"]["items"] is not None:
+            require(report["sceneReview"]["consumption"] == "verified",
+                    "Detailed consumption not independently verified")
+
+
+def measure(driver, query, work, frozen):
     def control(name, start):
         driver.wait(name, lambda: driver.event("control", start, lambda r: r["name"] == name))
         driver.wait_frames(len(driver.records), name)
@@ -111,6 +160,11 @@ def measure(driver, query, work):
         for command in (("observe", "3", TIMEOUT_MS, WORK_BYTES), ("job", "2"), ("cancel", "2", "2")):
             reply = query(*command, code=3)
             require(reply["status"] == "restricted" and "job" not in reply, reply)
+    if frozen:
+        for command in (("freeze", "20", TIMEOUT_MS, frozen["operation"], frozen["submission"]),
+                        ("export", "21", TIMEOUT_MS, frozen["id"])):
+            reply = query(*command, code=3)
+            require(reply["status"] == "restricted" and "job" not in reply, reply)
     driver.collect()
     require(not driver.event("measurement-review", start), "query missed measurement")
     review = driver.wait("review", lambda: driver.event("measurement-review", start), timeout=40)
@@ -121,9 +175,14 @@ def measure(driver, query, work):
     require(query("latest")["status"] == "ok", "did not resume read access")
     if work:
         require(query("job", "3", code=5)["status"] == "not-found", "locked request replayed")
+    if frozen:
+        for key in ("20", "21"):
+            require(query("job", key, code=5)["status"] == "not-found", "locked archive replayed")
 
 
-def check(driver, queries, active, measurement, work):
+def check(driver, queries, active, measurement, work, folder, tools):
+    exports = []
+    frozen = None
     driver.wait("Viewer window", driver.window.find)
     driver.wait("first publications", lambda: driver.event(
         "window-publication", match=lambda r: r["sequence"] >= 15))
@@ -140,7 +199,13 @@ def check(driver, queries, active, measurement, work):
 
     if active:
         require(sessions[0]["endpoint"] == registration["endpoint"], "bad registration")
-        operations = ["status", "latest", "show"] + (["observe", "job", "cancel"] if work else [])
+        operations = ["status", "latest", "show"] + (["observe"] if work else [])
+        if tools:
+            operations.extend(["freeze", "export"])
+            require(sessions[0]["snapshotSlots"] == 2 and sessions[0]["exportAttempts"] == 16,
+                    "unexpected retention budget")
+        if work or tools:
+            operations.extend(["job", "cancel"])
         require(sessions[0]["operations"] == operations, "bad live capabilities")
         first = query("latest")["evidence"]
         identity = (str(first["operation"]), str(first["primary"]["submission"]))
@@ -162,6 +227,30 @@ def check(driver, queries, active, measurement, work):
         same = query("show", str(cached["operation"]), str(cached["primary"]["submission"]))
         if work:
             stopped_work(query)
+        if tools:
+            query("freeze", "6", TIMEOUT_MS, *identity)
+            await_job(query, "6", "expired")
+            op, sub = str(cached["operation"]), str(cached["primary"]["submission"])
+            query("freeze", "7", TIMEOUT_MS, op, str(int(sub) + 1))
+            require(await_job(query, "7", "rejected")["decision"] == "wrong-target",
+                    "accepted a different submission")
+            frozen = freeze(query, "8", op, sub)
+            require(query("export", "8", TIMEOUT_MS, frozen["id"], code=7)["status"] == "conflict",
+                    "key reused across operations")
+            if not work:
+                require(query("observe", "5", TIMEOUT_MS, WORK_BYTES, code=3)["status"] == "denied",
+                        "export enabled observation")
+            # Preoccupy the next destination. The failed export must preserve it and the snapshot.
+            collision = folder / f"origo-live-{cached['run']}-{int(frozen['id']) + 1}"
+            collision.mkdir()
+            query("export", "9", TIMEOUT_MS, frozen["id"])
+            failed = await_job(query, "9", "failed")
+            require("directory" not in failed and not list(collision.iterdir())
+                    and query("export", "9", TIMEOUT_MS, frozen["id"])["job"] == failed,
+                    "overwrote a destination or retried a failed write")
+        elif work:
+            for command in (("freeze", "6", TIMEOUT_MS, *identity), ("export", "7", TIMEOUT_MS, "1")):
+                require(query(*command, code=3)["status"] == "denied", "Work enabled export")
         driver.collect()
         require(same["evidence"] == cached and not driver.event("window-publication", start)
                 and not driver.event("window-output", start), "query advanced minimized Viewer")
@@ -169,10 +258,26 @@ def check(driver, queries, active, measurement, work):
         driver.wait("restored", lambda: driver.event("restored", start))
         driver.wait_frames(len(driver.records), "restored frames")
         if measurement:
-            measure(driver, query, work)
+            measure(driver, query, work, frozen)
+        if frozen:
+            driver.wait("history turnover", lambda: driver.event("window-output", match=lambda r:
+                        r["sceneSubmissionSequence"] > cached["sequence"] + 64))
+            require(query("show", frozen["operation"], frozen["submission"], code=4)["status"]
+                    == "expired", "freeze pinned live history")
+            exports.append(export(query, "10", frozen))
         require(not driver.event("work-once"), "unrequested work")
         if work:
             completed = request_work(registration["endpoint"], query)
+            if tools:
+                detailed = freeze(query, "11", completed["operation"], completed["submission"])
+                exports.append(export(query, "12", detailed))
+                # Exercise capacity with a live row even on a slow client. The frozen
+                # Detailed execution can already have left the rolling history.
+                latest = query("latest")["evidence"]
+                query("freeze", "13", TIMEOUT_MS, str(latest["operation"]),
+                      str(latest["primary"]["submission"]))
+                require(await_job(query, "13", "rejected")["decision"] == "busy",
+                        "third snapshot exceeded retention budget")
         driver.click("Stop sharing", separate_edges=True)
         driver.wait_frames(len(driver.records), "after revocation")
         require(query("latest", code=1)["status"] == "unavailable", "client retained access")
@@ -181,6 +286,7 @@ def check(driver, queries, active, measurement, work):
         driver.wait_frames(len(driver.records), "continued rendering after revocation")
     driver.finish()
     verify_submission_evidence(driver.records)
+    verify_packages(folder, driver.records, exports, tools)
     if active:
         rows = {r["sequence"]: r for r in driver.records if r["event"] == "submission-evidence"}
         require(rows[cached["sequence"]] == cached, "cache differs from final native receipt")
@@ -203,6 +309,8 @@ def run(args, active):
         command.append("--capture-live")
         if args.work:
             command.append("--capture-live-work")
+        if args.snapshot_tools:
+            command.append("--capture-live-export")
     log = folder / "native.log"
     queries = []
     with log.open("wb") as sink, log.open("rb") as stream:
@@ -210,7 +318,8 @@ def run(args, active):
                                  env=validation_environment(args.backend, True))
         try:
             driver = Driver(child, stream, False)
-            result = check(driver, queries, active, args.measurement, args.work)
+            result = check(driver, queries, active, args.measurement, args.work, folder,
+                           args.snapshot_tools)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -229,8 +338,10 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--measurement", action="store_true")
     parser.add_argument("--work", action="store_true")
+    parser.add_argument("--snapshot-tools", nargs=2, type=Path, metavar=("INSPECTOR", "READER"))
     options = parser.parse_args()
     require(run(options, False) == run(options, True), "live lookup changed Viewer business")
     print(options.backend, "500 matching publications, expiry, minimize and revoke passed",
           "with 300 measurement members" if options.measurement else "without measurement",
-          "and live Detailed" if options.work else "read-only")
+          "and live Detailed" if options.work else "without live Detailed",
+          "with relocated live packages" if options.snapshot_tools else "without live exports")

@@ -24,6 +24,7 @@ namespace origo::viewer
 #if ORIGO_VIEWER_LIVE
         bool captureLive = false;
         bool captureLiveWork = false;
+        bool captureLiveExport = false;
 #endif
         bool captureWorkReady = false;
         uint64_t captureWorkOnce = 0;
