@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 import time
+from typing import NamedTuple
 
 from courtyard_reference import FIXED, INSTANCES, SHOTS, verify_courtyard_data
 from d3d12_diagnostics import d3d12_evidence
@@ -519,6 +520,7 @@ def read_execution(directory, manifest):
 
 
 REPORT_BYTES = 16 * 1024
+REPORT_FIELD_BYTES = 1024
 REPORT_FIELDS = ("author", "ruleVersion", "finding", "limits", "nextExperiment")
 
 
@@ -545,20 +547,16 @@ def check_selection(ref, doc):
          "selection and frozen evidence")
 
 
-def investigation(args):
-    if args.open_report:
-        info = args.directory.lstat()
-        require(stat.S_ISDIR(info.st_mode) and not_reparse_point(info), "Invalid report directory")
-        report = decode(read(args.directory / "report.json", REPORT_BYTES))
-        directory = args.directory / "evidence"
-        ref = report["selection"]
-        if args.selection:
-            same(ref, read_selection(args.selection), "requested selection")
-    else:
-        directory = args.directory
-        ref = read_selection(args.selection)
-        report = {key: getattr(args, key) for key in REPORT_FIELDS}
+class SelectedSnapshot(NamedTuple):
+    directory: Path
+    selection: dict
+    source: dict
+    result: dict
+    entry: bytes
+    data: bytes
 
+
+def selected_snapshot(directory, ref):
     # Validate precisely the bytes we will copy. No path comes from the report.
     entry = manifest_bytes(directory)
     manifest = parse_manifest(entry)
@@ -569,30 +567,51 @@ def investigation(args):
     check_selection(ref, result["execution"])
     source = dict(packageId=manifest["packageId"], profile=manifest["profile"], evidenceId="snapshot",
                   manifestSha256=digest(entry), cutoffDomain=manifest["cutoffDomain"], cutoff=manifest["cutoff"])
+    return SelectedSnapshot(directory, ref, source, result, entry, data)
+
+
+def report_document(snapshot, report):
     for key in REPORT_FIELDS:
         text = report[key]
-        require(isinstance(text, str) and text.strip(" ") and len(text.encode("utf-8")) <= 1024
+        require(isinstance(text, str) and text.strip(" ") and len(text.encode("utf-8")) <= REPORT_FIELD_BYTES
                 and not re.search(r"[\x00-\x1f\x7f]", text), "Invalid report field " + key)
-    expected = dict(schema="origo.investigation/1", source=source, selection=ref,
-                    **{key: report[key] for key in REPORT_FIELDS})
+    return dict(schema="origo.investigation/1", source=snapshot.source, selection=snapshot.selection,
+                **{key: report[key] for key in REPORT_FIELDS})
+
+
+def write_investigation(snapshot, parent, fields):
+    report = report_document(snapshot, fields)
+    encoded = (json.dumps(report, ensure_ascii=False) + "\n").encode("utf-8")
+    require(len(encoded) <= REPORT_BYTES, "Oversized report")
+    ref = snapshot.selection
+    name = f"origo-report-{ref['primary']['run']}-{ref['revision']}"
+    root = parent / name
+    require(snapshot.directory.resolve() not in root.resolve().parents, "Report inside source package")
+    root.mkdir()
+    evidence = root / "evidence"
+    evidence.mkdir()
+    for path, content in ((evidence / "execution.json", snapshot.data), (evidence / "manifest.json", snapshot.entry),
+                          (root / "report.json", encoded)):
+        with path.open("xb") as stream:
+            stream.write(content)
+    return dict(reportDirectory=name, investigation=report)
+
+
+def investigation(args):
     if args.open_report:
-        same(report, expected, "investigation report")
+        info = args.directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and not_reparse_point(info), "Invalid report directory")
+        report = decode(read(args.directory / "report.json", REPORT_BYTES))
+        ref = report["selection"]
+        if args.selection:
+            same(ref, read_selection(args.selection), "requested selection")
+        snapshot = selected_snapshot(args.directory / "evidence", ref)
+        same(report, report_document(snapshot, report), "investigation report")
+        return dict(snapshot.result, investigation=report)
     else:
-        encoded = (json.dumps(expected, ensure_ascii=False) + "\n").encode("utf-8")
-        require(len(encoded) <= REPORT_BYTES, "Oversized report")
-        name = f"origo-report-{ref['primary']['run']}-{ref['revision']}"
-        root = args.write_report / name
-        require(directory.resolve() not in root.resolve().parents, "Report inside source package")
-        root.mkdir()
-        evidence = root / "evidence"
-        evidence.mkdir()
-        for path, content in ((evidence / "execution.json", data), (evidence / "manifest.json", entry),
-                              (root / "report.json", encoded)):
-            with path.open("xb") as stream:
-                stream.write(content)
-        result["reportDirectory"] = name
-    result["investigation"] = expected
-    return result
+        snapshot = selected_snapshot(args.directory, read_selection(args.selection))
+        fields = {key: getattr(args, key) for key in REPORT_FIELDS}
+        return dict(snapshot.result, **write_investigation(snapshot, args.write_report, fields))
 
 
 def main():

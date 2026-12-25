@@ -107,6 +107,18 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     set_property(TARGET origo-capture-reader PROPERTY FOLDER "Tools")
     add_dependencies(origo-capture origo-capture-reader)
 
+    # The optional stdio process imports the MCP SDK only at launch.
+    set(adapter "${PROJECT_BINARY_DIR}/capture-mcp.pyz")
+    set(adapterSources ${readerSources} "${tools}/capture/live.py"
+        "${tools}/capture/mcp_tools.py" "${tools}/capture/mcp_adapter.py")
+    add_custom_command(OUTPUT "${adapter}"
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${adapter}" --mcp
+        DEPENDS ${adapterSources} VERBATIM)
+    add_custom_target(origo-capture-mcp DEPENDS "${adapter}" SOURCES ${adapterSources}
+        "${tools}/capture/tests/check_mcp.py")
+    origo_source_tree(origo-capture-mcp "${tools}/capture")
+    set_property(TARGET origo-capture-mcp PROPERTY FOLDER "Tools")
+
     set(comparator "$<TARGET_FILE_DIR:origo-capture>/capture-compare.pyz")
     add_custom_target(origo-capture-compare ALL
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${comparator}" --compare
@@ -144,7 +156,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         origo_set_msvc_options(origo-snapshot-tests)
         origo_source_tree(origo-snapshot-tests .)
         set_property(TARGET origo-snapshot-tests PROPERTY FOLDER "Tests/DevTools")
-        add_dependencies(origo-snapshot-tests origo-capture)
+        add_dependencies(origo-snapshot-tests origo-capture origo-capture-mcp)
+        add_test(NAME origo-capture-mcp-tools COMMAND "${Python3_EXECUTABLE}" -B -I -S
+            "${tools}/capture/tests/check_mcp.py" "${adapter}" "${reader}" "$<TARGET_FILE:origo-snapshot-tests>")
+        set_tests_properties(origo-capture-mcp-tools PROPERTIES LABELS "core;capture;tools" TIMEOUT 30)
         set(snapshotCheck "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_snapshot.py"
             "$<TARGET_FILE:origo-capture>" "${reader}")
         add_test(NAME origo-capture-snapshot COMMAND ${snapshotCheck} "$<TARGET_FILE:origo-snapshot-tests>")

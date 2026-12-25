@@ -242,6 +242,37 @@ Detailed section and changes the editor selection before opening the report.
 After shutdown it moves both reports and matches their evidence to the original
 receipts. Keep the control, handoff logs, references and both moved reports.
 
+### External MCP handoff
+
+Build the [MCP adapter](../../../src/devtools/capture/README.md#external-mcp-adapter)
+and use its dedicated Python environment. Keep the Viewer and SDK in separate
+processes. The Core test needs only the system Python. The stdio check below
+uses the real SDK, the CPU snapshot producer and the live pipe test host.
+
+```powershell
+cmake --build $build --config Develop --target origo-snapshot-tests origo-viewer-live-tests origo-viewer
+ctest --test-dir $build -C Develop -R '^origo-capture-mcp-tools$' --no-tests=error --output-on-failure
+& $python -I -B tools/capture/tests/check_mcp.py $adapter "$io/capture-reader.pyz" `
+    "$build/Develop/origo-snapshot-tests.exe" --stdio --host "$build/Develop/origo-viewer-live-tests.exe"
+```
+
+For each backend, use the same desktop and validation settings as the
+[selection check](#selection-and-report-handoff). Here `$adapter` is the
+MCP bundle and `$device` is the explicit GPU selector.
+
+```powershell
+$tools = @("$io/Release/origo-capture.exe", "$io/capture-reader.pyz")
+& $python -B apps/viewer/tests/check_handoff.py "$build/Develop/origo-viewer.exe" @tools `
+    --backend $api --adapter $device --output $fresh --profile --mcp $adapter
+```
+
+Repeat with `--file-only` and a fresh output directory. Compare the two
+`mcp-*.json` transcripts with the saved selections, moved reports and native
+receipts. The live case must discover the specific session, read the shared
+reference and query a different submission without moving the user's cursor.
+Both cases return the report through MCP and use the ordinary Viewer button
+and independent offline reader for verification.
+
 ## Investigation panel
 
 Use a Windows desktop, a Develop build with the Viewer window and both Capture

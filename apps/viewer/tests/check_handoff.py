@@ -1,6 +1,7 @@
 """Exercise explicit selection sharing and investigation reports in a real Viewer."""
 
 import argparse
+import asyncio
 import copy
 import hashlib
 import json
@@ -31,6 +32,46 @@ def reader(args, directory, *options, reject=False):
 
 def write(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf8")
+
+
+async def return_report(adapter, endpoint, folder, package, reference, number):
+    import mcp
+
+    command = ["-I", "-B", str(adapter), "--snapshot", str(package), "--selection", str(reference),
+               "--reports", str(folder)]
+    if endpoint:
+        command.append("--live")
+    params = mcp.StdioServerParameters(command=sys.executable, args=command)
+    async with mcp.Client(params, read_timeout_seconds=10) as client:
+        trace = dict(protocol=client.protocol_version, tools=[t.name for t in (await client.list_tools()).tools])
+
+        async def call(name, **kwargs):
+            result = await client.call_tool(name, kwargs)
+            value = result.structured_content
+            require(not result.is_error and value["status"] == "ok" and
+                    json.loads(result.content[0].text) == value, (name, result))
+            trace[name] = value
+            return value
+
+        if endpoint:
+            listing = await call("list_sessions")
+            require(any(s["endpoint"] == endpoint for s in listing["sessions"]), "missing Viewer endpoint")
+            shared = await call("shared_selection", endpoint=endpoint)
+            latest = cli(CLIENT, "latest", endpoint)["evidence"]
+            row = (await call("show_submission", endpoint=endpoint, operation=str(latest["operation"]),
+                              submission=str(latest["primary"]["submission"])))["evidence"]
+            require(row["sequence"] == str(latest["sequence"]) and row["run"] == str(latest["run"])
+                    and row["sequence"] != shared["selection"]["publication"]["sequence"],
+                    "wrong independent MCP submission")
+        opened = await call("open_snapshot")
+        require(opened["execution"] == json.loads((package / "execution.json").read_bytes()) and
+                (not endpoint or opened["selection"] == shared["selection"]), "MCP changed the snapshot")
+        result = await call("write_report", handle=opened["handle"], author="Viewer check",
+                            ruleVersion="coverage/1", finding="The snapshot identifies the output producer.",
+                            limits="No pixel comparison.", nextExperiment="Compare a new execution.")
+        require(result["investigation"]["source"] == opened["source"], "report changed MCP source")
+        write(folder / f"mcp-{number}.json", trace)
+        return result
 
 
 def investigate(args, driver, folder):
@@ -97,7 +138,10 @@ def investigate(args, driver, folder):
         reader(args, package, "--write-report", package, "--selection", reference, *options, reject=True)
         require(not target.exists(), "failed report published")
         command = ("--write-report", folder, "--selection", reference, *options)
-        result = reader(args, package, *command)
+        if args.mcp:
+            result = asyncio.run(return_report(args.mcp, endpoint, folder, package, reference, number))
+        else:
+            result = reader(args, package, *command)
         reader(args, package, *command, reject=True)
         source = result["investigation"]["source"]
         require(result["reportDirectory"] == target.name and
@@ -245,6 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--mcp", type=Path, help="return reports through this MCP adapter using the SDK")
     parser.add_argument("--file-only", action="store_true", help="check handoff without any live endpoint")
     args = parser.parse_args()
     require(run(args, True) == run(args, False), "handoff changed the first 500 business steps")

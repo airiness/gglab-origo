@@ -492,6 +492,60 @@ $probe = "$build/Release/origo-observation-costs.exe"
   encoding probe and native reopen separate. Run the isolated Python reader
   on the published package for a cross-process check.
 
+## External MCP adapter
+
+Build `origo-capture-mcp` with Capture IO enabled. Its output is
+`capture-mcp.pyz` in the build root. Only the stdio process needs the
+[Python MCP SDK](https://github.com/modelcontextprotocol/python-sdk).
+The Viewer, CLI and standalone reader keep their existing dependencies.
+
+```powershell
+cmake --build $io --config Release --target origo-capture-mcp origo-capture
+python -m venv "$io/mcp-env"
+$python = (Resolve-Path "$io/mcp-env/Scripts/python.exe").Path
+& $python -I -m pip install "mcp==2.4.1"
+$adapter = (Resolve-Path "$io/capture-mcp.pyz").Path
+```
+
+Use a dedicated environment with Python 3.11 or newer. Configure the MCP
+client to launch `$python` with `-I`, `-B`, the absolute adapter filename and
+the chosen options as separate arguments. For example, this PowerShell
+snippet prepares the argument list for an online and offline handoff.
+
+```powershell
+$arguments = @("-I", "-B", $adapter, "--live",
+    "--snapshot", (Resolve-Path $snapshot).Path,
+    "--selection", (Resolve-Path $selection).Path,
+    "--reports", (Resolve-Path $parent).Path)
+```
+
+Use the [saved Viewer reference](../../../apps/viewer/README.md#share-an-investigation-selection)
+or a successful `--json shared` response for `$selection`. Set `$snapshot` to
+its exported execution package and `$parent` to an existing return directory.
+Use the Viewer working directory for direct navigation. The launcher grants
+each capability explicitly. Tool arguments never select files or executables.
+
+| Launch options | Tools and inputs |
+| --- | --- |
+| `--live` on Windows | `list_sessions()` verifies local registrations. Pass an exact `endpoint` to `shared_selection`. Call `show_submission` with that endpoint and the primary `operation` and `submission` as decimal strings. |
+| `--snapshot DIR --selection FILE` | `open_snapshot()` verifies the fixed pair and returns the execution, selection, source and a process-local `handle`. This also works offline. |
+| Add `--reports PARENT` to that pair | `write_report` takes the handle, `author`, `ruleVersion`, `finding`, `limits` and `nextExperiment`. It rechecks the selection and exact manifest, then [writes the report](#return-an-investigation-report) from those verified bytes. |
+
+The adapter uses stdio only. It never requests new GPU work, freezes data,
+exports files from the Viewer or changes a selection. Online reads follow the
+Viewer measurement and revocation policy. A previously delivered file remains
+available offline. Close the process to discard the handle. Start a new
+process to grant different paths.
+
+Results carry `origo.capture-mcp/1` and a `status` in structured content and
+JSON text. Live summary IDs are decimal strings. A failed call sets
+`isError`. Check `expired`, `restricted`, `denied`, `unavailable`, `stale`,
+`verification-failed` or `conflict` before retrying. A shared reference can
+still resolve with `coverage` set to `expired`. Only one operation runs at a
+time. Overlapping requests can return `busy`. An input line over 64 KiB
+closes the stream. If a write is interrupted, inspect the destination before
+retrying. Existing report directories are never replaced.
+
 ## Return an investigation report
 
 Use a verified execution snapshot and a [shared Viewer selection](../../../apps/viewer/README.md#share-an-investigation-selection).

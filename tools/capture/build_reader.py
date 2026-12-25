@@ -5,10 +5,14 @@ import sys
 import zipfile
 
 
-def build(destination, compare=False):
+def build(destination, mode=None):
     here = Path(__file__).resolve().parent
     with zipfile.ZipFile(destination, "w") as archive:
-        if compare:
+        if mode == "--mcp":
+            archive.write(here / "mcp_adapter.py", "__main__.py")
+            for name in ("verify_package.py", "live.py", "mcp_tools.py"):
+                archive.write(here / name, name)
+        elif mode == "--compare":
             archive.write(here / "compare.py", "__main__.py")
             for name in ("verify_package.py", "comparison_sources.py", "comparison_rules.py",
                          "viewer_receipts.py", "graph_receipts.py", "replay.py"):
@@ -27,9 +31,11 @@ def build(destination, compare=False):
             archive.write(here.parents[1] / "apps/viewer/tests" / name, name)
         for name in ("d3d12_diagnostics.py", "rhi_diagnostics.py", "vulkan_layers.py"):
             archive.write(here.parent / name, name)
-            if compare:
+            if mode == "--compare":
                 archive.write(here.parent / name, "tools/" + name)
 
 
 if __name__ == "__main__":
-    build(sys.argv[1], "--compare" in sys.argv[2:])
+    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] not in ("--compare", "--mcp"):
+        sys.exit("Usage: build_reader.py OUTPUT [--compare | --mcp]")
+    build(*sys.argv[1:])
