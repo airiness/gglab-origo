@@ -44,7 +44,8 @@ namespace origo::viewer
     {
     }
 
-    void LiveEvidence::Publish(const capture::EvidenceIndex& history, bool restricted) noexcept
+    void LiveEvidence::Publish(const capture::EvidenceIndex& history, bool restricted,
+                               const SharedSelection& selection) noexcept
     {
         const auto policy = Policy();
         const bool locked = (policy & 1) != 0;
@@ -57,7 +58,7 @@ namespace origo::viewer
             }
             return;
         }
-        if (!locked && head.position == m_LastCutoff)
+        if (!locked && head.position == m_LastCutoff && selection == m_LastSelection)
         {
             return;
         }
@@ -74,6 +75,8 @@ namespace origo::viewer
         snapshot.cutoff = head.position;
         snapshot.evictedThrough = page.evictedThrough;
         snapshot.count = page.written;
+        snapshot.selection = selection.primary.run == m_Run ? selection : SharedSelection{};
+        m_LastSelection = selection;
         m_Write = m_Shared.exchange(m_Write | kFresh) & ~kFresh;
         m_LastCutoff = head.position;
         if (locked)
@@ -111,8 +114,8 @@ namespace origo::viewer
         }
         if (command == "status")
         {
-            reply["operations"] =
-                locked ? Json::array({"status"}) : Json::array({"status", "latest", "show"});
+            reply["operations"] = locked ? Json::array({"status"})
+                                         : Json::array({"status", "latest", "show", "shared"});
             if (!locked && m_Work)
             {
                 auto& operations = reply["operations"];
@@ -144,7 +147,8 @@ namespace origo::viewer
         std::array<uint64_t, 4> values{};
         const auto args = std::span{values}.first(count);
         const bool latest = command == "latest";
-        if (!latest && (!count || !ParseArguments(command, args)))
+        const bool shared = command == "shared";
+        if (!latest && !shared && (!count || !ParseArguments(command, args)))
         {
             return result("invalid");
         }
@@ -152,7 +156,7 @@ namespace origo::viewer
         {
             return result("restricted");
         }
-        if (!latest && verb != "show")
+        if (!latest && !shared && verb != "show")
         {
             return result(m_Work ? m_Work->Request(verb, args, policy, ObservationTime(), reply)
                                  : "denied");
@@ -165,6 +169,18 @@ namespace origo::viewer
         const auto& snapshot = m_Snapshots[m_Read];
         reply["cutoff"] = std::to_string(snapshot.cutoff);
         reply["evictedThrough"] = std::to_string(snapshot.evictedThrough);
+        if (shared)
+        {
+            const auto& selection = snapshot.selection;
+            if (!selection.revision)
+            {
+                return result("not-found");
+            }
+            reply["selection"] = DescribeSelection(selection);
+            reply["coverage"] =
+                selection.primary.operation <= snapshot.evictedThrough ? "expired" : "live";
+            return result("ok");
+        }
         for (size_t i = snapshot.count; i > 0; --i)
         {
             const auto& row = snapshot.rows[i - 1].submission;

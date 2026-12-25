@@ -492,6 +492,40 @@ $probe = "$build/Release/origo-observation-costs.exe"
   encoding probe and native reopen separate. Run the isolated Python reader
   on the published package for a cross-process check.
 
+## Return an investigation report
+
+Use a verified execution snapshot and a [shared Viewer selection](../../../apps/viewer/README.md#share-an-investigation-selection).
+Pass a saved `selection.json` or the UTF-8 JSON response from `live.py --json shared`.
+Choose an existing output parent outside the package. For local navigation use
+the Viewer working directory, or copy the complete report directory there.
+
+```powershell
+$reader = "$io/capture-reader.pyz"
+$snapshot = Read-Host "Execution snapshot directory"
+$selection = Read-Host "Selection file"
+$parent = Read-Host "Return directory"
+$result = python -I -B -S $reader $snapshot --selection $selection --write-report $parent `
+    --author "Reviewer" --rule-version "producer/1" --finding "The output references the selected producer." `
+    --limits "No pixel comparison." --next-experiment "Compare the same view in another run." | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "Could not write report" }
+$report = Join-Path $parent $result.reportDirectory
+python -I -B -S $reader $report --open-report --selection $selection
+```
+
+The writer creates `origo-report-<Run>-<revision>` only once. It copies the
+verified execution and manifest bytes to `evidence/` and writes `report.json`
+last. Keep all three files together. After relocation, `--open-report` works
+offline without the original selection file. Supplying `--selection` also
+requires an exact match with the expected revision, graph and section.
+
+`origo.investigation/1` binds the `origo.selection/1` reference to the package ID,
+profile, evidence ID, cutoff domain and value, and SHA-256 of the exact manifest.
+The reader independently verifies the package and its association with the
+reference. It never follows paths supplied by report fields. Each of the five
+text fields must have content and fit in 1,024 UTF-8 bytes without ASCII control
+characters. Reports are limited to 16 KiB. These checks establish consistency.
+The author and interpretation remain claims by the report writer.
+
 ## Archive one frozen measurement
 
 After the producer exits, use the **final** `.json` from a

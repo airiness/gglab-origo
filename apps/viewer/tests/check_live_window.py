@@ -156,6 +156,9 @@ def measure(driver, query, work, frozen):
     locked = query("latest", code=3)
     require(locked["status"] == "restricted" and "evidence" not in locked,
             "measurement exposed evidence")
+    shared = query("shared", code=3)
+    require(shared["status"] == "restricted" and "selection" not in shared,
+            "measurement exposed shared selection")
     if work:
         for command in (("observe", "3", TIMEOUT_MS, WORK_BYTES), ("job", "2"), ("cancel", "2", "2")):
             reply = query(*command, code=3)
@@ -199,7 +202,7 @@ def check(driver, queries, active, measurement, work, folder, tools):
 
     if active:
         require(sessions[0]["endpoint"] == registration["endpoint"], "bad registration")
-        operations = ["status", "latest", "show"] + (["observe"] if work else [])
+        operations = ["status", "latest", "show", "shared"] + (["observe"] if work else [])
         if tools:
             operations.extend(["freeze", "export"])
             require(sessions[0]["snapshotSlots"] == 2 and sessions[0]["exportAttempts"] == 16,

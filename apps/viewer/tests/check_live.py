@@ -60,7 +60,9 @@ def run(host, client):
         check([s["endpoint"] for s in found["sessions"]].count(endpoint) == 1, found)
         status = cli(client, "status", endpoint)
         check(status["backend"] == "vulkan" and int(status["run"]) == (1 << 60) + 1 and
-              status["operations"] == ["status", "latest", "show"], status)
+              status["operations"] == ["status", "latest", "show", "shared"], status)
+        check(cli(client, "shared", endpoint, code=5)["status"] == "not-found",
+              "private navigation leaked before sharing")
         for command in (("observe", "1", "250", "65536"), ("job", "1"), ("cancel", "1", "1"),
                         ("freeze", "1", "250", "1", "3"), ("export", "2", "250", "1")):
             reply = cli(client, command[0], endpoint, *command[1:], code=3)
@@ -89,7 +91,8 @@ def run(host, client):
             wrong[field] += "1"
             reply = live.exchange(endpoint, (".".join(wrong) + " latest").encode("ascii"))
             check(reply == {"schema": "origo.viewer-live/1", "status": "stale"}, reply)
-        for suffix in (b" export", b" export 1 250 3 ../out", b" freeze 2 250 1 0",
+        for suffix in (b" shared 1", b" share 1 3", b" open-report", b" export",
+                       b" export 1 250 3 ../out", b" freeze 2 250 1 0",
                        b" latest\x00", b" edit", b" show 01 3", b" start"):
             denied = live.exchange(endpoint, endpoint.encode("ascii") + suffix)
             check(denied["status"] == "invalid" and "evidence" not in denied, denied)
@@ -101,6 +104,8 @@ def run(host, client):
             raise ValueError("Oversized request received a response")
         action("lock")
         check(cli(client, "status", endpoint)["operations"] == ["status"], "wrong lock")
+        check(cli(client, "shared", endpoint, code=3)["status"] == "restricted",
+              "measurement exposed a shared reference")
         locked = cli(client, "show", endpoint, "1", "3", code=3)
         check(locked["status"] == "restricted" and "evidence" not in locked, locked)
         action("unlock")

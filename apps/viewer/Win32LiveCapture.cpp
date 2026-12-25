@@ -280,11 +280,12 @@ namespace origo::viewer
         }
     }
 
-    void LiveCapture::Publish(const capture::EvidenceIndex& history, bool restricted) noexcept
+    void LiveCapture::Publish(const capture::EvidenceIndex& history, bool restricted,
+                              const SharedSelection& selection) noexcept
     {
         if (Active())
         {
-            m_Service->evidence.Publish(history, restricted);
+            m_Service->evidence.Publish(history, restricted, selection);
         }
     }
 

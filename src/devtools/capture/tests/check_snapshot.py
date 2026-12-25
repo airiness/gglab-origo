@@ -111,6 +111,59 @@ def check_window(moved, read, reject, events, profiled):
           " profiling =", profiled)
 
 
+def check_investigation(root, reader, record):
+    selection = root / "selection.json"
+    ref = dict(schema="origo.selection/1", revision="1", primary=record["primary"]["id"],
+               output=record["output"]["id"], publication=record["publication"], focus="output", section=None)
+    selection.write_bytes(json.dumps(ref).encode())
+    command = [sys.executable, "-B", "-I", "-S", reader]
+
+    def run(*args, reject=False):
+        result = subprocess.run([*command, *args], capture_output=True, cwd=root, timeout=10)
+        require(result.returncode == int(reject), (args, result.stderr))
+        if reject:
+            require(b"Rejected package (investigation)" in result.stderr, result.stderr)
+        else:
+            return json.loads(result.stdout)
+
+    save = ("--write-report", root, "--selection", selection, "--author", "test", "--rule-version", "1",
+            "--finding", "Output submitted.", "--limits", "Presentation failed.", "--next-experiment", "Retry.")
+    run(root / "independent", *save, reject=True)
+    run(root / "slice", *save[:-1], "line\nbreak", reject=True)
+    result = run(root / "slice", *save)
+    run(root / "slice", *save, reject=True)
+    report = root / result["reportDirectory"]
+    meta = (root / "slice/manifest.json").read_bytes()
+    key = json.loads(meta)
+    expected = dict(packageId=key["packageId"], profile=key["profile"], evidenceId="snapshot",
+                    manifestSha256=hashlib.sha256(meta).hexdigest(), cutoff=record["cutoff"],
+                    cutoffDomain="evidence-position")
+    target = root / "relocated"
+    report.rename(target)
+    path = target / "report.json"
+    original = path.read_bytes()
+    read = (target, "--open-report", "--selection", selection)
+    verified = run(*read)["investigation"]
+    require(verified["source"] == expected and verified["selection"] == ref, "wrong frozen source")
+    for change in (lambda r: r["source"].update(packageId="x"),
+                   lambda r: r["source"].update(cutoff="0"),
+                   lambda r: r["source"].update(path="../slice"),
+                   lambda r: r["selection"].update(revision="2"),
+                   lambda r: r["selection"]["output"].update(point="1"),
+                   lambda r: r.update(limits=" "), lambda r: r.update(author="a" * 1025)):
+        doc = json.loads(original)
+        change(doc)
+        path.write_bytes(json.dumps(doc).encode())
+        run(*read, reject=True)
+    path.write_bytes(b'{"schema":"origo.investigation/1",' + original[1:])
+    run(*read, reject=True)
+    path.write_bytes(original)
+    artifact = target / "evidence/execution.json"
+    artifact.rename(target / "detached.json")
+    run(*read, reject=True)
+    print("Checked portable report, pinned selection, source binding and malformed handoffs")
+
+
 def check(root, tool, reader, producer, *options):
     tool = Path(tool).resolve()
     producer = Path(producer).resolve()
@@ -327,6 +380,7 @@ def check(root, tool, reader, producer, *options):
     if not options:
         read(moved / "blocked", broken=True)
         record = read(moved / "slice")["execution"]
+        check_investigation(moved, standalone, record)
         require(record["work"]["items"] == [[4, 2, 1, 8], [5, 0, 4, 7]] and
                 record["work"]["first"] == 1 and record["presentation"] == "failed" and
                 record["output"]["id"]["point"] == str(2**64 - 1), "Incorrect frozen range")

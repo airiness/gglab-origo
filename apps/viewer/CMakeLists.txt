@@ -63,7 +63,7 @@ endif()
 # Private Viewer headers and inline scopes must have the same definition in white-box tests.
 if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
     target_sources(origo-viewer-runtime PRIVATE WindowCapture.h WindowCapture.cpp Investigation.h Investigation.cpp
-        SceneEvidence.cpp SceneEvidence.h)
+        SceneEvidence.cpp SceneEvidence.h SharedSelection.cpp SharedSelection.h)
     if(ORIGO_BUILD_CAPTURE_IO)
         target_link_libraries(origo-viewer-runtime PRIVATE origo::capture_io)
     endif()
@@ -74,7 +74,7 @@ if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
     list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE=1)
 else()
     origo_exclude_sources(WindowCapture.h WindowCapture.cpp Investigation.h Investigation.cpp
-        SceneEvidence.cpp SceneEvidence.h)
+        SceneEvidence.cpp SceneEvidence.h SharedSelection.cpp SharedSelection.h)
     list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE=0)
 endif()
 list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE_IO=$<BOOL:${ORIGO_BUILD_CAPTURE_IO}>)
@@ -353,7 +353,7 @@ endif()
 if(WIN32 AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE AND PROJECT_IS_TOP_LEVEL
     AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-live-tests tests/LiveCaptureTests.cpp tests/check_live.py
-        tests/check_live_window.py)
+        tests/check_live_window.py tests/check_handoff.py)
     target_compile_definitions(origo-viewer-live-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-live-tests PRIVATE origo::viewer origo::graph_capture
         origo::render_session nlohmann_json::nlohmann_json)

@@ -127,6 +127,40 @@ reply, 3 for access denied or measurement restrictions, 4 for expired coverage,
 8 for a full job table.
 See [live checks](tests/README.md#live-submission-queries).
 
+### Share an investigation selection
+
+In **Investigate**, select a retained submission, choose **Scene graph** or
+**Output graph**, then click **Share selection**. The reference fixes the Run,
+scene publication, primary and related output IDs, selected graph and any
+recorded section. Selecting a later submission leaves the share unchanged.
+Each new share replaces the previous revision. **Unshare** withdraws that
+reference. It does not delete copies or revoke access to the live history.
+
+With Capture IO enabled, click **Save ref** to write a new
+`origo-selection-<Run>-<revision>/selection.json` in the working directory.
+This also works without a live endpoint. To preserve evidence, separately use
+**Hold** if results are pending, **Freeze** and **Export frozen** on the same
+submission. A reference alone reserves no storage and requests no GPU work.
+
+With `--capture-live`, a reader can also retrieve the same selection.
+
+```powershell
+python -B -I -S $client shared $endpoint
+python -B -I -S $client --json shared $endpoint
+```
+
+`shared` returns exit 5 before sharing or after withdrawal. An existing
+reference still returns exit 0 with `coverage: expired` once it leaves the
+online index. A local Hold can outlive that index. The reference grants no
+freeze, export or editing capability.
+
+Use the [offline reader](../../src/devtools/capture/README.md#return-an-investigation-report)
+to return a report to the Viewer working directory. **Open report** checks the
+current shared revision and its frozen evidence before navigating. The panel
+labels an expired live row and keeps the report at its original cutoff.
+Invalid or missing files leave the investigation selection unchanged. Saving
+and opening files run synchronously between operations outside measurement.
+
 ### Request one Detailed observation
 
 To let processes in the same logon request extra GPU work, add both

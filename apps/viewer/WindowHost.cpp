@@ -196,11 +196,9 @@ namespace origo::viewer
                         // to sleep. A queued measurement starts on the next operation.
                         if (m_Live)
                         {
-                            bool restricted = MeasurementLocked();
-#if ORIGO_VIEWER_PROFILING
-                            restricted |= m_Profiler.MeasurementStarting();
-#endif
-                            m_Live->Publish(m_Capture->History(), restricted);
+                            const bool restricted = InvestigationLocked();
+                            m_Live->Publish(m_Capture->History(), restricted,
+                                            m_Investigation->Shared());
                             m_Live->Advance(*m_Capture, restricted, !m_OnceAt);
                         }
 #endif
@@ -400,6 +398,15 @@ namespace origo::viewer
             }
 
 #if ORIGO_VIEWER_CAPTURE
+            [[nodiscard]] bool InvestigationLocked() const
+            {
+#if ORIGO_VIEWER_PROFILING
+                return MeasurementLocked() || m_Profiler.MeasurementStarting();
+#else
+                return false;
+#endif
+            }
+
             void ReportCapture(bool closing)
             {
                 if (m_Capture)
@@ -420,7 +427,7 @@ namespace origo::viewer
                     m_Capture->Report(closing);
                     if (m_Investigation)
                     {
-                        m_Investigation->FlushExport(MeasurementLocked());
+                        m_Investigation->FlushFiles(InvestigationLocked());
                     }
                 }
             }
@@ -1126,7 +1133,7 @@ namespace origo::viewer
                     }
                     ReportControl(m_Diagnostics, "Stop sharing");
                     ImGui::SameLine();
-                    if (!MeasurementLocked() && m_Live->Jobs())
+                    if (!InvestigationLocked() && m_Live->Jobs())
                     {
                         const auto& jobs = *m_Live->Jobs();
                         ImGui::Text("Live:%s%s (%zu pending)", jobs.CanObserve() ? " Detailed" : "",
@@ -1134,8 +1141,9 @@ namespace origo::viewer
                     }
                     else
                     {
-                        ImGui::TextUnformatted(MeasurementLocked() ? "Live: status only"
-                                                                   : "Live: read-only submissions");
+                        ImGui::TextUnformatted(InvestigationLocked()
+                                                   ? "Live: status only"
+                                                   : "Live: read-only submissions");
                     }
                     if (const auto peer = m_Live->Peer())
                     {
@@ -1146,11 +1154,15 @@ namespace origo::viewer
 #endif
 #if ORIGO_VIEWER_CAPTURE
                 const devtools::ProfileInspection* inspection = nullptr;
+                bool live = false;
+#if ORIGO_VIEWER_LIVE
+                live = m_Live && m_Live->Active();
+#endif
 #if ORIGO_VIEWER_PROFILING
                 inspection = m_Profiler.Inspection();
 #endif
                 if (m_Investigation &&
-                    m_Investigation->Draw(m_OnceAt, MeasurementLocked(), inspection))
+                    m_Investigation->Draw(m_OnceAt, InvestigationLocked(), live, inspection))
                 {
                     return;
                 }

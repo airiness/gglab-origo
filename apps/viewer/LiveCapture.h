@@ -2,6 +2,7 @@
 
 #include "WindowCapture.h"
 #include "LiveWork.h"
+#include "SharedSelection.h"
 
 #include <array>
 #include <atomic>
@@ -18,7 +19,8 @@ namespace origo::viewer
     public:
         LiveEvidence(std::string endpoint, uint64_t run, std::string_view backend,
                      uint64_t deviceGeneration, LiveWork* work = nullptr);
-        void Publish(const capture::EvidenceIndex& history, bool restricted) noexcept;
+        void Publish(const capture::EvidenceIndex& history, bool restricted,
+                     const SharedSelection& selection = {}) noexcept;
         [[nodiscard]] const std::string& Endpoint() const noexcept { return m_Endpoint; }
         [[nodiscard]] uint64_t Policy() const noexcept { return m_Policy.load(); }
         [[nodiscard]] std::string Answer(std::string_view request, uint64_t policy);
@@ -28,6 +30,7 @@ namespace origo::viewer
         {
             uint64_t cutoff = 0, evictedThrough = 0;
             size_t count = 0;
+            SharedSelection selection{};
             std::array<capture::IndexedEvidence, WindowCapture::kHistoryRecords> rows{};
         };
         std::string m_Endpoint;
@@ -42,6 +45,7 @@ namespace origo::viewer
         size_t m_Write = 0, m_Read = 1;
         std::atomic<size_t> m_Shared{2};
         uint64_t m_LastCutoff = 0;
+        SharedSelection m_LastSelection{};
         // Odd values restrict access to status. A request cannot span policy changes.
         std::atomic<uint64_t> m_Policy{0};
     };
@@ -52,7 +56,8 @@ namespace origo::viewer
         LiveCapture(const capture::EvidenceIndex& history, std::string_view backend,
                     bool work = false, uint32_t exportItems = 0);
         ~LiveCapture();
-        void Publish(const capture::EvidenceIndex& history, bool restricted) noexcept;
+        void Publish(const capture::EvidenceIndex& history, bool restricted,
+                     const SharedSelection& selection = {}) noexcept;
         void Revoke() noexcept;
         [[nodiscard]] LiveWork* Jobs() const noexcept;
         void Advance(WindowCapture& capture, bool restricted, bool available) noexcept;

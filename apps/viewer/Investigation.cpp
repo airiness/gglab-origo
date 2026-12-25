@@ -141,6 +141,9 @@ namespace origo::viewer
     void Investigation::Select(Reference item)
     {
         m_Selected = item;
+#if ORIGO_VIEWER_CAPTURE_IO
+        m_Report.reset();
+#endif
         m_ShowOutput = false;
         m_Message.clear();
         if (!item.sequence)
@@ -209,9 +212,43 @@ namespace origo::viewer
         m_Message.clear();
     }
 
-    void Investigation::FlushExport([[maybe_unused]] bool locked)
+    void Investigation::FlushFiles([[maybe_unused]] bool locked)
     {
 #if ORIGO_VIEWER_CAPTURE_IO
+        // Only the local user can request file I/O. Consume even a denied action.
+        const auto action = std::exchange(m_FileAction, FileAction::None);
+        if (action != FileAction::None)
+        {
+            if (locked)
+            {
+                m_Message = "Measurement locked. Try again after it ends.";
+                return;
+            }
+            try
+            {
+                if (action == FileAction::Save)
+                {
+                    m_Message = "Saved ./" + SaveSelection(m_Shared);
+                }
+                else
+                {
+                    m_Report.reset();
+                    auto report = OpenReport(m_Shared);
+                    Select(m_SharedScene);
+                    m_ShowOutput = m_Shared.showOutput;
+                    m_Report = std::move(report);
+                    if (!Resolve())
+                    {
+                        m_Message = "Live row expired. See the report's frozen evidence.";
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                m_Message = std::format("Handoff failed. {}", error.what());
+            }
+            return;
+        }
         if (!std::exchange(m_Export, false))
         {
             return;
@@ -355,6 +392,74 @@ namespace origo::viewer
             ImGui::TextDisabled("Export needs ORIGO_BUILD_CAPTURE_IO");
 #endif
         }
+    }
+
+    void Investigation::Sharing(bool locked)
+    {
+        const auto* row = Resolve();
+        if (Button("Share selection", !locked && row && m_LastShare != UINT64_MAX))
+        {
+            const auto output = row->output ? std::optional{row->output->id} : std::nullopt;
+            const auto* scene = m_Capture.History().Scene(row->primary.id);
+            const auto section =
+                scene && scene->section ? std::optional{scene->section->binding} : std::nullopt;
+            m_SharedScene = m_Selected;
+            m_Shared = {++m_LastShare,
+                        m_Selected.id,
+                        *row->publication,
+                        output,
+                        m_ShowOutput && output.has_value(),
+                        section};
+            m_Message.clear();
+#if ORIGO_VIEWER_CAPTURE_IO
+            m_Report.reset();
+#endif
+        }
+        if (!m_Shared.revision)
+        {
+            return;
+        }
+        ImGui::SameLine();
+        if (Button("Unshare"))
+        {
+            m_SharedScene = {};
+            m_Shared = {};
+            m_Message.clear();
+#if ORIGO_VIEWER_CAPTURE_IO
+            m_Report.reset();
+#endif
+            return;
+        }
+#if ORIGO_VIEWER_CAPTURE_IO
+        ImGui::SameLine();
+        if (Button("Save ref", !locked))
+        {
+            m_FileAction = FileAction::Save;
+        }
+        ImGui::SameLine();
+        if (Button("Open report", !locked))
+        {
+            m_FileAction = FileAction::Open;
+        }
+#endif
+        ImGui::Text("Share %llu  #%llu  %s", m_Shared.revision, m_Shared.publication.sequence,
+                    m_Shared.showOutput ? "Output" : "Scene");
+        if (const auto& section = m_Shared.section)
+        {
+            ImGui::Text("Instance %u gen %u  section %u", section->instance.slot,
+                        section->instance.generation, section->section);
+        }
+#if ORIGO_VIEWER_CAPTURE_IO
+        if (m_Report)
+        {
+            ImGui::TextWrapped("Report at cutoff %llu by %s (%s)", m_Report->cutoff,
+                               m_Report->author.c_str(), m_Report->ruleVersion.c_str());
+            ImGui::TextWrapped("Package %s", m_Report->packageId.c_str());
+            ImGui::TextWrapped("Finding: %s", m_Report->finding.c_str());
+            ImGui::TextWrapped("Limits: %s", m_Report->limits.c_str());
+            ImGui::TextWrapped("Next: %s", m_Report->nextExperiment.c_str());
+        }
+#endif
     }
 
     void Investigation::Details(const capture::Submission& row)
@@ -549,7 +654,7 @@ namespace origo::viewer
         }
     }
 
-    bool Investigation::Draw(uint64_t& onceAt, bool locked,
+    bool Investigation::Draw(uint64_t& onceAt, bool locked, bool live,
                              const devtools::ProfileInspection* profile)
     {
         if (Button("Investigate"))
@@ -566,6 +671,10 @@ namespace origo::viewer
         }
         ImGui::PushID("investigation");
         Navigation(profile, locked);
+        if (live || ORIGO_VIEWER_CAPTURE_IO)
+        {
+            Sharing(locked);
+        }
         Future(onceAt, locked);
         if (!m_Message.empty())
         {
@@ -598,6 +707,11 @@ namespace origo::viewer
                   {"held", m_Held.sequence},
                   {"bookmark", m_Bookmarks[static_cast<size_t>(m_Slot)].sequence},
                   {"frozen", m_Frozen ? m_Frozen->row.submission.publication->sequence : 0},
+                  {"shareRevision", m_Shared.revision},
+                  {"sharedSequence", m_Shared.publication.sequence},
+#if ORIGO_VIEWER_CAPTURE_IO
+                  {"reportCutoff", m_Report ? m_Report->cutoff : 0},
+#endif
                   {"cutoff", m_Frozen ? m_Frozen->cutoff : 0},
                   {"graph", graph},
                   {"output", m_ShowOutput},

@@ -28,7 +28,7 @@ SECURITY_SQOS_PRESENT = 0x100000
 SECURITY_IDENTIFICATION = 0x10000
 EXIT = {"ok": 0, "unavailable": 1, "invalid": 2, "denied": 3, "restricted": 3, "expired": 4,
         "not-found": 5, "mismatch": 6, "stale": 6, "conflict": 7, "busy": 8}
-ARGUMENTS = {"status": (), "latest": (), "show": ("operation", "submission"),
+ARGUMENTS = {"status": (), "latest": (), "show": ("operation", "submission"), "shared": (),
              "observe": ("key", "timeout_ms", "byte_limit"), "job": ("key",),
              "freeze": ("key", "timeout_ms", "operation", "submission"),
              "export": ("key", "timeout_ms", "freeze_id"), "cancel": ("key", "job_id")}
@@ -37,6 +37,34 @@ JOBS = ("observe", "freeze", "export", "job", "cancel")
 
 def positive(value):
     return isinstance(value, str) and re.fullmatch("[1-9][0-9]{0,19}", value) and int(value) <= MAX_ID
+
+
+def check_shared(reply):
+    ref = reply["selection"]
+    key = ref["primary"]
+    pub = ref["publication"]
+    output = ref["output"]
+    section = ref["section"]
+    fields = {"run", "operation", "graph", "submission", "point"}
+    if (reply["restricted"] or ref["schema"] != "origo.selection/1"
+            or not positive(ref["revision"]) or not positive(reply["cutoff"])
+            or not (reply["evictedThrough"] == "0" or positive(reply["evictedThrough"]))
+            or key["run"] != reply["run"] or set(key) != fields or not all(map(positive, key.values()))
+            or not positive(pub["scene"]) or not positive(pub["sequence"])
+            or not (pub["revision"] == "0" or positive(pub["revision"]))
+            or ref["focus"] not in ("primary", "output") or ref["focus"] == "output" and not output
+            or output is not None and (set(output) != fields or not all(map(positive, output.values()))
+                                       or any(output[k] != key[k] for k in ("run", "operation")))):
+        raise ValueError("Invalid shared selection")
+    if section is not None:
+        for obj in (section["instance"], section["geometry"]):
+            if (set(obj) != {"slot", "generation"} or not obj["generation"]
+                    or not all(type(v) is int and 0 <= v < 2**32
+                               for v in (obj["slot"], obj["generation"], section["section"]))):
+                raise ValueError("Invalid shared section")
+    expired = int(key["operation"]) <= int(reply["evictedThrough"])
+    if reply["coverage"] != ("expired" if expired else "live"):
+        raise ValueError("Invalid shared coverage")
 
 
 def check_job(reply, command):
@@ -159,6 +187,8 @@ def query(endpoint, command):
         if command == "status":
             allowed = ["status"] if reply["restricted"] else ["status", "latest", "show"]
             operations = reply["operations"]
+            if not reply["restricted"] and "shared" in operations:
+                allowed.append("shared")
             if not reply["restricted"] and operations != allowed:
                 if "observe" in operations:
                     allowed.append("observe")
@@ -175,6 +205,8 @@ def query(endpoint, command):
                     raise ValueError("Missing live job limits")
             if operations != allowed:
                 raise ValueError("Wrong live capability set")
+        elif command == "shared":
+            check_shared(reply)
         elif command.partition(" ")[0] in JOBS:
             check_job(reply, command)
         else:
@@ -216,6 +248,13 @@ def human(reply):
         return f"{reply['status']}: {reply.get('error', 'request refused')}"
     if "operations" in reply:
         return reply["endpoint"] + "  " + ", ".join(reply["operations"])
+    if "selection" in reply:
+        ref = reply["selection"]
+        key = ref["primary"]
+        return (f"Run {key['run']}  share {ref['revision']}  operation {key['operation']}  "
+                f"submission {key['submission']}  scene sequence {ref['publication']['sequence']}\n"
+                f"{ref['focus']} graph {ref[ref['focus']]['graph']}  "
+                f"section {ref['section']}  {reply['coverage']}  cutoff {reply['cutoff']}")
     if "job" in reply:
         row = reply["job"]
         details = "  ".join(f"{k} {row[k]}" for k in (

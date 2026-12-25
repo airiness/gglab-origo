@@ -282,7 +282,10 @@ namespace origo::capture
     Package ReadPackage(const fs::path& directory)
     {
         detail::Check(fs::is_directory(fs::symlink_status(directory)), "Invalid archive directory");
-        return detail::Decode(
-            directory, detail::ReadFileBytes(directory / "manifest.json", detail::FileRole::Entry));
+        const auto bytes =
+            detail::ReadFileBytes(directory / "manifest.json", detail::FileRole::Entry);
+        auto package = detail::Decode(directory, bytes);
+        package.manifestSha256 = detail::Sha256(bytes);
+        return package;
     }
 }

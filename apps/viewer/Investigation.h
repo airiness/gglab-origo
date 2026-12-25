@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WindowCapture.h"
+#include "SharedSelection.h"
 
 #include <array>
 #include <memory>
@@ -33,9 +34,11 @@ namespace origo::viewer
         void Graphs(const render::ScenePublishReceipt& scene,
                     std::shared_ptr<const OutputSubmission> output);
         // Returns true while the existing Viewer panel is displaying the investigation.
-        bool Draw(uint64_t& onceAt, bool locked, const devtools::ProfileInspection* profile);
+        bool Draw(uint64_t& onceAt, bool locked, bool live,
+                  const devtools::ProfileInspection* profile);
         [[nodiscard]] auto NextResource() const noexcept { return m_NextResource; }
-        void FlushExport(bool locked);
+        void FlushFiles(bool locked);
+        [[nodiscard]] const SharedSelection& Shared() const noexcept { return m_Shared; }
 
     private:
         struct Reference
@@ -54,6 +57,7 @@ namespace origo::viewer
         void Freeze();
         bool Button(const char* name, bool enabled = true);
         void Navigation(const devtools::ProfileInspection* profile, bool locked);
+        void Sharing(bool locked);
         void Details(const capture::Submission& row);
         [[nodiscard]] bool Inspect(const capture::Submission& row,
                                    const devtools::ProfileInspection* profile);
@@ -64,6 +68,19 @@ namespace origo::viewer
         uint32_t m_Maps;
         std::array<Reference, WindowCapture::kHistoryRecords> m_Recent{};
         Reference m_Latest{}, m_Selected{}, m_Held{}, m_Graphs{};
+        Reference m_SharedScene{};
+        SharedSelection m_Shared{};
+        uint64_t m_LastShare = 0;
+#if ORIGO_VIEWER_CAPTURE_IO
+        enum class FileAction
+        {
+            None,
+            Save,
+            Open
+        };
+        FileAction m_FileAction = FileAction::None;
+        std::optional<InvestigationReport> m_Report;
+#endif
         std::array<Reference, 4> m_Bookmarks{};
         int m_Slot = 0;
         uint64_t m_Query = 0;

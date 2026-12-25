@@ -29,9 +29,9 @@ namespace
         {
             Require(read(request).at("status") == "stale", "accepted stale registration");
         }
-        for (auto request :
-             {"test observe", "test export", "test show 0 3", "test show 01 3", "test show 1 3 ",
-              "test latest extra", "test show 1", "test show 1 18446744073709551616"})
+        for (auto request : {"test observe", "test export", "test shared 1", "test show 0 3",
+                             "test show 01 3", "test show 1 3 ", "test latest extra", "test show 1",
+                             "test show 1 18446744073709551616"})
         {
             Require(read(request).at("status") == "invalid", "accepted malformed command");
         }
@@ -48,7 +48,19 @@ namespace
                     history.Update(first),
                 "failed work update");
         Require(read("test latest") == pending, "updated before publication");
+        const viewer::SharedSelection selection{1, first.primary.id, *first.publication};
+        Require(read("test shared").at("status") == "not-found", "shared private selection");
+        live.Publish(history, false, selection);
+        const auto shared = read("test shared").at("selection");
+        Require(shared.at("primary").at("run") == std::to_string(kRun) &&
+                    shared.at("publication").at("sequence") == "1" && shared.at("revision") == "1",
+                "wrong shared submission");
         live.Publish(history, false);
+        Require(read("test shared").at("status") == "not-found", "stale share at same cutoff");
+        auto foreign = selection;
+        foreign.primary.run++;
+        live.Publish(history, false, foreign);
+        Require(read("test shared").at("status") == "not-found", "accepted cross-run share");
         const auto updated = read("test latest");
         Require(updated.at("evidence").at("effective") == 0 &&
                     updated.at("cutoff") != pending.at("cutoff"),
@@ -59,9 +71,13 @@ namespace
                 "failed to rotate history");
         live.Publish(history, true);
         Require(read("test latest").at("status") == "restricted" &&
+                    read("test shared").at("status") == "restricted" &&
                     read("test status").at("operations") == Json::array({"status"}),
                 "exposed evidence while measuring");
-        live.Publish(history, false);
+        live.Publish(history, false, selection);
+        Require(read("test shared").at("selection") == shared &&
+                    read("test shared").at("coverage") == "expired",
+                "eviction redirected a shared reference");
         Require(Json::parse(live.Answer("test latest", previous)).at("status") == "stale",
                 "reused pre-measurement authorization");
         Require(read("test show 1 3").at("status") == "expired" &&
@@ -120,8 +136,8 @@ namespace
         const auto read = [&](std::string_view request)
         { return Json::parse(live.Answer(request, live.Policy())); };
         Require(read("test status").at("operations") ==
-                        Json::array(
-                            {"status", "latest", "show", "freeze", "export", "job", "cancel"}) &&
+                        Json::array({"status", "latest", "show", "shared", "freeze", "export",
+                                     "job", "cancel"}) &&
                     read("test observe 1 5000 64").at("status") == "denied",
                 "snapshot access granted GPU observation");
         for (auto request :

@@ -147,13 +147,21 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load_manifest(root):
+def manifest_bytes(root):
     info = root.lstat()
     require(stat.S_ISDIR(info.st_mode) and not_reparse_point(info), "Invalid package directory")
-    manifest = decode(read(root / "manifest.json", MAX_METADATA_BYTES, entry=True))
+    return read(root / "manifest.json", MAX_METADATA_BYTES, entry=True)
+
+
+def parse_manifest(data):
+    manifest = decode(data)
     require(manifest["format"] == "origo.capture/1", "Unsupported capture format")
     require(re.fullmatch("[0-9a-f]{32}", manifest["packageId"]), "Invalid package identity")
     return manifest
+
+
+def load_manifest(root):
+    return parse_manifest(manifest_bytes(root))
 
 
 def inventory(root, manifest, roles):
@@ -499,12 +507,92 @@ def verify_detailed(root, manifest):
     return result
 
 
-def read_execution(directory, manifest):
+def execution_bytes(directory, manifest):
     extended = manifest["profile"] == "execution-snapshot/2"
     schema = verify_snapshot.SCENE_SCHEMA if extended else verify_snapshot.SCHEMA
     roles = (("execution", "execution.json", schema, MAX_METADATA_BYTES),)
-    snapshot = decode(inventory(directory, manifest, roles)["execution"])
-    return verify_snapshot.verify(snapshot, manifest, same)
+    return inventory(directory, manifest, roles)["execution"]
+
+
+def read_execution(directory, manifest):
+    return verify_snapshot.verify(decode(execution_bytes(directory, manifest)), manifest, same)
+
+
+REPORT_BYTES = 16 * 1024
+REPORT_FIELDS = ("author", "ruleVersion", "finding", "limits", "nextExperiment")
+
+
+def read_selection(path):
+    ref = decode(read(path, REPORT_BYTES))
+    if ref["schema"] == "origo.viewer-live/1":
+        require(ref["status"] == "ok" and ref["restricted"] is False and
+                ref["application"] == "viewer" and ref["run"] == ref["selection"]["primary"]["run"],
+                "Expected a successful shared selection reply")
+        ref = ref["selection"]
+    return ref
+
+
+def check_selection(ref, doc):
+    verify_snapshot.decimal(ref["revision"], positive=True)
+    output = doc["output"] and doc["output"]["id"]
+    require(doc["publication"] and (ref["focus"] == "primary" or ref["focus"] == "output" and output),
+            "Missing publication or selected graph")
+    section = doc.get("scene", {}).get("section")
+    if section:
+        section = {k: section["binding"][k] for k in ("instance", "geometry", "section")}
+    same(ref, dict(schema="origo.selection/1", revision=ref["revision"], primary=doc["primary"]["id"],
+                   publication=doc["publication"], output=output, focus=ref["focus"], section=section),
+         "selection and frozen evidence")
+
+
+def investigation(args):
+    if args.open_report:
+        info = args.directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and not_reparse_point(info), "Invalid report directory")
+        report = decode(read(args.directory / "report.json", REPORT_BYTES))
+        directory = args.directory / "evidence"
+        ref = report["selection"]
+        if args.selection:
+            same(ref, read_selection(args.selection), "requested selection")
+    else:
+        directory = args.directory
+        ref = read_selection(args.selection)
+        report = {key: getattr(args, key) for key in REPORT_FIELDS}
+
+    # Validate precisely the bytes we will copy. No path comes from the report.
+    entry = manifest_bytes(directory)
+    manifest = parse_manifest(entry)
+    require(manifest["profile"] in ("execution-snapshot/1", "execution-snapshot/2"),
+            "Expected an execution snapshot")
+    data = execution_bytes(directory, manifest)
+    result = verify_snapshot.verify(decode(data), manifest, same)
+    check_selection(ref, result["execution"])
+    source = dict(packageId=manifest["packageId"], profile=manifest["profile"], evidenceId="snapshot",
+                  manifestSha256=digest(entry), cutoffDomain=manifest["cutoffDomain"], cutoff=manifest["cutoff"])
+    for key in REPORT_FIELDS:
+        text = report[key]
+        require(isinstance(text, str) and text.strip(" ") and len(text.encode("utf-8")) <= 1024
+                and not re.search(r"[\x00-\x1f\x7f]", text), "Invalid report field " + key)
+    expected = dict(schema="origo.investigation/1", source=source, selection=ref,
+                    **{key: report[key] for key in REPORT_FIELDS})
+    if args.open_report:
+        same(report, expected, "investigation report")
+    else:
+        encoded = (json.dumps(expected, ensure_ascii=False) + "\n").encode("utf-8")
+        require(len(encoded) <= REPORT_BYTES, "Oversized report")
+        name = f"origo-report-{ref['primary']['run']}-{ref['revision']}"
+        root = args.write_report / name
+        require(directory.resolve() not in root.resolve().parents, "Report inside source package")
+        root.mkdir()
+        evidence = root / "evidence"
+        evidence.mkdir()
+        for path, content in ((evidence / "execution.json", data), (evidence / "manifest.json", entry),
+                              (root / "report.json", encoded)):
+            with path.open("xb") as stream:
+                stream.write(content)
+        result["reportDirectory"] = name
+    result["investigation"] = expected
+    return result
 
 
 def main():
@@ -514,10 +602,33 @@ def main():
                         help="require native validation evidence (offscreen-clear/1 only)")
     parser.add_argument("--override-history", nargs="+", type=Path,
                         help="subsequent static-section snapshots, one override per publication")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--write-report", type=Path, metavar="PARENT",
+                         help="return a report and a verified snapshot copy under PARENT")
+    actions.add_argument("--open-report", action="store_true", help="verify a portable investigation")
+    parser.add_argument("--selection", type=Path, help="saved selection or JSON shared reply")
+    parser.add_argument("--author")
+    parser.add_argument("--rule-version", dest="ruleVersion")
+    parser.add_argument("--finding")
+    parser.add_argument("--limits")
+    parser.add_argument("--next-experiment", dest="nextExperiment")
     args = parser.parse_args()
+    fields = [getattr(args, key) is not None for key in REPORT_FIELDS]
+    if args.write_report and not (args.selection and all(fields)):
+        parser.error("writing requires a selection, author, rule version, finding, limits and next experiment")
+    if not args.write_report and (any(fields) or args.selection and not args.open_report):
+        parser.error("unexpected investigation arguments")
+    if (args.write_report or args.open_report) and (args.strict_validation or args.override_history):
+        parser.error("incompatible investigation options")
     start = time.perf_counter_ns()
     stage = "manifest"
     try:
+        if args.write_report or args.open_report:
+            stage = "investigation"
+            result = investigation(args)
+            result["verifyUs"] = (time.perf_counter_ns() - start) // 1000
+            print(json.dumps(result))
+            return 0
         manifest = load_manifest(args.directory)
         if args.override_history:
             require(manifest["profile"] == "execution-snapshot/2", "Expected a scene checkpoint")

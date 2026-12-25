@@ -138,6 +138,8 @@ namespace origo::capture
         Cutoff cutoff;
         std::vector<Evidence> evidence;
         std::vector<Artifact> artifacts;
+        // Digest of the exact manifest bytes verified by ReadPackage.
+        std::string manifestSha256;
     };
 
     // All operations throw on invalid input or I/O failure. Staging claims a new directory.

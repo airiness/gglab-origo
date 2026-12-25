@@ -222,6 +222,26 @@ After the Viewer exits, the test moves each package, matches it to the native
 scene and output receipts and runs both readers. Keep `private`, `shared` and
 `moved` together. The empty collision directory in `shared` is intentional.
 
+### Selection and report handoff
+
+Use the same Windows desktop and Capture IO builds as above. The reader and
+inspector can come from the backend-free Release build. Use a fresh output
+directory per configuration and adapter. Add `--file-only` to exercise the
+same navigation and both report readers with the live endpoint disabled.
+
+```powershell
+$tools = @("$io/Release/origo-capture.exe", "$io/capture-reader.pyz")
+python -B apps/viewer/tests/check_handoff.py "$build/Develop/origo-viewer.exe" @tools --backend $api --adapter $adapter --output "$fresh-handoff" --profile
+python -B apps/viewer/tests/check_handoff.py "$unprofiled/Develop/origo-viewer.exe" @tools --backend $api --adapter $adapter --output "$fresh-handoff-unprofiled"
+```
+
+The driver checks the first 500 publications against a control. It shares scene
+436, selects 480, queries a third scene, verifies a changed manifest is refused,
+then opens the original report before and after Hold release. It also shares a
+Detailed section and changes the editor selection before opening the report.
+After shutdown it moves both reports and matches their evidence to the original
+receipts. Keep the control, handoff logs, references and both moved reports.
+
 ## Investigation panel
 
 Use a Windows desktop, a Develop build with the Viewer window and both Capture
