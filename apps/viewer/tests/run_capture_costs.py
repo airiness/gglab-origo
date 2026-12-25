@@ -72,6 +72,58 @@ def deployment(args):
     return dict(files=inputs, settings=config)
 
 
+# Fixed Detailed workload: ordinary intra-graph barriers and the final GPU uses
+# left on each buffer (compute write, optional shader read, and readback copy).
+BUFFER_USES = {
+    "Fixed geometry work": (2, "CW"),
+    "Compact work": (3, "CRW"),
+    "Work counts": (3, "CRW"),
+    "Work diagnostics": (3, "CW"),
+    "Work bucket": (2, "CRW"),
+    "Work checks": (2, "CW"),
+}
+# Color and depth transitions plus six host readbacks. Initial uploads add
+# dependencies only on the first warm-up submission.
+OTHER_BARRIERS = 3 + len(BUFFER_USES)
+INITIAL_BARRIERS = 19
+FULL_REUSE_BARRIERS = OTHER_BARRIERS + sum(local + len(uses) for local, uses in BUFFER_USES.values())
+TRACE = "Scene barriers "
+
+
+def check_scene_barriers(trace, copying):
+    require(len(trace) == WARMUP + FRAMES, "incomplete scene barrier history")
+    previous = {}
+    measured = 0
+    observations = 4 if copying else 0  # Before and after each of the two copies.
+    for sequence, line in enumerate(trace, 1):
+        header, *buffers = line.split("|")
+        index, total, captured = map(int, header.split())
+        require(index == sequence and captured == observations, f"wrong scene barrier header {sequence}")
+        expected = INITIAL_BARRIERS if sequence == 1 else OTHER_BARRIERS
+        current = {}
+        names = set()
+        for item in buffers:
+            name, identity, count, sources = item.split(":")
+            allocation = int(identity)
+            require(name in BUFFER_USES and name not in names and 0 < allocation < 2**64
+                    and allocation not in current, f"invalid buffer identity at scene {sequence}")
+            names.add(name)
+            local, final = BUFFER_USES[name]
+            # Use the prior role of this allocation, even after a gap or a role change.
+            prior = previous.get(allocation, "")
+            needed = local + len(prior) + (observations if name == "Work counts" else 0)
+            require("".join(sorted(sources)) == prior and int(count) == needed,
+                    f"scene {sequence} {name} allocation {allocation}: expected {needed} barriers "
+                    f"with sources {prior!r}, got {count} with {sources!r}")
+            current[allocation] = final
+            expected += needed
+        require(names == BUFFER_USES.keys() and total == expected, f"wrong barrier set at scene {sequence}")
+        previous.update(current)
+        if sequence > WARMUP:
+            measured += expected
+    return measured
+
+
 def scene_result(text, backend, adapter, mode, check):
     device, = (json.loads(line[len(PREFIX):]) for line in text.splitlines() if line.startswith(PREFIX))
     require(device["event"] == "device", "missing device")
@@ -83,9 +135,15 @@ def scene_result(text, backend, adapter, mode, check):
     expected = {"base": 0, "graph": 0, "copy": 2 * FRAMES, "once": 2}[mode]
     require(n == delivered == FRAMES and copies == expected and 0 < t1 <= t2 <= t3,
             "missing deliveries, wrong copy count or invalid boundaries")
-    # Traversal is disabled during timing. Strict runs check the fixed courtyard recording.
+    trace = [line[len(TRACE):] for line in text.splitlines() if line.startswith(TRACE)]
+    if check and mode in ("graph", "copy"):
+        expected_barriers = check_scene_barriers(trace, mode == "copy")
+    else:
+        require(not trace, "unexpected continuous scene traversal")
+        # The single observation has no recorded history. Retain its full reuse check.
+        expected_barriers = FULL_REUSE_BARRIERS + 2 * copies if check and mode == "once" else 0
     counts = (dispatches, barriers, capture, resources)
-    require(counts == ((7 * graphs, 39 * graphs + 2 * copies, 2 * copies, 20 * graphs)
+    require(counts == ((7 * graphs, expected_barriers, 2 * copies, 20 * graphs)
                        if check else (0, 0, 0, 0)), "unexpected scene commands or barriers")
     return dict(workload=[device, n, delivered], metricNs=t2 / n, submittedNs=t1, completedNs=t2,
                 collectedNs=t3, copies=copies, counts=counts if check else None, reuseWaits=reuses)
@@ -98,9 +156,10 @@ def scene(args, mode, path):
                "--check-cost" if check else "--cost", mode, "--adapter", args.adapter]
     env = validation_environment(args.backend, True) if check else measurement_environment()
     log = path.with_suffix(".log")
-    with log.open("xb") as stream:
-        subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, env=env, check=True, timeout=180)
-    text = log.read_text(encoding="utf-8", errors="replace")
+    diagnostics = path.with_suffix(".stderr")
+    with log.open("xb") as stream, diagnostics.open("xb") as errors:
+        subprocess.run(command, stdout=stream, stderr=errors, env=env, check=True, timeout=180)
+    text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (log, diagnostics))
     if check:
         validation_evidence(text, args.backend, True)
     else:

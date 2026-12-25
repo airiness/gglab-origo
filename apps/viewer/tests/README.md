@@ -712,6 +712,20 @@ nanoseconds to last submission, completion and collection, then deliveries,
 extra copies, dispatches, barriers, capture barriers, resources and occupied
 slot reuses. The four graph counters are unmeasured in timing runs.
 
+For continuous `graph` and `copy` checks the work test also emits a
+`Scene barriers` row per submission after collection. Each row gives the sequence,
+total barriers and observation barriers, then the transient buffer names, physical
+allocation IDs, barrier counts and source scopes at the first compute write.
+`W` denotes a compute UAV write, `R` a compute shader read and `C` a copy read.
+`run_capture_costs.py` follows the last role of each allocation across all 120
+warm-ups and 900 measured scenes. A newly allocated buffer has no prior use.
+On reuse, every previous source must be present exactly once, including when
+two compatible buffers trade roles. Check both sides of each count copy.
+Only the measured rows contribute to the batch total. A fully reused graph has
+39 barriers (43 with both copies). Do not multiply that count by the batch length.
+The single `once` recording still requires all 43 barriers. Keep the raw rows
+when comparing workloads and report any change in allocation history separately.
+
 Use `capture_pairs.compare(rows, metric, blocks)` for process measurements.
 Each row needs a zero-based `index`, a `side`, an identical `workload` value
 for the business work, and a positive numeric metric. Run an identical pair

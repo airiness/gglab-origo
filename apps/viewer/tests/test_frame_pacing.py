@@ -83,6 +83,56 @@ class CapturePairTests(unittest.TestCase):
             scene_result(once, "vulkan", adapter, "copy", True)
 
 
+    def test_scene_barriers_follow_the_previous_physical_use(self):
+        adapter = "luid:0100000000000000"
+        device = ('ORIGO_VIEWER {"event":"device","backend":"d3d12",'
+                  '"adapter":{"luid":"' + adapter + '"}}')
+        # Stable, independently specified courtyard recordings. Allocation 8 first
+        # appears after warm-up. Diagnostics and bucket subsequently trade buffers.
+        warm = ("|Fixed geometry work:2:2:|Compact work:3:3:|Work counts:4:3:"
+                "|Work diagnostics:5:3:|Work bucket:6:2:|Work checks:7:2:")
+        reused = ("|Fixed geometry work:2:4:CW|Compact work:3:6:RCW|Work counts:4:6:RCW"
+                  "|Work diagnostics:5:5:CW|Work bucket:6:5:RCW|Work checks:7:4:CW")
+        late = reused.replace("3:6:RCW", "8:3:")
+        swap = reused.replace("5:5:CW", "6:6:RCW").replace("6:5:RCW", "5:4:CW")
+        restored = reused.replace("5:5:CW", "5:6:RCW").replace("6:5:RCW", "6:4:CW")
+        rows = [device, f"Scene barriers 1 34 0{warm}"]
+        rows.extend(f"Scene barriers {i} 39 0{reused}" for i in range(2, 121))
+        rows.extend([f"Scene barriers 121 36 0{late}", f"Scene barriers 122 39 0{swap}",
+                     f"Scene barriers 123 39 0{restored}"])
+        rows.extend(f"Scene barriers {i} 39 0{reused}" for i in range(124, 1021))
+        rows.append("Scene cost 900 10 900 920 900 0 6300 35097 0 18000 300")
+
+        def check(lines, mode="graph"):
+            return scene_result("\n".join(lines), "d3d12", adapter, mode, True)
+
+        self.assertEqual(check(rows)["counts"][1], 35097)
+        copies = [line.replace(" 0|", " 4|").replace("4:3:", "4:7:").replace("4:6:", "4:10:")
+                  for line in rows]
+        for i in range(1, 1021):
+            fields = copies[i].split(" ", 4)
+            fields[3] = str(int(fields[3]) + 4)
+            copies[i] = " ".join(fields)
+        copies[-1] = "Scene cost 900 10 900 920 900 1800 6300 38697 3600 18000 300"
+        self.assertEqual(check(copies, "copy")["counts"][1], 38697)
+        for i, old, new in (
+                (121, "2:4:CW", "2:3:C"),             # missing reuse dependency
+                (121, "8:3:", "8:3:W"),               # fabricated predecessor
+                (122, "6:6:RCW", "6:6:CCW"),          # same count, wrong source
+                (122, "6:6:RCW", "5:6:RCW"),          # duplicate allocation
+                (123, restored, reused),               # same total, wrong previous role
+                (120, "120 39", "119 39"),             # broken warm-up
+                (-1, "35097", "35100")):
+            bad = rows.copy()
+            bad[i] = bad[i].replace(old, new)
+            with self.subTest(row=i, change=old), self.assertRaises(ValueError):
+                check(bad)
+        with self.assertRaises(ValueError):
+            check([device, rows[-1].replace("35097", "35100")])
+        with self.assertRaises(ValueError):
+            check(copies[:121] + [rows[121]] + copies[122:], "copy")
+
+
 class FramePacingTests(unittest.TestCase):
     def test_complete_samples(self):
         result = pacing.check(history(), "uncapped", "off")

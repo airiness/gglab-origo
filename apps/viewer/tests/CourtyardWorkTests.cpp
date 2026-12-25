@@ -997,6 +997,79 @@ namespace
         CheckDeliveries(session, queue, frames, frozen, geometry);
     }
 
+    // The depth attachment always has one layout barrier. Only the transient buffers
+    // acquire additional dependencies when storage returns from an earlier submission.
+    void TraceSceneBarriers(std::string& trace, uint64_t sequence,
+                            const render::SceneGraphDiagnostics& data)
+    {
+        using rhi::Access;
+        using rhi::PipelineStage;
+        constexpr rhi::AccessScope write{PipelineStage::ComputeShader, Access::ShaderReadWrite};
+        constexpr rhi::AccessScope read{PipelineStage::ComputeShader, Access::ShaderRead};
+        constexpr rhi::AccessScope copy{PipelineStage::Copy, Access::CopyRead};
+        const auto& barriers = data.run.barriers;
+        const auto observations =
+            std::ranges::count_if(barriers, [](const auto& b) { return b.capture.has_value(); });
+        std::array<bool, 2> beforeCopy{}, afterCopy{};
+        trace += std::format("Scene barriers {} {} {}", sequence, barriers.size(), observations);
+        for (const auto& allocation : data.run.allocations)
+        {
+            const auto* buffer = std::get_if<rhi::BufferDesc>(&allocation.spec);
+            if (!buffer)
+            {
+                continue;
+            }
+            const auto resource = allocation.resource;
+            const auto& lifetime = data.graph.lifetimes.at(resource);
+            Require(lifetime && data.graph.resources.at(resource).name == allocation.name,
+                    "invalid scene buffer allocation");
+            const rhi::BufferRange range{0, buffer->sizeBytes};
+            size_t count = 0;
+            std::string sources;
+            for (const auto& recorded : barriers)
+            {
+                const auto& barrier = recorded.barrier;
+                if (barrier.resource != resource)
+                {
+                    continue;
+                }
+                ++count;
+                Require(!barrier.texture &&
+                            std::get<rhi::BufferRange>(barrier.physicalRange) == range,
+                        "partial scene buffer barrier");
+                if (recorded.capture)
+                {
+                    const auto& capture = data.run.captures.at(*recorded.capture).capture;
+                    auto& seen =
+                        (recorded.afterCopy ? afterCopy : beforeCopy).at(*recorded.capture);
+                    Require(!seen && allocation.name == "Work counts" &&
+                                capture.version.resource == resource &&
+                                barrier.source == (recorded.afterCopy ? copy : write) &&
+                                barrier.destination == (recorded.afterCopy ? write : copy),
+                            "wrong observation barrier");
+                    seen = true;
+                }
+                else if (barrier.beforePass == lifetime->first)
+                {
+                    // Each buffer starts with a full compute write. Any sources at this
+                    // boundary must belong to the last use of this physical allocation.
+                    Require(barrier.destination == write, "wrong scene reuse destination");
+                    const auto source = barrier.source;
+                    Require(source == write || source == read || source == copy,
+                            "wrong scene reuse source");
+                    sources += source == write ? 'W' : source == read ? 'R' : 'C';
+                }
+            }
+            trace +=
+                std::format("|{}:{}:{}:{}", allocation.name, allocation.allocation, count, sources);
+        }
+        for (size_t i = 0; i < data.run.captures.size(); ++i)
+        {
+            Require(beforeCopy.at(i) && afterCopy.at(i), "incomplete observation barrier pair");
+        }
+        trace += '\n';
+    }
+
     // A unit is one scene publication, without a composite or presentation.
     // Keep Detailed, its six readbacks and the two in-flight slots in every mode.
     void MeasureScene(rhi::Device& device, render::SceneSession& session, std::wstring_view mode,
@@ -1035,6 +1108,7 @@ namespace
                         std::memcmp(bytes.bytes.data(), expected.data(), sizeof(Header)) == 0,
                     "wrong counts");
         };
+        std::string barrierTrace;
         const auto run = [&](uint32_t offset, uint32_t count)
         {
             size_t delivered = 0, barriers = 0, observations = 0, resources = 0, copies = 0,
@@ -1131,6 +1205,10 @@ namespace
                             std::format("scene {} recorded {} dispatches, expected {}",
                                         receipt.sequence, recorded, expected));
                     dispatches += recorded;
+                    if (!once)
+                    {
+                        TraceSceneBarriers(barrierTrace, receipt.sequence, data);
+                    }
                     barriers += data.run.barriers.size();
                     observations += std::ranges::count_if(data.run.barriers, [](const auto& b)
                                                           { return b.capture.has_value(); });
@@ -1158,6 +1236,10 @@ namespace
         };
         run(0, kWarmup);
         run(kWarmup, kFrames);
+        if (!barrierTrace.empty())
+        {
+            std::cout << barrierTrace;
+        }
     }
 
     void CheckPublicDetailed(rhi::Device& device, const std::filesystem::path& shaders)
