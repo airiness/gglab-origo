@@ -11,7 +11,7 @@ Link the host to `origo::capture`. [Submission.h](include/origo/capture/Submissi
 defines a value that links a primary graph to an optional output on the same graphics queue.
 Hosts verify queue ownership with `origo::graph_capture` and forward the original
 Work and timing deliveries. The value owns no GPU resources or history.
-See the [independent graph](../../app/tests/README.md#independent-graph-and-composition)
+See the [independent graph](../../app/tests/README.md#capture-integration)
 and [Viewer checks](../../../apps/viewer/tests/capture.md#submission-evidence).
 
 ## Live evidence index

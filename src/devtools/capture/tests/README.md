@@ -47,24 +47,27 @@ can still produce an internally consistent archive.
 
 ## Frozen executions
 
-Enable both Capture options. Build all targets, including the window and Work tests
-when Viewer is enabled. To select only these checks, use
-`ctest -R '^origo-capture-(retention|snapshot.*)$'` with the build directory and configuration.
-The tests exit the producer, relocate each package and check both readers, including
-altered links with updated digests.
+Enable both Capture options and build all targets. Select retention and snapshot
+tests with `ctest -R '^origo-capture-(retention|snapshot.*)$'` in the build directory
+with the matching configuration. Run the host checks linked below separately.
+After producer exit, both readers check relocated packages and altered links
+with updated digests.
 
-`origo-capture-snapshot` gives two publishers
-the same frozen Work slice. It obstructs the final manifest link for one of
-them. Both readers must reject that directory and accept the other publisher's
-relocated package after all live readers have released their credits.
+`origo-capture-snapshot` gives two publishers the same frozen Work slice.
+It obstructs the final manifest link for one of them. Both readers must reject
+that directory and accept the other publisher's relocated package after all
+live readers have released their credits.
 
-The [independent graph](../../../app/tests/README.md#independent-graph-and-composition)
-and [Viewer](../../../../apps/viewer/tests/capture.md#investigation-panel) recipes
-reopen packages in a new directory with both readers. They also compare the
-selected executions to the original host receipts. Keep the native log with each
-sample to check what was submitted. The no-scene producer uses version 1 for
-both cutoffs, including the operation without output. Its explicit RenderGraph
-timing request is independent of the optional Profiler summary.
+For the [independent graph](../../../app/tests/README.md#capture-integration),
+compare four version 1 packages (pending and settled for each operation) with
+three native receipts. Clear has no output. Check graph duration, timing source
+and marker count independently of Profiler summaries. Pass ticks and pixels
+stay outside the snapshot. Both readers must reject five contradictory copies
+with recomputed digests.
+
+The [Viewer investigation check](../../../../apps/viewer/tests/capture.md#investigation-panel)
+also matches the relocated packages to the original host receipts. Keep the
+native logs with both kinds of sample.
 
 The [scene history](../wire-format.md#execution-snapshot2) tests repeat the preceding
 publication's consumption without the clear edit. The chain must stop at the gap.

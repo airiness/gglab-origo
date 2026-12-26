@@ -1,14 +1,13 @@
 # Shader tests
 
-These checks verify the offline shader toolchain, shared C++/Slang layouts, incremental build
-recovery and compute readback. See [Running Origo checks](../../../TESTING.md) for general build
-setup, Core and Extended selections, and exit codes. Run commands from the repository root.
+Run PowerShell from the repository root. Use the offline checks for compiler,
+layout or deployment changes and [compute readback](#compute-readback) for GPU execution.
 
 ## Offline toolchain checks
 
-The offline check opens both deployed containers using the generated IDs and layout signatures.
-It needs a native Windows x64 compiler toolchain and no graphics device. For a clean CPU-only
-build, use a separate directory with explicit profiles:
+Use an isolated Windows x64 build because recovery temporarily removes generated
+files. With both GPU backends disabled, specify both profiles explicitly.
+For VS 2022, replace `Visual Studio 18 2026` with `Visual Studio 17 2022`.
 
 ```powershell
 $offline = "build/shader-toolchain"
@@ -17,26 +16,33 @@ cmake -S . -B $offline -G "Visual Studio 18 2026" -A x64 `
     -DORIGO_ENABLE_VULKAN=OFF -DORIGO_ENABLE_D3D12=OFF `
     "-DORIGO_SHADER_PROFILES=spirv_1_6;sm_6_6"
 cmake --build $offline --config Debug --target origo-shader-toolchain-tests
-ctest --test-dir $offline -C Debug -R '^origo-shader-toolchain$' --no-tests=error --output-on-failure
-ctest --test-dir $offline -C Debug -R '^origo-shader-(shared-layout|spirv-debug-info)$' --no-tests=error --output-on-failure
+ctest --test-dir $offline -C Debug --no-tests=error --output-on-failure `
+    -R '^origo-shader-(toolchain|shared-layout|spirv-debug-info)$'
 python -B src/shader/tests/verify_incremental_recovery.py $offline --configuration Debug
 ```
 
-For archived files, pass full paths to `WriteBuffer.orsc` and `DrawTriangle.orsc` in that order
-to `origo-shader-toolchain-tests`. Both must provide the built profiles. The recovery script
-temporarily removes generated files; use an isolated Visual Studio build.
+The host opens both deployed containers using generated IDs and layout signatures.
+To check archived files, pass full paths to `WriteBuffer.orsc` then `DrawTriangle.orsc`
+to `origo-shader-toolchain-tests`. Both must include the configured profiles.
 
-External projects under `src/shader/tests/consumer` exercise the public shader function with
-default or custom deployment, and standalone reader, math and RHI builds. See
-[Consumer builds](../../../.github/workflows/consumer-builds.yml) and run
-`python tools/check_reader_only.py` on Linux when changing reader-only dependencies or headers.
+Recovery must reproduce the original bytes. The next build must leave the
+generated files untouched. See `$offline/shader-recovery-evidence/Debug` for logs.
+
+The [consumer builds](../../../.github/workflows/consumer-builds.yml) cover default
+and custom deployment plus standalone reader, Math and RHI builds. Run
+`python tools/check_reader_only.py` on Linux after reader dependency or header changes.
 
 ## Compute readback
 
-For Windows GPU checks, enable a matching backend and profile plus Math (provided by RenderScene
-or enabled with `ORIGO_BUILD_MATH=ON`). Build `origo-write-buffer-readback` and run
-`ctest @tests -R '^origo-shader-write-buffer-'`. RenderGraph adds `-graph` cases.
+Use the [Windows test build](../../../TESTING.md#running-origo-checks) with a
+matching backend and shader profile. RenderScene supplies Math, or enable
+`ORIGO_BUILD_MATH=ON` directly. RenderGraph adds `-graph` cases.
 
-The [triangle programs](../../rhi/tests/offscreen.md#drawtriangle-and-graph-timing) use their own
-shader target and do not require Math. An external host compiler can be selected with
-`ORIGO_SHADERC_EXECUTABLE` instead of building the compiler in-tree.
+```powershell
+cmake --build $build --config $config --target origo-write-buffer-readback
+ctest @tests -R '^origo-shader-write-buffer-'
+```
+
+[DrawTriangle](../../rhi/tests/offscreen.md#drawtriangle-and-graph-timing) has its own
+shader target and needs no Math. Use `ORIGO_SHADERC_EXECUTABLE` to supply an
+external host compiler for either workload.

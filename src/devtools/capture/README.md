@@ -50,7 +50,7 @@ to the configure command to include in-process investigation.
 | `ORIGO_BUILD_CAPTURE_IO` | `origo::capture_io` | Stage, publish and inspect [offline packages](packages.md) with [Package.h](include/origo/capture/Package.h). |
 
 The host owns the device, submission, presentation and collection of results.
-The runtime keeps CPU records. [Independent graphs](../../app/tests/README.md#independent-graph-and-composition)
+The runtime keeps CPU records. [Independent graphs](../../app/tests/README.md#independent-graphs)
 can supply evidence without a scene. The Viewer can also record
 [scene commands, selected resources and section data](wire-format.md#execution-snapshot2).
 Enable both libraries to freeze and export a submission in the Viewer.
