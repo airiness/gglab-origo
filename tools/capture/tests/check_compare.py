@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -129,12 +130,41 @@ class Comparison(unittest.TestCase):
         graph = dict(passes=[dict(name="Finalize work", index=0, kind=1, accesses=[])],
                      resources=[], exports=[], synchronization="", commands=[
                          {"name": "Finalize", "pass": 0, "groups": [1, 1, 1],
-                          "inputs": {"uint32": {"capacity": 8}}}])
+                          "inputs": {"programId": "81", "variantId": "82", "uint32": {"capacity": 8}}}])
         a = normalize_graph(graph)
         graph["commands"][0]["inputs"]["uint32"]["capacity"] = 0
         b = normalize_graph(graph)
         self.assertEqual(a["business"], b["business"])
         self.assertNotEqual(a["observation"], b["observation"])
+
+    def test_shader_selection(self):
+        from comparison_rules import compare_graphs
+
+        def side(inputs):
+            graph = dict(passes=[dict(name="Geometry", index=0, kind=1, accesses=[])],
+                         resources=[], exports=[], synchronization="", commands=[
+                             {"name": "Draw geometry section", "pass": 0, "inputs": inputs}])
+            return SimpleNamespace(case="viewer-courtyard", topology=["primary"],
+                                   conditions={"inspection": "statistics"}, graphs={"primary": graph})
+
+        inputs = dict(programId=str(2**64 - 1), variantId="42", uint32={"sectionIndex": 1})
+        left = side(inputs)
+        self.assertEqual(compare_graphs(left, side(dict(inputs)))["status"], "equivalent")
+        for key in ("programId", "variantId"):
+            with self.subTest(key=key):
+                result = compare_graphs(left, side({**inputs, key: "9"}))
+                self.assertEqual(result["status"], "different")
+                lane = result["events"]["primary"]["lanes"]["business"]
+                self.assertNotEqual(lane["leftSha256"], lane["rightSha256"])
+                change = lane["firstChanges"]["commands"]
+                self.assertEqual(change["left"][0]["inputs"][key], inputs[key])
+                self.assertEqual(change["right"][0]["inputs"][key], "9")
+                missing = dict(inputs)
+                del missing[key]
+                with self.assertRaises(ValueError):
+                    compare_graphs(side(missing), side(missing))
+                with self.assertRaises(ValueError):
+                    compare_graphs(left, side({**inputs, key: str(2**64)}))
 
     def test_measurement_work_follows_local_operation_order(self):
         from comparison_rules import compare_work

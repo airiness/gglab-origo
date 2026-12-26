@@ -7,6 +7,7 @@ import math
 import re
 
 from courtyard_reference import INSTANCES
+from run_measurement import number
 from verify_package import require
 
 QUESTIONS = ("alignment", "counts", "work", "graph", "resources", "image", "performance")
@@ -152,8 +153,12 @@ def normalize_graph(graph):
         normalized = dict(cmd)
         normalized["pass"] = label
         if "inputs" in cmd:
-            # Program digests belong to deployment conditions. Command ids are process-local.
-            inputs = {k: v for k, v in cmd["inputs"].items() if k not in ("programId", "variantId")}
+            # Shaderc derives both IDs from qualified names. Deployment hashes alone
+            # cannot identify which program and variant this command selected.
+            inputs = cmd["inputs"]
+            for key in ("programId", "variantId"):
+                require(key in inputs, f"Missing shader input {key}")
+                number(inputs[key])
             words = dict(inputs.get("uint32", {}))
             if "instanceSlot" in words:
                 words["placement"] = placement(words.pop("instanceSlot"))
