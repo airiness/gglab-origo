@@ -620,7 +620,8 @@ namespace origo::render::detail
             }
             return failure;
         };
-        if (!rebuilding)
+        // A budget refusal can select Statistics before the first frame is prepared.
+        if (!rebuilding || !m_Frame)
         {
             auto completion = m_Gpu.CollectCompleted();
             if (!std::holds_alternative<std::monostate>(completion))
@@ -871,14 +872,24 @@ namespace origo::render::detail
     {
         const auto restoreStatistics = [&]
         {
-            // No list was acquired. The provisional graph is gone, but the frozen
-            // scene and upload frame still belong to this attempt.
+            // No list was acquired. Keep the frozen scene and any prepared upload frame.
             ORIGO_DEV_ASSERT(observation->statistics && !m_Graph && !m_Batch);
             observation->reservation.Release();
             m_View->work = std::move(observation->statistics);
             observation->statistics.reset();
             return Record(nullptr, {}, observation, execution, captureShaderInputs);
         };
+        if (observation && observation->statistics)
+        {
+            // An optional upgrade must not displace the caller's Statistics observation.
+            // The ledger is stable until this submission commits or the caller polls.
+            const auto admission = observation->ledger.Inspect(&m_View->work->plan).admission;
+            if (admission != WorkAdmission::Available)
+            {
+                observation->rejectedUpgrade = admission;
+                return restoreStatistics();
+            }
+        }
         if (observation && (observation->capture || observation->statistics))
         {
             auto built = Build(observation, execution);
