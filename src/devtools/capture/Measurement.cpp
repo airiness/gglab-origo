@@ -414,6 +414,23 @@ namespace origo::capture::detail
             }
         }
 
+        void CheckViewerCounts(const Json& work, const Json& capacity)
+        {
+            const auto passed = Uint32(work.at("passed"));
+            const auto requested = Uint32(work.at("requested"));
+            // With no explicit limit the full material map fits.
+            const auto effective =
+                capacity.is_null() ? requested : std::min(requested, Uint32(capacity));
+            Check(passed <= Uint32(work.at("tested")) && passed <= requested &&
+                      (passed == 0) == (requested == 0) &&
+                      Uint32(work.at("numericFallbacks")) <= passed &&
+                      !Uint32(work.at("invalidInputs")) && !Uint32(work.at("invalidWorkItems")) &&
+                      Uint32(work.at("effective")) == effective &&
+                      Uint32(work.at("dropped")) == requested - effective &&
+                      Uint32(work.at("overflow")) == (requested != effective ? 1u : 0u),
+                  "Inconsistent Viewer work counts");
+        }
+
         struct QueryPage
         {
             std::uint64_t generation = 0;
@@ -738,6 +755,10 @@ namespace origo::capture::detail
                               ((!window && work.at("capacity").is_null()) ||
                                work.at("capacity") == workload.at("capacity")),
                           "Wrong viewer publication or work request");
+                    if (work.at("state") == "available")
+                    {
+                        CheckViewerCounts(work, workload.at("capacity"));
+                    }
                 }
             }
         }

@@ -37,6 +37,29 @@ def window_pair():
     return report
 
 
+def work_window(capacity, effective):
+    report = json.loads(FIFO.read_bytes())
+    row, = report["members"]
+    report["header"]["workload"].update(inspection="Statistics", capacity=capacity, workBudgetBytes="96")
+    report["header"]["requireWork"] = True
+    row["work"].update(state="available", capacity=capacity, frustumCulling=True,
+                       collected=row["step"], collectedNs=row["sceneGraph"]["collectedNs"],
+                       tested=3, passed=2, requested=5, effective=effective, dropped=5 - effective,
+                       overflow=int(effective < 5), invalidInputs=0, invalidWorkItems=0, numericFallbacks=0)
+    summary = report["summary"]
+    summary["states"]["work"] = {"available": 1}
+    summary.update(sceneAndWork=1, zeroWorkExcluded=int(not effective))
+
+    def ranked(value):
+        op = row["operation"]
+        return dict(count=1, p50=value, p95=value, max=value, p50Operation=op, p95Operation=op, maxOperation=op)
+
+    summary["effectiveItems"] = ranked(effective)
+    if effective:
+        summary["sceneNsPerEffectiveItem"] = ranked(summary["sceneNs"]["max"] / effective)
+    return report
+
+
 class Measurement(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -137,6 +160,26 @@ class Measurement(unittest.TestCase):
         self.pack(json.dumps(report).encode())
         self.invoke(TOOL, "inspect", self.package)
         self.read()
+
+    def test_window_work_counts(self):
+        self.pack(json.dumps(work_window(4, 4)).encode())
+        for capacity, effective in ((4, 4), (0, 0), (5, 5), (8, 5), (None, 5)):
+            with self.subTest(capacity=capacity):
+                self.replace(json.dumps(work_window(capacity, effective)).encode())
+                self.invoke(TOOL, "inspect", self.package)
+                self.read()
+        # Each report still has internally consistent ranks and coverage.
+        for capacity in (8, 5, 3, None):
+            with self.subTest(false_truncation=capacity):
+                self.replace(json.dumps(work_window(capacity, 4)).encode())
+                self.reject()
+        for change in (dict(passed=0), dict(tested=6, passed=6), dict(numericFallbacks=3),
+                       dict(invalidInputs=1), dict(invalidWorkItems=1), dict(overflow=0), dict(dropped=0)):
+            with self.subTest(change=change):
+                report = work_window(4, 4)
+                report["members"][0]["work"].update(change)
+                self.replace(json.dumps(report).encode())
+                self.reject()
 
     def test_window_rejected_operation(self):
         report = window_pair()

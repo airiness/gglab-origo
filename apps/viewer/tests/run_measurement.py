@@ -636,6 +636,16 @@ def verify_identity(row, header, ids, points, version, host):
     return operation
 
 
+def verify_viewer_counts(work, capacity):
+    passed, requested = work["passed"], work["requested"]
+    # The default list covers the entire material map, so it cannot truncate.
+    effective = requested if capacity is None else min(requested, capacity)
+    require(work["numericFallbacks"] <= passed <= requested and bool(passed) == bool(requested)
+            and not work["invalidInputs"] and work["effective"] == effective
+            and work["dropped"] == requested - effective and work["overflow"] == int(requested > effective),
+            "inconsistent viewer work counts")
+
+
 def verify_native_member(row, header, version):
     definitions = header["definitions"]
     workload = header["workload"]
@@ -670,6 +680,8 @@ def verify_native_member(row, header, version):
             if work["capacity"] is not None or (workload["event"] == "viewer-window"
                                                 and workload["inspection"] != "None"):
                 require(work["capacity"] == workload["capacity"], "wrong work capacity")
+            if work["state"] == "available":
+                verify_viewer_counts(work, workload["capacity"])
     for graph, channel in ((scene, "graph"), (output, "output")):
         if not number(graph["point"]) or not row["valid"]:
             continue
