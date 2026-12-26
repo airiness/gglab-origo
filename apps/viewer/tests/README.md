@@ -34,7 +34,7 @@ In a profiling build, replace `--courtyard --geometry-work detailed:8` with
 `--profiler-graphs` for timed graphs or `--profiler` to switch recording during the run.
 The checker pairs each `submission-evidence` event with the original publication, output
 or skip, Work and available profile records. It requires one `submission-settlement`
-with zero rejected and pending items. Its [live history](../../../src/devtools/capture/README.md#live-evidence-index)
+with zero rejected and pending items. Its [live history](../../../src/devtools/capture/investigation.md#live-evidence-index)
 keeps up to 64 submissions and 256 changes within a 64 KiB summary budget. Eight
 separate slots hold up to 64 Detailed Work keys each. Scene projections have
 a separate fixed reservation reported as `history.sceneReservation`. The checker reconstructs the
@@ -162,7 +162,7 @@ python -I -B -S "$build/capture-reader.pyz" "$dir/timing-a"
 python -I -B -S "$build/capture-reader.pyz" "$dir/timing-b"
 ```
 
-The [archive checks](../../../src/devtools/capture/README.md#hold-and-freeze)
+The [archive checks](../../../src/devtools/capture/tests/README.md#frozen-executions)
 also cover nonempty ranges, independent graphs, relocation and tampered origins.
 
 ## Live submission queries
@@ -244,7 +244,7 @@ receipts. Keep the control, handoff logs, references and both moved reports.
 
 ### External MCP handoff
 
-Build the [MCP adapter](../../../src/devtools/capture/README.md#external-mcp-adapter)
+Build the [MCP adapter](../../../src/devtools/capture/mcp.md)
 and use its dedicated Python environment. Keep the Viewer and SDK in separate
 processes. The Core test needs only the system Python. The stdio check below
 uses the real SDK, the CPU snapshot producer and the live pipe test host.
@@ -379,7 +379,7 @@ installation, and report a skip if there is no suitable adapter.
 
 ### Offscreen execution receipts
 
-The [controlled replay tool](../../../src/devtools/capture/README.md#viewer-replay)
+The [controlled replay tool](../../../src/devtools/capture/replay.md#viewer-replay)
 uses `--execution-receipts` with `--capture-offscreen` or `--measure-offscreen`.
 Viewer emits an `execution-run` before device selection, the selected device and
 runtime, then one `execution-attempt` per call to submit a view. Numeric receipts
@@ -452,7 +452,7 @@ fresh digests. The temporary files are specific to this test. The checks run wit
 Capture, profiling and the window disabled as well.
 
 With the Viewer window, Capture and Capture IO enabled, check the same scene via
-the [execution snapshot](../../../src/devtools/capture/README.md#execution-snapshot2)
+the [execution snapshot](../../../src/devtools/capture/wire-format.md#execution-snapshot2)
 path. The extended cases export two cutoffs for each of six publications, evict
 the first live row before settlement, release Holds, relocate the files after
 producer exit and run both readers. They check missing inputs, an edit gap and
@@ -494,7 +494,7 @@ amber block off its plinth. The window shot has no overlay, camera input, or liv
 The native capture checks submission, delivery, counts and array sizes. Use the Python
 capture runner for an independent comparison of each triangle, material and vertex position.
 
-The [Detailed archive checks](../../../src/devtools/capture/README.md#archive-viewer-detailed-work)
+The [Detailed archive checks](../../../src/devtools/capture/tests/README.md#viewer-detailed-work)
 also verify the handoff after the producer exits. The invalid courtyard shader tests exercise
 the same export with a bad section, a short index block, an unknown status and a wrong sequence.
 To include both archive readers, pass `--archive-tool <origo-capture>` and
@@ -902,7 +902,7 @@ python -B apps/viewer/tests/run_measurement.py --report build/courtyard.json
 The `--report` command only needs the script, the JSON file and Python's standard
 library. It can run on a machine without a graphics device or an Origo build.
 To move a published v3 report with its Run, dictionary, original member set and
-history cutoff, use [the offline measurement package](../../../src/devtools/capture/README.md#archive-one-frozen-measurement).
+history cutoff, use [the offline measurement package](../../../src/devtools/capture/packages.md#archive-one-frozen-measurement).
 The archive reader distinguishes a valid unsuccessful measurement (exit 3) from
 invalid evidence (exit 1). The single-file reader below keeps its original exit codes.
 

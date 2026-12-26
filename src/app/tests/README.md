@@ -41,10 +41,10 @@ python -B -m unittest discover -s src/app/tests/graphs
 ```
 
 With `ORIGO_BUILD_CAPTURE=ON`, the independent tests also check the
-[submission values](../../devtools/capture/README.md#in-process-submission-evidence)
+[submission values](../../devtools/capture/investigation.md#in-process-submission-evidence)
 against queue receipts. A graph with output is followed by a graph without output.
 Neither has a scene. The tests reject a point from another queue with the same numeric value.
-The [live index](../../devtools/capture/README.md#live-evidence-index) must preserve
+The [live index](../../devtools/capture/investigation.md#live-evidence-index) must preserve
 both operations as their original timings arrive. With Profiler History enabled,
 the same projection as the Viewer links each graph to its own workload and consumes
 later source changes without publishing a second delivery.

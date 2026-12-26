@@ -59,7 +59,7 @@ Optionally select one resource before **Next Detailed**.
 
 The Append pair needs two slots on one submission. If a required reservation fails,
 Statistics continues unless another reader needs Detailed. Check the panel or the
-`work-once` event. A [frozen scene snapshot](../../src/devtools/capture/README.md#execution-snapshot2)
+`work-once` event. A [frozen scene snapshot](../../src/devtools/capture/wire-format.md#execution-snapshot2)
 keeps four 32-bit words per delivered header.
 
 The default [geometry work](README.md#inspect-generated-geometry-work) budget allows two
@@ -84,7 +84,7 @@ on an offscreen run that exits with an error.
 2. With Capture IO, click **Save ref** to write `origo-selection-<Run>-<revision>/selection.json`
    in the working directory. The reference reserves no storage. Use **Hold** while waiting
    for results, then **Freeze** and **Export frozen** on the same submission.
-3. Use the [offline reader](../../src/devtools/capture/README.md#return-an-investigation-report)
+3. Use the [offline reader](../../src/devtools/capture/investigation.md#return-an-investigation-report)
    to return a report to the Viewer working directory. Click **Open report** to verify the
    current revision and evidence before navigating. An invalid report leaves the selection
    unchanged. An expired live row still shows the report at its original cutoff.

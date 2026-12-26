@@ -97,7 +97,7 @@ missing from a truncated list may still be visible. Collection never changes the
 `--work-budget <bytes>` limits outstanding readbacks. `BudgetFull` means counts are unknown.
 
 For a Detailed offscreen shot, add `--export-detailed <new-directory>` to save each
-delivery for the [offline reader](../../src/devtools/capture/README.md#archive-viewer-detailed-work).
+delivery for the [offline reader](../../src/devtools/capture/packages.md#archive-viewer-detailed-work).
 See [geometry work and readbacks](live-capture.md#geometry-work-and-readbacks) for
 deferred collection and one-time requests.
 
