@@ -37,15 +37,17 @@ def window_pair():
     return report
 
 
-def work_window(capacity, effective):
+def work_window(capacity, effective, *, requested=5, scene="courtyard"):
     report = json.loads(FIFO.read_bytes())
     row, = report["members"]
-    report["header"]["workload"].update(inspection="Statistics", capacity=capacity, workBudgetBytes="96")
+    report["header"]["workload"].update(scene=scene, inspection="Statistics", capacity=capacity,
+                                         workBudgetBytes="96")
     report["header"]["requireWork"] = True
     row["work"].update(state="available", capacity=capacity, frustumCulling=True,
                        collected=row["step"], collectedNs=row["sceneGraph"]["collectedNs"],
-                       tested=3, passed=2, requested=5, effective=effective, dropped=5 - effective,
-                       overflow=int(effective < 5), invalidInputs=0, invalidWorkItems=0, numericFallbacks=0)
+                       tested=2 if scene == "raster-fixture" else 3, passed=2, requested=requested,
+                       effective=effective, dropped=requested - effective, overflow=int(effective < requested),
+                       invalidInputs=0, invalidWorkItems=0, numericFallbacks=0)
     summary = report["summary"]
     summary["states"]["work"] = {"available": 1}
     summary.update(sceneAndWork=1, zeroWorkExcluded=int(not effective))
@@ -200,6 +202,25 @@ class Measurement(unittest.TestCase):
                 report["members"][0]["work"].update(change)
                 self.replace(json.dumps(report).encode())
                 self.reject()
+
+    def test_window_material_map_limits(self):
+        self.pack(json.dumps(work_window(4, 4)).encode())
+        for scene, limit in (("courtyard", 25), ("raster-fixture", 4)):
+            # A small list can truncate a legal request. Auto covers the entire scene.
+            for capacity in (limit, limit - 1, None):
+                with self.subTest(scene=scene, capacity=capacity):
+                    report = work_window(capacity, limit if capacity is None else capacity,
+                                         requested=limit, scene=scene)
+                    self.replace(json.dumps(report).encode())
+                    self.invoke(TOOL, "inspect", self.package)
+                    self.read()
+            for capacity, requested, effective in ((limit + 1, limit, limit),
+                                                    (limit - 1, limit + 1, limit - 1),
+                                                    (None, limit + 1, limit + 1)):
+                with self.subTest(scene=scene, capacity=capacity, requested=requested):
+                    report = work_window(capacity, effective, requested=requested, scene=scene)
+                    self.replace(json.dumps(report).encode())
+                    self.reject()
 
     def test_window_rejected_operation(self):
         report = window_pair()

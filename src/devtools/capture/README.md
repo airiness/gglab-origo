@@ -421,6 +421,12 @@ Operation within that Run. It compares Work by the resulting one-based member
 number. Missing evidence records both this number and the zero-based `index`
 in the original `measurement.json` array.
 
+The comparator records the digest of the root `replay.json` itself. Each file
+referenced by a successful replay requires a SHA-256 digest of 64 lowercase
+hexadecimal digits. A null, malformed or mismatched digest invalidates the
+source before any image tolerance applies. A missing optional file with a
+valid declared digest limits the questions that can be answered.
+
 For a successful replay, `strictValidation` records the request. The comparator
 checks the settings and validation summary against the native log or the
 verified clear receipt. The `validation` condition reports the checked mode
@@ -728,7 +734,9 @@ still use version 1. Both versions use the same size limits and publication path
   pending states. Reading a version never issues a copy or polls the producer.
 - `scene-commands/1` records the Append and Finalize dispatches and the selected
   section draw when available. The keys identify the command, pass, program and
-  variant. The three command indices must be distinct within the primary graph.
+  variant. Draw, Append and Finalize occupy distinct passes in the primary graph.
+  Command indices follow pass order. A recorded geometry producer must precede
+  Draw. Finalize writes version 1 of a fresh bucket with no input producer.
   When commands are available, both dispatches remain required even if the
   readback budget was exhausted or the readback failed. Access indices are
   pass-local. View kinds 1, 2 and 3 denote raw SRV, structured SRV and structured
@@ -737,7 +745,10 @@ still use version 1. Both versions use the same size limits and publication path
   Finalize input, `bucket` its output and `append-counts` both sides of Append.
   Each sample carries the pass, resource and version at the selected boundary.
   Each passing instance requests at least one item. Zero passing instances
-  must yield zero requests, even when only the bucket was sampled.
+  must yield zero requests, even when only the bucket was sampled. Successful
+  Work counts require zero invalid inputs. With frustum culling disabled every
+  tested instance must pass. A failed delivery can still retain an independent
+  raw header for diagnosis.
 - `scene-section/1` records one published section, an optional accepted edit,
   the selected mapping upload if present, and an optional Detailed check. The
   scene ID scopes the slot and generation of each object. FP32 values use unsigned
@@ -755,6 +766,9 @@ run the following from the export directory with an absolute path to the reader.
 python -I -S -B $reader late-3 --override-history late-4 late-5 late-6
 ```
 
+Different publications in the history require distinct operations, graph IDs,
+submissions and points within the Run. The primary graphics points must increase
+but can have gaps. Multiple freezes of one submission describe one publication.
 `overrideHistory.through` stops at the first gap. `verifiedConsumption` includes
 each publication whose own inputs and delivered check agree, even after that gap.
 The scene snapshot tests replay equal consumption from the preceding publication
@@ -789,8 +803,14 @@ and dictionary. A complete artifact is not evidence of complete coverage.
 For `viewer-window`, both readers follow numeric operation order. Members with a
 scene submission point must publish the same scene with strictly increasing
 sequences after `startSequence`. With the `scene-submission` anchor, the first
-publication must also follow all completed warm-up submissions. Gaps are valid.
-Attempts without a scene point do not advance the sequence.
+publication must be `startSequence + warmed + 1` and each subsequent publication
+must advance by one. Other window anchors allow gaps. Attempts without a scene
+point do not advance the sequence.
+
+The Viewer material map holds 25 entries for the courtyard and 4 for the raster
+fixture. Both the explicit list capacity and a successful Work request count must
+fit that map. A smaller list may truncate the request to its capacity. Automatic
+capacity covers the entire map. Controlled measurements have their own plans.
 
 `memberSetSha256` hashes the following sequence defined by this profile: sort by
 unsigned numeric operation, reject duplicate operations, and append one ASCII line

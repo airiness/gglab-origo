@@ -247,12 +247,12 @@ def check(root, tool, reader, producer, *options):
         def package(sequence):
             return moved / f"late-{sequence}"
 
-        def history(expected_gap=None, *, broken=False):
+        def history(expected_gap=None, *, error=None):
             command = [sys.executable, "-B", "-I", "-S", standalone, package(3),
                        "--override-history", package(4), package(5), package(6)]
             result = subprocess.run(command, cwd=moved, capture_output=True, text=True)
-            if broken:
-                require(result.returncode == 1 and "Broken override transition" in result.stderr,
+            if error:
+                require(result.returncode == 1 and error in result.stderr,
                         (result.stdout, result.stderr))
                 return
             require(result.returncode == 0, result.stderr)
@@ -324,9 +324,31 @@ def check(root, tool, reader, producer, *options):
 
         def stale_override(path):
             read(path)
-            history(broken=True)
+            history(error="Broken override transition")
         change_package("late-6", lambda d, m: d["scene"]["edit"].update(previous=previous),
                        stale_override)
+
+        # Keep every local reference consistent. Only the ordered history can detect reuse.
+        def replace_primary(changes):
+            def change(doc, meta):
+                for key in (doc["primary"]["id"], doc["scene"]["primary"],
+                            doc["work"]["counts"]["primary"], meta["evidence"][0]["primary"]):
+                    key.update(changes)
+            return change
+
+        def crossed_publication(path):
+            read(path)
+            history(error="Crossed override history")
+
+        checkpoint = reports[2]["primary"]
+        change_package("late-4", replace_primary(checkpoint), crossed_publication)
+        for key in ("operation", "graph", "submission"):
+            change_package("late-6", replace_primary({key: checkpoint[key]}), crossed_publication)
+        for point in (reports[4]["primary"]["point"], checkpoint["point"]):
+            change_package("late-6", replace_primary(dict(point=point)), crossed_publication)
+        # Unrelated graphics submissions may intervene between consecutive publications.
+        later = str(int(reports[5]["primary"]["point"]) + 1)
+        change_package("late-6", replace_primary(dict(point=later)), lambda p: history())
 
         def missing_inputs(path):
             report = read(path)
@@ -336,13 +358,48 @@ def check(root, tool, reader, producer, *options):
                        missing_inputs)
 
         # The bucket records requested and effective items, not how many instances passed.
-        for counts in ([1, 0, 2, 0], [3, 3, 2, 0]):
+        require(reports[3]["work"]["frustumCulling"] is False, "expected unculled Work")
+        for counts in ([1, 0, 2, 0], [3, 3, 2, 0], [2, 1, 2, 0], [1, 1, 2, 1]):
             reject("late-4", lambda d, m: d["scene"]["results"].update(counts=counts))
+
+        def culled(doc, _):
+            doc["scene"]["work"]["frustumCulling"] = True
+            doc["scene"]["results"]["counts"] = [2, 1, 2, 0]
+        change_package("late-4", culled, read)
+
+        # A failed Work delivery can still preserve the independently captured raw header.
+        def failed_work(doc, meta):
+            doc["work"].update(state="failed", counts=None, payload="absent", items=None)
+            meta["evidence"][0].update(work="failed", payload="absent")
+            results = doc["scene"]["results"]
+            results.update(counts=None, check=None)
+            results["before"]["words"] = [1, 1, 2, 1]
+        change_package("late-3", failed_work, read)
+
         for dispatch in ("append", "finalize"):
-            def reuse_index(doc, _):
-                scene = doc["scene"]
-                scene["draw"]["key"]["index"] = scene["work"][dispatch]["key"]["index"]
-            reject("late-2", reuse_index)
+            for field in ("index", "pass"):
+                def reuse_command(doc, _):
+                    scene = doc["scene"]
+                    scene["draw"]["key"][field] = scene["work"][dispatch]["key"][field]
+                reject("late-2", reuse_command)
+
+        def reversed_order(doc, _):
+            scene = doc["scene"]
+            # Draw retains its early command index but claims a pass after Finalize.
+            scene["draw"]["key"]["pass"] = str(int(scene["work"]["finalize"]["key"]["pass"]) + 1)
+        reject("late-4", reversed_order)
+
+        # A view cannot depend on its own pass or a later one.
+        for offset in (0, 1):
+            def wrong_source(doc, _):
+                work = doc["scene"]["work"]
+                work["bucket"]["producer"] = str(int(work["finalize"]["key"]["pass"]) + offset)
+            reject("late-4", wrong_source)
+
+            def wrong_geometry(doc, _):
+                draw = doc["scene"]["draw"]
+                draw["geometryData"]["producer"] = str(int(draw["key"]["pass"]) + offset)
+            reject("late-4", wrong_geometry)
 
         # The early snapshot has commands but no delivered counts, items or resource samples.
         def delivery(state, *, omit_commands=False):
@@ -360,6 +417,8 @@ def check(root, tool, reader, producer, *options):
                 lambda s: s["primary"].update(point="1"),
                 lambda s: s["work"]["append"].update(capacity=1),
                 lambda s: s["work"]["finalize"]["counts"].update(resource="999"),
+                lambda s: s["work"]["bucket"].update(input="1", output="2"),
+                lambda s: s["work"]["bucket"].update(output="2"),
                 lambda s: s.update(draw=None),
                 lambda s: s.update(work=None),
                 lambda s: s["draw"].update(firstIndex=3),
@@ -374,7 +433,7 @@ def check(root, tool, reader, producer, *options):
             reject("late-2", lambda d, m: mutate(d["scene"]))
         reject("early-2", lambda d, m: d["scene"].update(results=reports[1]["results"]))
         history()
-        print("Verified 12 scene snapshots, two coverage gaps and 21 rehashed errors with both readers")
+        print("Verified scene snapshots with both readers, rehashed errors and override history")
         return
 
     if not options:

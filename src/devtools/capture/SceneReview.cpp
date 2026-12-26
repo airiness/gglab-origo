@@ -12,15 +12,18 @@ namespace origo::capture::detail
         // Descriptor roles in the scene-commands/1 dictionary.
         constexpr uint32_t kRawSrv = 1, kStructuredSrv = 2, kStructuredUav = 3;
 
+        bool EarlierPass(const CommandKey& first, const CommandKey& second)
+        {
+            return first.pass < second.pass && first.index < second.index;
+        }
+
         void ValidateCommands(const WorkCommands& work, const Submission& row)
         {
             const auto& a = work.append;
             const auto& f = work.finalize;
             const auto& b = work.bucket;
-            Check(a.key.index < f.key.index && a.key.pass < f.key.pass &&
-                      a.capacity == f.capacity &&
-                      std::ranges::all_of(
-                          a.groups, [](auto n) { return n > 0; }) &&
+            Check(EarlierPass(a.key, f.key) && a.capacity == f.capacity &&
+                      std::ranges::all_of(a.groups, [](auto n) { return n > 0; }) &&
                       f.groups == Triangle{1, 1, 1},
                   "Invalid Work dispatch");
             for (const auto* view : {&a.counts, &f.counts, &b})
@@ -29,15 +32,16 @@ namespace origo::capture::detail
                           view->strideBytes == sizeof(Words),
                       "Invalid Work view");
             }
+            // Finalize writes the first version of a fresh bucket with no input producer.
             Check(a.counts.producer && *a.counts.producer < a.key.pass && a.counts.input &&
                       a.counts.output && *a.counts.output > a.counts.input &&
                       *a.counts.output == a.counts.input + 1 &&
                       a.counts.resource == f.counts.resource &&
                       f.counts.input == *a.counts.output && !f.counts.output &&
                       f.counts.producer == a.key.pass && b.access != f.counts.access &&
-                      b.resource != f.counts.resource && b.output && *b.output > b.input &&
-                      b.kind == kStructuredUav && a.counts.kind == kStructuredUav &&
-                      f.counts.kind == kStructuredSrv,
+                      b.resource != f.counts.resource && !b.producer && b.input == 0 &&
+                      b.output == 1 && b.kind == kStructuredUav &&
+                      a.counts.kind == kStructuredUav && f.counts.kind == kStructuredSrv,
                   "Invalid Work access chain");
             if (row.counts)
             {
@@ -177,17 +181,21 @@ namespace origo::capture::detail
             ValidateCommands(*scene.work, row);
             if (scene.draw)
             {
-                const auto index = scene.draw->key.index;
-                Check(index != scene.work->append.key.index &&
-                          index != scene.work->finalize.key.index,
-                      "Section draw reuses a Work command index");
+                const auto& draw = scene.draw->key;
+                for (const auto* dispatch : {&scene.work->append, &scene.work->finalize})
+                {
+                    Check(EarlierPass(draw, dispatch->key) || EarlierPass(dispatch->key, draw),
+                          "Section draw conflicts with Work pass order");
+                }
             }
         }
         const auto& r = scene.results;
         if (r.counts)
         {
             const auto& [tested, passed, requested, invalid] = *r.counts;
-            Check(row.counts && requested == row.counts->requested && passed <= tested &&
+            Check(row.counts && !invalid && requested == row.counts->requested &&
+                      passed <= tested &&
+                      (!scene.work || scene.work->frustumCulling || tested == passed) &&
                       requested >= passed && (passed || !requested),
                   "Wrong scene counts");
         }
@@ -226,7 +234,8 @@ namespace origo::capture::detail
         {
             const auto& view = scene.draw->geometryData;
             Check(view.kind == kRawSrv && !view.output && !view.offsetBytes && view.sizeBytes &&
-                      !view.strideBytes,
+                      !view.strideBytes &&
+                      (!view.producer || *view.producer < scene.draw->key.pass),
                   "Invalid geometry view");
         }
         if (!scene.section)

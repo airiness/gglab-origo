@@ -172,6 +172,10 @@ def command(key):
         decimal(value)
 
 
+def earlier_pass(first, second):
+    return all(int(first[k]) < int(second[k]) for k in ("pass", "index"))
+
+
 def view(v, kind):
     fields(v, "access", "resource", "input", "output", "producer", "offsetBytes",
            "sizeBytes", "strideBytes", "kind")
@@ -200,12 +204,13 @@ def dispatches(work, counts):
     view(y, 2)
     view(b, 3)
     require(type(work["frustumCulling"]) is bool and a["capacity"] == f["capacity"]
-            and f["groups"] == [1, 1, 1] and int(a["key"]["index"]) < int(f["key"]["index"])
-            and decimal(x["producer"]) < int(a["key"]["pass"]) < int(f["key"]["pass"])
+            and f["groups"] == [1, 1, 1] and earlier_pass(a["key"], f["key"])
+            and decimal(x["producer"]) < int(a["key"]["pass"])
             and decimal(x["input"], positive=True) + 1 == decimal(x["output"])
             and x["output"] == y["input"] and y["output"] is None
             and x["resource"] == y["resource"] != b["resource"]
-            and b["access"] != y["access"] and decimal(b["output"]) > int(b["input"])
+            and b["access"] != y["access"] and b["producer"] is None
+            and b["input"] == "0" and b["output"] == "1"
             and y["producer"] == a["key"]["pass"], "Invalid Work command chain")
     if counts:
         require(min(counts["requested"], a["capacity"]) == counts["effective"], "Wrong capacity")
@@ -217,8 +222,9 @@ def headers(scene, work):
     before, after, actual = results["before"], results["after"], results["counts"]
     counts = work["counts"]
     if actual is not None:
-        tested, passed, requested, _ = words(actual, 4)
-        require(counts and requested == counts["requested"] and tested >= passed
+        tested, passed, requested, invalid = words(actual, 4)
+        require(counts and not invalid and requested == counts["requested"] and tested >= passed
+                and (not scene["work"] or scene["work"]["frustumCulling"] or tested == passed)
                 and requested >= passed and (passed or not requested), "Wrong counts")
     require(target in ("none", "counts", "bucket", "append-counts") and state in DELIVERY
             and (target == "none") == (state == "not-selected")
@@ -312,9 +318,13 @@ def verify_scene(doc):
                "vertexCount", "firstInstance", "instanceCount", "geometryData")
         command(draw["key"])
         if scene["work"] is not None:
-            require(all(draw["key"]["index"] != scene["work"][stage]["key"]["index"]
-                        for stage in ("append", "finalize")), "Section draw reuses a Work command index")
+            for stage in ("append", "finalize"):
+                dispatch = scene["work"][stage]["key"]
+                require(earlier_pass(draw["key"], dispatch) or earlier_pass(dispatch, draw["key"]),
+                        "Section draw conflicts with Work pass order")
         view(draw["geometryData"], 1)
+        source = draw["geometryData"]["producer"]
+        require(source is None or int(source) < int(draw["key"]["pass"]), "Invalid geometry producer")
         for k, v in draw.items():
             if k not in ("key", "geometryData"):
                 word(v)
@@ -368,6 +378,8 @@ def override_history(reports):
     first = initial["publication"]
     sequence, revision = int(first["sequence"]), int(first["revision"])
     last = sequence
+    last_point = 0
+    used = set()
     gap = None
     verified = []
     for i, report in enumerate(reports):
@@ -375,8 +387,19 @@ def override_history(reports):
         pub, scene = doc["publication"], doc["scene"]
         section, edit = scene["section"], scene["edit"]
         current = int(pub["sequence"])
+        primary = doc["primary"]["id"]
+        point = int(primary["point"])
         require(report["run"] == reports[0]["run"] and pub["scene"] == first["scene"]
-                and (not i or current > last), "Crossed override history")
+                and (not i or current > last) and point > last_point, "Crossed override history")
+        # Each operation publishes once on the Run's graphics queue. Its output shares
+        # the operation but owns a separate graph, submission and queue point.
+        identities = {("operation", primary["operation"])}
+        for graph_entry in (doc["primary"], doc["output"]):
+            if graph_entry:
+                identities.update((k, graph_entry["id"][k]) for k in ("graph", "submission", "point"))
+        require(used.isdisjoint(identities), "Crossed override history")
+        used.update(identities)
+        last_point = point
         if report["sceneReview"]["consumption"] == "verified":
             verified.append(current)
         if section:

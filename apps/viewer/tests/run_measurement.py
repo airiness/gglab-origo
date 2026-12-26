@@ -154,9 +154,10 @@ def verify_source(header, rows, version):
                 require(not i and not header["warmed"], "missing interval after a recorded operation")
             else:
                 require(number(interval) >= period, "early window operation")
-    require(workload["scene"] in ("courtyard", "raster-fixture")
+    scene = workload["scene"]
+    require(scene in VIEWER_MAP_LIMITS
             and header["anchor"] != "independent-graph"
-            and (workload["capacity"] is None or uint(workload["capacity"]) < 2**32)
+            and (workload["capacity"] is None or uint(workload["capacity"]) <= VIEWER_MAP_LIMITS[scene])
             and workload["inspection"] in ("None", "Statistics", "Detailed")
             and (workload["inspection"] != "None" or workload["capacity"] is None)
             and (not header["requireWork"] or (workload["inspection"] != "None"
@@ -436,6 +437,7 @@ def graph_time(graph, header, step, pages, version):
 COURTYARD_INSTANCES = 9
 COURTYARD_SECTIONS = 25
 COURTYARD_TRIANGLES = 4250
+VIEWER_MAP_LIMITS = {"courtyard": COURTYARD_SECTIONS, "raster-fixture": 4}
 
 
 def verify_batch(workload, rows):
@@ -636,9 +638,12 @@ def verify_identity(row, header, ids, points, version, host):
     return operation
 
 
-def verify_viewer_counts(work, capacity):
+def verify_viewer_counts(work, workload):
     passed, requested = work["passed"], work["requested"]
+    scene = workload["scene"] if workload["event"] == "viewer-window" else "courtyard"
+    require(requested <= VIEWER_MAP_LIMITS[scene], "viewer work request exceeds the material map")
     # The default list covers the entire material map, so it cannot truncate.
+    capacity = workload["capacity"]
     effective = requested if capacity is None else min(requested, capacity)
     require(work["numericFallbacks"] <= passed <= requested and bool(passed) == bool(requested)
             and not work["invalidInputs"] and work["effective"] == effective
@@ -680,7 +685,7 @@ def verify_native_member(row, header, version):
                                                 and workload["inspection"] != "None"):
                 require(work["capacity"] == workload["capacity"], "wrong work capacity")
             if work["state"] == "available":
-                verify_viewer_counts(work, workload["capacity"])
+                verify_viewer_counts(work, workload)
     else:
         require(not row["valid"] and not number(output["point"]) and row["acquireSkip"] == "none"
                 and all(row[key] == "0" for key in ("scene", "sequence", "revision", "color"))

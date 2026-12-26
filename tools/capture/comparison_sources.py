@@ -1,6 +1,7 @@
 """Resolve each side locally. Never follow an execution-supplied path or launch a host."""
 
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -92,11 +93,12 @@ class Side:
         self.content_errors = {}
         self.case = None
 
-    def file(self, name, expected=None, limit=MAX_METADATA_BYTES):
+    def file(self, name, expected, limit=MAX_METADATA_BYTES):
+        require(isinstance(expected, str) and re.fullmatch("[0-9a-f]{64}", expected),
+                "Invalid " + name + " digest")
         raw = read(self.root / name, limit)
         sha = digest(raw)
-        if expected is not None:
-            same(sha, expected, name + " digest")
+        same(sha, expected, name + " digest")
         self.ref["files"][name] = sha
         return raw
 
@@ -110,7 +112,10 @@ class Side:
     def open(self):
         directory(self.root)
         if (self.root / "replay.json").exists():
-            self.replay(decode(self.file("replay.json", limit=MAX_PAYLOAD_BYTES)))
+            # Only the root record has no parent to supply its expected digest.
+            raw = read(self.root / "replay.json", MAX_PAYLOAD_BYTES)
+            self.ref["files"]["replay.json"] = digest(raw)
+            self.replay(decode(raw))
         else:
             locator, verdict, data = package(self.root, ".")
             self.ref.update(run=locator["run"], sourceType="archive")

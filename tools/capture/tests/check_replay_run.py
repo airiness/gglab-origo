@@ -64,6 +64,13 @@ def check_replay_conflicts(tool, reference, repeat, out):
         require(result["right"]["review"] == "invalid" and not result["questions"], label)
         return result["right"]
 
+    # The root replay record has no parent digest. Every referenced file does.
+    reject("null-check", checkSha256=None)
+    reject("null-log", log=dict(original["log"], sha256=None))
+    if "image" in original:
+        reject("null-image", image=dict(original["image"], sha256=None))
+        reject("malformed-image", image=dict(original["image"], sha256="invalid"))
+
     if original["case"] == GRAPH:
         actual = original["actual"]
         device = dict(actual["device"], driver={"version": "changed"})

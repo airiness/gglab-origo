@@ -138,9 +138,16 @@ def compare_reordered_window(tool, out):
             and [(s["operation"], s["publication"]) for s in left["steps"]] == expected
             and report["questions"]["counts"]["status"] == "equivalent",
             "Repacking changed the frozen window or its publication order")
-    # Keep the effective total and the member identities, but invent an extra dropped request.
+    # An extra dropped request exceeds the scene's material map even before comparison.
     work = doc["members"][-1]["work"]
+    original_work = work.copy()
     work.update(requested=work["requested"] + 1, dropped=1, overflow=1)
+    excessive = out / "excessive-work.json"
+    excessive.write_bytes(json.dumps(doc).encode())
+    invoke([tool, "pack-measurement", excessive, out / "excessive-work"], 1)
+
+    # A lower pass count is structurally possible, but violates this fixed courtyard shot.
+    work.update(original_work, passed=original_work["passed"] - 1)
     changed = repack_and_compare(doc, "changed-work", 1)
     require(changed["left"]["review"] == "invalid" and changed["left"]["diagnostic"] == "wrong work",
             "Accepted impossible courtyard Work after repacking")

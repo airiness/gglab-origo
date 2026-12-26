@@ -165,6 +165,13 @@ namespace origo::capture::detail
             }
         }
 
+        unsigned ViewerMapCapacity(const Json& workload)
+        {
+            const bool fixture =
+                workload.at("event") == "viewer-window" && workload.at("scene") == "raster-fixture";
+            return fixture ? kRasterFixtureMaps : kCourtyardMaps;
+        }
+
         void CheckSource(const Json& header, const Members& members)
         {
             const auto& device = header.at("device");
@@ -195,7 +202,8 @@ namespace origo::capture::detail
             const auto& capacity = workload.at("capacity");
             if (!capacity.is_null())
             {
-                Uint32(capacity);
+                Check(Uint32(capacity) <= ViewerMapCapacity(workload),
+                      "Viewer list capacity exceeds the material map");
             }
             const auto& inspection = Text(workload.at("inspection"));
             Check(OneOf(inspection, {"None", "Statistics", "Detailed"}) &&
@@ -414,11 +422,14 @@ namespace origo::capture::detail
             }
         }
 
-        void CheckViewerCounts(const Json& work, const Json& capacity)
+        void CheckViewerCounts(const Json& work, const Json& workload)
         {
             const auto passed = Uint32(work.at("passed"));
             const auto requested = Uint32(work.at("requested"));
+            Check(requested <= ViewerMapCapacity(workload),
+                  "Viewer work request exceeds the material map");
             // With no explicit limit the full material map fits.
+            const auto& capacity = workload.at("capacity");
             const auto effective =
                 capacity.is_null() ? requested : std::min(requested, Uint32(capacity));
             Check(passed <= Uint32(work.at("tested")) && passed <= requested &&
@@ -765,7 +776,7 @@ namespace origo::capture::detail
                       "Wrong viewer publication or work request");
                 if (work.at("state") == "available")
                 {
-                    CheckViewerCounts(work, workload.at("capacity"));
+                    CheckViewerCounts(work, workload);
                 }
             }
         }

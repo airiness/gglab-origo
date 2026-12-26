@@ -15,7 +15,6 @@ namespace origo::capture::detail
     {
         using Path = std::filesystem::path;
         constexpr char kSchema[] = "origo.replay/1";
-        constexpr unsigned kCourtyardMaps = 25;
 
         struct ReplayCase
         {
