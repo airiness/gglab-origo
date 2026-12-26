@@ -59,7 +59,7 @@ them. Both readers must reject that directory and accept the other publisher's
 relocated package after all live readers have released their credits.
 
 The [independent graph](../../../app/tests/README.md#independent-graph-and-composition)
-and [Viewer](../../../../apps/viewer/tests/README.md#investigation-panel) recipes
+and [Viewer](../../../../apps/viewer/tests/capture.md#investigation-panel) recipes
 reopen packages in a new directory with both readers. They also compare the
 selected executions to the original host receipts. Keep the native log with each
 sample to check what was submitted. The no-scene producer uses version 1 for
@@ -115,7 +115,7 @@ Repeat for `d3d12` with its own adapter and output path. The matrix compares RGB
 direct rendering, checks dispatch and copy passes, verifies the original delivery
 against the export, moves the package and runs both readers. Keep `results.json` and
 the per-shot logs with the evidence. For fault injection use the
-[Viewer tests](../../../../apps/viewer/tests/README.md).
+[Viewer tests](../../../../apps/viewer/tests/acceptance.md#recorded-shader-inputs).
 
 ## Replay and comparison
 
@@ -148,7 +148,7 @@ Enable both Capture options and testing. Build `origo-observation-costs`
 in an optimized configuration. Run `origo-capture-pressure` through CTest for
 the allocation boundary and repeated eviction checks. The executable prints
 one JSON object per process. Use fresh processes with the
-[paired comparison method](../../../../apps/viewer/tests/README.md#capture-cost-comparisons).
+[paired comparison method](../../../../apps/viewer/tests/profiling.md#capture-cost-comparisons).
 
 ```powershell
 $out = Read-Host "Existing output parent"

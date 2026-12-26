@@ -12,7 +12,7 @@ defines a value that links a primary graph to an optional output on the same gra
 Hosts verify queue ownership with `origo::graph_capture` and forward the original
 Work and timing deliveries. The value owns no GPU resources or history.
 See the [independent graph](../../app/tests/README.md#independent-graph-and-composition)
-and [Viewer checks](../../../apps/viewer/tests/README.md#submission-evidence).
+and [Viewer checks](../../../apps/viewer/tests/capture.md#submission-evidence).
 
 ## Live evidence index
 
@@ -119,7 +119,7 @@ lifetime can use the [live evidence index](#live-evidence-index) to hold a submi
    deliveries settled. Command cancellation and device faults remain the
    producer's responsibility.
 
-See the [Viewer recipe](../../../apps/viewer/tests/README.md#one-shot-work) for the
+See the [Viewer recipe](../../../apps/viewer/tests/capture.md#one-shot-work) for the
 single graphics queue adapter and the controlled companion cases.
 
 ## Return an investigation report

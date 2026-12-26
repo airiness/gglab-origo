@@ -36,7 +36,7 @@ another version. To return findings against a particular selection, use the
 ## Archive one frozen measurement
 
 After the producer exits, use the **final** `.json` from a
-[Viewer measurement](../../../apps/viewer/tests/README.md#measuring-a-fixed-set-of-submissions).
+[Viewer measurement](../../../apps/viewer/tests/profiling.md#measuring-a-fixed-set-of-submissions).
 An unsuccessful measurement can still have a published report. Do not pass the
 `.partial` file, console summary or event stream.
 

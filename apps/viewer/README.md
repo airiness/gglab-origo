@@ -69,7 +69,7 @@ The default is `--window-fps 60 --vsync on`. These window-only settings are inde
   modes or adapters.
 
 Input wakes the window without advancing the next frame. Minimizing pauses drawing
-and animation while pending submissions settle. See [frame pacing checks](tests/README.md#window-frame-pacing).
+and animation while pending submissions settle. See [frame pacing checks](tests/frame-pacing.md).
 
 ### Fixed shots and offscreen capture
 
@@ -153,7 +153,7 @@ or changing recording or work settings ends the measurement.
 In **Review**, choose **P50**, **P95** or **Max** to inspect the corresponding sample.
 **Missing & excluded** locates gaps. **Export JSON** saves complete or partial results.
 Use a new path or leave it blank for a generated filename. Retry a blocked export before
-starting another measurement or exiting. See [measurement reports](tests/README.md#measurement-reports-and-window-profiling).
+starting another measurement or exiting. See [measurement reports](tests/profiling.md#measurement-reports-and-window-profiling).
 
 ### Investigate a submission
 

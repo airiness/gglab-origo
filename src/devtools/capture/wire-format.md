@@ -67,7 +67,7 @@ Both readers check the selected relationships, including versions, capacities,
 draw ranges, identities, indices and transformed position. The standalone reader
 reports `sceneReview` for one snapshot. Use a checkpoint followed by consecutive
 publications with one accepted override each on an otherwise static section to
-check a history. For the [Viewer sample](../../../apps/viewer/tests/README.md#binding-inputs)
+check a history. For the [Viewer sample](../../../apps/viewer/tests/rendering.md#binding-inputs)
 run the following from the export directory with an absolute path to the reader.
 
 ```powershell

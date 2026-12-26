@@ -197,7 +197,7 @@ foreach ($case in "viewer-courtyard","viewer-measurement") {
   `cutoff` for the recipe count and last sequence, and `progress.historyCutoff`
   for the frozen History position. `measurement/` contains the verified report
   and manifest. The native Run also owns the window.
-- Use the [Viewer receipt checks](../../../apps/viewer/tests/README.md#offscreen-execution-receipts)
+- Use the [Viewer receipt checks](../../../apps/viewer/tests/rendering.md#offscreen-execution-receipts)
   for the controlled retry and negative cases. Strict validation and receipt
   collection change the workload. Keep these results separate from timing baselines.
 

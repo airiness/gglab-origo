@@ -208,7 +208,7 @@ $published | Select-Object directory, freezeId, operation, submission, sequence,
   submission IDs. Viewer retains up to two versions for 30 seconds each.
 - `export` takes a freeze ID. A single writer saves `origo-live-<run>-<export-job-id>`
   under the initial working directory. The session allows 16 write attempts. Only a
-  completed export returns a directory. Keep the receipt and [verify the package](tests/README.md#live-submission-queries)
+  completed export returns a directory. Keep the receipt and [verify the package](tests/capture.md#live-submission-queries)
   with both readers after exit.
 - A failed write can leave an unpublished directory. Retry with a new export key and the
   same unexpired freeze ID. Cancellation, expiry and revocation are checked before staging
@@ -243,6 +243,6 @@ Endpoint names are public routing information. Discovery never switches to anoth
 The service accepts one request per connection, up to 256 bytes in and 4 KiB out, with
 a 500 ms peer I/O timeout and at least 50 ms between connections.
 
-See [submission checks](tests/README.md#submission-evidence),
-[panel checks](tests/README.md#investigation-panel) and
-[live queries](tests/README.md#live-submission-queries).
+See [submission checks](tests/capture.md#submission-evidence),
+[panel checks](tests/capture.md#investigation-panel) and
+[live queries](tests/capture.md#live-submission-queries).

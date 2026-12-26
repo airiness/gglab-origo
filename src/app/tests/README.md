@@ -19,7 +19,7 @@ ctest --test-dir build/pacing -C Debug -R '^origo-app-pacing$' --no-tests=error 
 ```
 
 For windowed frame pacing and presentation checks in Viewer, see
-[Viewer window frame pacing](../../../apps/viewer/tests/README.md#window-frame-pacing).
+[Viewer window frame pacing](../../../apps/viewer/tests/frame-pacing.md).
 
 ## Independent graph and composition
 

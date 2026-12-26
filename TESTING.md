@@ -108,7 +108,7 @@ if ($suite.tests -ne $inventory.tests.Count -or $suite.skipped -ne 0 -or $suite.
 Collect device evidence separately for each required backend and adapter on the same candidate,
 since CTest can auto-select devices. Enable Khronos synchronization validation for Vulkan and
 the deployed Debug Layer for D3D12. Follow the module recipes for per-adapter qualification,
-including [Viewer device acceptance](apps/viewer/tests/README.md#device-acceptance),
+including [Viewer device acceptance](apps/viewer/tests/acceptance.md#device-acceptance),
 [RHI validation evidence](src/rhi/tests/README.md#validation-evidence) and
 [Hub verification](apps/hub/README.md#verification).
 
