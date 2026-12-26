@@ -216,12 +216,15 @@ namespace origo::capture::detail
                           (Decimal(workload.at("workBudgetBytes")) ||
                            header.at("requireWork") == false),
                       "Invalid viewer window boundary or plan");
-                // Only scene-anchored warm-up guarantees that many publications.
+                // A scene anchor consumes every publication, including each warm-up.
+                // An operation can fail before submission and an output can skip a scene.
                 const auto start = Decimal(workload.at("startSequence"));
-                const auto warmed =
-                    header.at("anchor") == "scene-submission" ? Unsigned(header.at("warmed")) : 0;
+                const bool continuous = header.at("anchor") == "scene-submission";
+                const auto warmed = continuous ? Unsigned(header.at("warmed")) : 0;
+                Check(warmed <= std::numeric_limits<std::uint64_t>::max() - start,
+                      "Viewer warm-up exceeds the publication sequence range");
                 std::uint64_t scene = 0;
-                auto previous = start;
+                auto previous = start + warmed;
                 for (const auto& [operation, row] : members)
                 {
                     if (!Decimal(row->at("sceneGraph").at("point")))
@@ -231,7 +234,7 @@ namespace origo::capture::detail
                     const auto current = Decimal(row->at("scene"));
                     const auto sequence = Decimal(row->at("sequence"));
                     Check(current && (!scene || current == scene) && sequence > previous &&
-                              sequence - start > warmed,
+                              (!continuous || sequence - previous == 1),
                           "Invalid viewer window publication sequence");
                     scene = current;
                     previous = sequence;

@@ -163,14 +163,17 @@ def verify_source(header, rows, version):
                                               and number(workload["workBudgetBytes"]))),
             "wrong viewer window plan")
     previous = number(workload["startSequence"])
-    if header["anchor"] == "scene-submission":
+    continuous = header["anchor"] == "scene-submission"
+    if continuous:
         previous += uint(header["warmed"])
+        require(previous < 2**64, "viewer warm-up exceeds the publication sequence range")
     scene = None
     for row in rows:
         if not number(row["sceneGraph"]["point"]):
             continue
         current, sequence = number(row["scene"]), number(row["sequence"])
-        require(current and scene in (None, current) and sequence > previous,
+        require(current and scene in (None, current) and sequence > previous
+                and (not continuous or sequence == previous + 1),
                 "invalid viewer window publication sequence")
         scene, previous = current, sequence
     return host

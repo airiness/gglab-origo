@@ -21,9 +21,8 @@ def window_pair():
     report = json.loads(FIFO.read_bytes())
     report["header"].update(target=2, attempts=4)
     first, = report["members"]
-    first["sequence"] = "34"
     second = copy.deepcopy(first)
-    second.update(operation="101", step="17", sequence="36", color="38", producerColor="38",
+    second.update(operation="101", step="17", sequence="34", color="36", producerColor="36",
                   producerPoint="70", hostStartNs=str(int(first["hostStartNs"]) + int(first["hostIntervalNs"])))
     second["sceneGraph"].update(graph="102", submission="103", point="70", page="5", collected="18")
     second["outputGraph"].update(graph="104", submission="105", point="71", page="6", collected="19")
@@ -106,23 +105,38 @@ class Measurement(unittest.TestCase):
     def test_window_start(self):
         self.pack(FIFO.read_bytes())
         report = json.loads(FIFO.read_bytes())
-        for sequence in ("30", "31", "32"):
+        for sequence in ("30", "31", "32", "34"):
             with self.subTest(sequence=sequence):
                 report["members"][0]["sequence"] = sequence
                 self.replace(json.dumps(report).encode())
                 self.reject()
+        # A wrapped warm-up end must not make a low sequence look contiguous.
+        report["header"]["workload"]["startSequence"] = str(2**64 - 1)
+        report["members"][0]["sequence"] = "2"
+        self.replace(json.dumps(report).encode())
+        self.reject()
 
     def test_window_publications(self):
         report = window_pair()
         self.pack(json.dumps(report).encode())
         self.invoke(TOOL, "inspect", self.package)
         self.read()
-        for change in (dict(sequence="34"), dict(sequence="33"), dict(scene="2")):
+        for change in (dict(sequence="32"), dict(sequence="33"), dict(sequence="35"), dict(scene="2")):
             with self.subTest(change=change):
                 altered = copy.deepcopy(report)
                 altered["members"][0].update(change)
                 self.replace(json.dumps(altered).encode())
                 self.reject()
+
+    def test_window_output_can_skip_scene(self):
+        report = window_pair()
+        report["header"].update(anchor="output-submission", attempts=5, failedAttempts=1)
+        second, first = report["members"]
+        second.update(step="18", sequence="35", color="37", producerColor="37",
+                      hostStartNs=str(int(first["hostStartNs"]) + 2 * int(first["hostIntervalNs"])))
+        self.pack(json.dumps(report).encode())
+        self.invoke(TOOL, "inspect", self.package)
+        self.read()
 
     def test_window_rejected_operation(self):
         report = window_pair()
