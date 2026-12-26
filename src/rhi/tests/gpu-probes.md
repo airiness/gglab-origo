@@ -1,0 +1,108 @@
+# RHI GPU probes
+
+Use the [test build](README.md#build-and-run) for CTest. For direct runs,
+follow [validation and device setup](README.md#validation-evidence).
+
+## Timestamp checks
+
+Build `origo-rhi-timestamp-contract-tests` and `origo-rhi-timestamp-tests`.
+The first command uses a fake backend. The second runs on the enabled GPUs.
+
+```powershell
+ctest @tests -R '^origo-rhi-timestamp-(arithmetic|unsupported|lifecycle|retirement|failures|terminal)$'
+ctest @tests -R '^origo-rhi-timestamp-(vulkan|d3d12)$'
+```
+
+The contracts check clock arithmetic, unsupported queues, page lifetime and
+submission and read failures. Native tests reuse two pages, check adjacent
+intervals and compare copied bytes with and without timestamps.
+
+### Measure marker overhead
+
+Use the device **LUID** for either backend. The runner requires validation
+evidence. Omit `--benchmark` for validation alone.
+
+```powershell
+cmake --build $build --config Release --target origo-rhi-timestamp-tests
+if ($LASTEXITCODE) { throw "Timestamp build failed" }
+$luid = $adapter
+if ($backend -eq "vulkan") { $luid = "luid:" + (Read-Host "Device LUID (16 hex digits)") }
+if ($luid -notmatch '^luid:[0-9a-f]{16}$') { throw "Invalid LUID" }
+python -B src/rhi/tests/run_timestamps.py --exe "$build/Release/origo-rhi-timestamp-tests.exe" `
+    --backend $backend --adapter $luid --output "$out/timestamps" --benchmark
+```
+
+After validation three processes run without test layers. Each compares
+256 unmarked copies with the same batch unmarked or with two outer markers
+and 0, 2, 8, 32, 128 or 256 inner markers clustered before the copies or
+spread between them.
+
+| Evidence | Interpretation |
+|---|---|
+| `report.json` | Device and binary identity, validation evidence, paired host deltas and GPU percentiles |
+| `block-*.log` | Batch totals in nanoseconds and outer GPU deltas in ticks |
+| `validation.log` and `*.stderr.log` | Validation output and loader diagnostics |
+
+GPU intervals exclude page reset and tail resolve. Host times cover recording,
+submission, waiting and collection, excluding page creation and byte checks.
+Interpret these as serial batch timings.
+
+## Bindless GPU probes
+
+Shared contracts use public `CommandList::Dispatch` calls. `bindless-close-failure`
+checks failed command close and failed reset on cancellation in separate recordings.
+
+```powershell
+ctest @tests -R '^origo-rhi-contract-(.*bindless|dispatch-|pipeline-)'
+```
+
+For Windows x64 probes, set `-DORIGO_BUILD_BINDLESS_ABI_PROBE=ON`. Build all
+targets for the filter below. The device targets are `origo-rhi-bindless-vulkan-device`
+and `origo-rhi-bindless-d3d12-device`.
+
+```powershell
+ctest @tests -V -R '^origo-rhi-(bindless-|vulkan-classification$)'
+```
+
+| Check | What to verify |
+|---|---|
+| `origo-rhi-vulkan-classification` | Exact layout budget and diagnostics for combined stage and pool limits. Runs even with probes disabled. |
+| `origo-rhi-bindless-artifact` | Container keys and compiler rejections. DXIL uses the locked DXC validator and disassembler. Put `spirv-val` and `spirv-dis` on `PATH` or under `VULKAN_SDK` for native SPIR-V ABI checks. |
+| Both capacities | Mixed reads, boundary sentinels, cross-type slot reuse, gated execution after quarantine, and the `PipelineStages` draw pixel and compute result. Vulkan also checks fragment limits against actual capacity. |
+| Small capacity | Independent bindings on one list, red/cyan material replacement after submission or cancellation, and rejection of mismatched or incomplete descriptor sets before dispatch. |
+
+The small case checks creation rollback and retirement with aligned and
+one-byte-offset shader views. While a queue gate holds submitted work, retired
+handles must reject new work. Expect one native destruction per pipeline after
+completion. [Shader tests](../../shader/tests/README.md#compute-readback) cover
+both `WriteBuffer` variants without a gate.
+
+### Select a probe by device name
+
+`origo-rhi-bindless-shaders` compiles one manifest for the enabled profiles.
+For direct runs, enable Vulkan synchronization validation or set
+`ORIGO_D3D12_DEBUG_LAYER=1` with the deployed layer. Match a **case-sensitive
+name substring** and check the reported device. Exit 77 means no match qualified.
+
+```powershell
+$probe = "$bin/origo-rhi-bindless-$backend-device.exe"
+$shader = "$build/src/rhi/tests/bindless/DeviceShaders/$config/BindlessProbe/ReadBindings.orsc"
+$nameFilter = Read-Host "Unique part of the adapter name"
+if (!$nameFilter) { throw "Choose an adapter" }
+& $probe $shader --adapter $nameFilter
+if ($LASTEXITCODE) { throw "Small capacity did not pass" }
+& $probe $shader --adapter $nameFilter --default-capacity
+```
+
+## Shader barriers
+
+```powershell
+ctest @tests -R 'shader-barriers'
+```
+
+This selects shared rejection cases and enabled native backends. To inspect
+native arguments, run `origo-rhi-readback-tests --shader-barriers` with the
+Vulkan API dump layer, or add `--d3d12` and inspect the texture group at
+`ID3D12GraphicsCommandList7::Barrier`. Follow one texture from copy destination
+to shader read, through a same-layout barrier and back to copy destination.
+Each call must carry one texture barrier.

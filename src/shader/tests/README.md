@@ -37,6 +37,6 @@ For Windows GPU checks, enable a matching backend and profile plus Math (provide
 or enabled with `ORIGO_BUILD_MATH=ON`). Build `origo-write-buffer-readback` and run
 `ctest @tests -R '^origo-shader-write-buffer-'`. RenderGraph adds `-graph` cases.
 
-The [triangle programs](../../rhi/tests/README.md#drawtriangle-and-graph-timing) use their own
+The [triangle programs](../../rhi/tests/offscreen.md#drawtriangle-and-graph-timing) use their own
 shader target and do not require Math. An external host compiler can be selected with
 `ORIGO_SHADERC_EXECUTABLE` instead of building the compiler in-tree.

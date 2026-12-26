@@ -60,7 +60,7 @@ each before, during and after pointer movement. The samples exclude transitions.
 Record the revision, build, driver and desktop refresh rate. Compare host
 intervals, slot checks and event waits. They cannot establish display FPS.
 An unsupported Immediate request must be diagnosed and recorded separately
-from successful presentation. See [RHI swapchain checks](../../../src/rhi/tests/README.md#swapchain-checks)
+from successful presentation. See [RHI swapchain checks](../../../src/rhi/tests/presentation.md#swapchain-checks)
 for native parameters and resource retirement.
 
 ## Check handoff and measurement
