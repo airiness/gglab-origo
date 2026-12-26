@@ -1,7 +1,10 @@
 #include <origo/viewer/Run.h>
 
+#include "DetailedExport.h"
 #include "OffscreenCheck.h"
+#include "OffscreenReceipts.h"
 #include "SceneShaders.h"
+#include "ViewerAdapters.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
@@ -52,7 +55,9 @@ namespace origo::viewer
             std::optional<rhi::AdapterRequest> adapter;
             ViewOptions view;
             std::filesystem::path captureImage;
+            std::filesystem::path detailedDirectory;
             BenchmarkOptions benchmark{};
+            bool receipts = false;
             std::string_view profile;
         };
 
@@ -137,6 +142,46 @@ namespace origo::viewer
                 {
                     options.view.diagnostics = true;
                 }
+#if ORIGO_VIEWER_CAPTURE
+                else if (arg == "--capture-work-ready")
+                {
+                    options.view.captureWorkReady = true;
+                }
+                else if (arg == "--capture-work-once")
+                {
+                    core::Require(!options.view.captureWorkOnce && ++i < argc,
+                                  "expected one --capture-work-once <attempt>");
+                    options.view.captureWorkOnce =
+                        ParseUnsigned<uint64_t>(argv[i], "invalid Work attempt");
+                    core::Require(options.view.captureWorkOnce > 0,
+                                  "Work attempt must be positive");
+                }
+                else if (arg == "--capture-submissions")
+                {
+                    options.view.captureSubmissions = true;
+                }
+#if ORIGO_VIEWER_LIVE
+                else if (arg == "--capture-live")
+                {
+                    core::Require(!options.view.captureLive, "expected one --capture-live");
+                    options.view.captureLive = true;
+                }
+                else if (arg == "--capture-live-work")
+                {
+                    core::Require(!options.view.captureLiveWork,
+                                  "expected one --capture-live-work");
+                    options.view.captureLiveWork = true;
+                }
+#if ORIGO_VIEWER_CAPTURE_IO
+                else if (arg == "--capture-live-export")
+                {
+                    core::Require(!options.view.captureLiveExport,
+                                  "expected one --capture-live-export");
+                    options.view.captureLiveExport = true;
+                }
+#endif
+#endif
+#endif
                 else if (arg == "--geometry-work")
                 {
                     core::Require(!work.request && ++i < argc,
@@ -192,6 +237,16 @@ namespace origo::viewer
                         }
                     }
                     core::Require(options.view.shot.has_value(), "unknown courtyard shot");
+                }
+                else if (arg == "--execution-receipts" && !options.receipts)
+                {
+                    options.receipts = true;
+                }
+                else if (arg == "--export-detailed")
+                {
+                    core::Require(options.detailedDirectory.empty() && ++i < argc && *argv[i],
+                                  "expected one --export-detailed <new-directory>");
+                    options.detailedDirectory = argv[i];
                 }
                 else if (arg == "--capture-offscreen")
                 {
@@ -306,6 +361,38 @@ namespace origo::viewer
             core::Require(options.action.has_value(),
                           "Viewer built without window support. Select an offscreen action.");
 #endif
+#if ORIGO_VIEWER_CAPTURE
+            core::Require(!options.view.captureSubmissions ||
+                              (!options.action && options.view.displayMeasurement.empty()),
+                          "--capture-submissions requires a window outside display measurement");
+#if ORIGO_VIEWER_LIVE
+            core::Require(
+                !options.view.captureLive ||
+                    (options.view.captureSubmissions && !options.view.shot),
+                "--capture-live requires --capture-submissions and an interactive window");
+#if ORIGO_VIEWER_CAPTURE_IO
+            core::Require(!options.view.captureLiveExport || options.view.captureLive,
+                          "--capture-live-export requires --capture-live");
+#endif
+            core::Require(!options.view.captureLiveWork ||
+                              (options.view.captureLive && options.view.captureWorkReady),
+                          "--capture-live-work requires --capture-live and --capture-work-ready");
+#endif
+            if (options.view.captureWorkOnce || options.view.captureWorkReady)
+            {
+                options.view.captureWorkReady = true;
+                core::Require(options.view.captureSubmissions &&
+                                  work.Inspection() == render::GeometryWorkInspection::Statistics,
+                              "Work investigation requires --capture-submissions and Statistics");
+                // Configure once at startup. Never resize a running session to admit a job.
+                if (!work.budgetBytes)
+                {
+                    auto detailed = work;
+                    detailed.request->inspection = render::GeometryWorkInspection::Detailed;
+                    work.budgetBytes = detailed.Budget().maxOutstandingBytes;
+                }
+            }
+#endif
             if (!options.view.displayMeasurement.empty())
             {
                 core::Require(
@@ -327,6 +414,14 @@ namespace origo::viewer
 #endif
             const bool offscreenShot =
                 options.action == Action::Capture || options.action == Action::Benchmark;
+            core::Require(
+                !options.receipts || options.action == Action::Capture ||
+                    !options.benchmark.report.empty(),
+                "--execution-receipts requires --capture-offscreen or --measure-offscreen");
+            core::Require(options.detailedDirectory.empty() ||
+                              (options.action == Action::Capture &&
+                               work.Inspection() == render::GeometryWorkInspection::Detailed),
+                          "--export-detailed requires --capture-offscreen and Detailed work");
             core::Require(!options.adapter || !options.action ||
                               options.action == Action::Offscreen ||
                               options.action == Action::World ||
@@ -398,6 +493,21 @@ namespace origo::viewer
                        "       --measure-display hidden|compact|expanded samples the fixed "
                        "courtyard window\n"
                        "       --window-diagnostics logs window controls and submissions\n"
+#if ORIGO_VIEWER_CAPTURE
+                       "       --capture-submissions correlates existing window evidence\n"
+#if ORIGO_VIEWER_LIVE
+                       "       --capture-live shares read-only summaries with this Windows logon\n"
+                       "       --capture-live-work also accepts next Detailed requests with "
+                       "--capture-work-ready\n"
+#if ORIGO_VIEWER_CAPTURE_IO
+                       "       --capture-live-export allows freezing submissions and saving "
+                       "packages here\n"
+#endif
+#endif
+                       "       --capture-work-ready preloads Detailed for future panel requests\n"
+                       "       --capture-work-once <attempt> requests Detailed once on a "
+                       "Statistics window\n"
+#endif
 #else
                        "       Offscreen build. An explicit action is required.\n"
 #endif
@@ -405,6 +515,10 @@ namespace origo::viewer
                        "view\n"
                        "       --capture-offscreen <image.ppm> captures that shot without a "
                        "window\n"
+                       "       --execution-receipts records offscreen capture or measurement "
+                       "attempts\n"
+                       "       --export-detailed <new-directory> saves each delivered Detailed "
+                       "observation for that offscreen shot\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
                        "       --benchmark-profile counters|scopes|both|graph|selected|all "
@@ -430,6 +544,14 @@ namespace origo::viewer
                 window.emplace(DescribeViewerWindow(options.view));
             }
 #endif
+            std::optional<OffscreenReceipts> receipts;
+            if (options.receipts)
+            {
+                constexpr size_t kCapturePublications = 2;
+                receipts.emplace(options.action == Action::Capture
+                                     ? kCapturePublications
+                                     : size_t{options.benchmark.warmup} + options.benchmark.frames);
+            }
             result.stage = "instance";
             auto instance = Take(rhi::Instance::Create({options.backend, !options.action}));
             std::optional<rhi::Surface> surface;
@@ -455,7 +577,7 @@ namespace origo::viewer
                 std::cout << results.dump(2) << '\n';
                 return 0;
             }
-            auto selection = rhi::SelectAdapters(std::move(candidates), options.adapter);
+            auto selection = SelectViewerAdapters(std::move(candidates), options.adapter);
             if (selection.attempts.empty() && !options.adapter)
             {
                 result.error =
@@ -483,6 +605,20 @@ namespace origo::viewer
                                 {"configuration", ORIGO_VIEWER_BUILD_CONFIGURATION},
                                 {"adapter", DescribeAdapter(device.GetAdapterInfo())}};
                 std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
+                if (receipts)
+                {
+                    Json runtime = Json::object();
+                    for (const auto& detail : instance.GetBackendDetails())
+                    {
+                        runtime[detail.key] = detail.value;
+                    }
+                    const auto binding = device.GetBindlessInfo();
+                    core::Require(binding && binding->strategy ==
+                                                 (vulkan ? rhi::BindlessStrategy::VulkanMutableV1
+                                                         : rhi::BindlessStrategy::D3d12DirectV1),
+                                  "Unexpected device binding");
+                    Emit({{"event", "execution-runtime"}, {"details", std::move(runtime)}});
+                }
                 result.stage = "shader";
                 const auto directory = platform::GetExecutableDirectory();
                 if (const auto* error = std::get_if<std::error_code>(&directory))
@@ -494,17 +630,54 @@ namespace origo::viewer
                     throw std::system_error(*error, "locate Viewer executable");
                 }
                 const auto shaderDirectory = std::get<std::filesystem::path>(directory) / "shaders";
-                const auto shaders = SceneShaders::Load(shaderDirectory / "SceneShaders",
-                                                        options.action != Action::Offscreen,
-                                                        options.view.work.Inspection());
+                auto inspection = options.view.work.Inspection();
+#if ORIGO_VIEWER_CAPTURE
+                if (options.view.captureWorkReady)
+                {
+                    inspection = render::GeometryWorkInspection::Detailed;
+                }
+#endif
+                const auto shaders =
+                    SceneShaders::Load(shaderDirectory / "SceneShaders",
+                                       options.action != Action::Offscreen, inspection);
                 if (options.action == Action::World)
                 {
                     RunWorldCheck(device, shaders.GetArtifacts());
                 }
                 else if (options.action == Action::Capture)
                 {
-                    CaptureCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
-                                     options.captureImage, options.view.work);
+                    const auto shot = *options.view.shot;
+                    std::optional<DetailedExport> detailed;
+                    if (!options.detailedDirectory.empty())
+                    {
+                        detailed.emplace(options.detailedDirectory);
+                    }
+                    try
+                    {
+                        CaptureCourtyard(device, shaders.GetArtifacts(), shot, options.captureImage,
+                                         options.view.work, detailed ? &*detailed : nullptr,
+                                         receipts ? &*receipts : nullptr);
+                    }
+                    catch (...)
+                    {
+                        // A producer rejection can still carry identity-checked failure evidence.
+                        if (detailed)
+                        {
+                            try
+                            {
+                                detailed->Write(boot, shot);
+                            }
+                            catch (const std::exception& error)
+                            {
+                                std::cerr << "Detailed export: " << error.what() << '\n';
+                            }
+                        }
+                        throw;
+                    }
+                    if (detailed)
+                    {
+                        detailed->Write(boot, shot);
+                    }
                 }
                 else if (options.action == Action::Profile)
                 {
@@ -513,7 +686,8 @@ namespace origo::viewer
                 else if (options.action == Action::Benchmark)
                 {
                     BenchmarkCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
-                                       options.benchmark, options.view.work, boot);
+                                       options.benchmark, options.view.work, boot,
+                                       receipts ? &*receipts : nullptr);
                 }
                 else if (options.action == Action::Offscreen)
                 {
@@ -535,7 +709,15 @@ namespace origo::viewer
                     result.cleanupFailed = true;
                     std::cerr << "Viewer cleanup: " << rhi::FormatError(*error) << '\n';
                 }
+                if (receipts)
+                {
+                    receipts->Write();
+                }
                 throw;
+            }
+            if (receipts)
+            {
+                receipts->Write();
             }
             if (const auto error = std::move(device).Shutdown())
             {

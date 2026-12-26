@@ -350,9 +350,10 @@ namespace origo::viewer
 #endif
     };
 
-    OffscreenProfile::OffscreenProfile(std::string_view mode)
+    OffscreenProfile::OffscreenProfile(std::string_view mode, rg::ExecutionIds* ids)
         : m_Reader(mode == "reader" || mode == "both"),
-          m_Ids(mode == "off" ? 0 : app::NewExecutionRun())
+          m_LocalIds(ids || mode == "off" ? 0 : app::NewExecutionRun()),
+          m_Ids(ids ? *ids : m_LocalIds)
     {
         if (mode == "reader" || mode == "off")
         {

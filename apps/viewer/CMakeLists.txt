@@ -5,7 +5,10 @@ add_executable(origo-viewer Main.cpp)
 add_library(origo-viewer-runtime STATIC
     Courtyard.cpp
     CourtyardShot.h
+    DetailedExport.cpp
+    DetailedExport.h
     Run.cpp
+    OffscreenReceipts.cpp OffscreenReceipts.h
     OffscreenCheck.cpp
     OffscreenCheck.h
     OffscreenProfile.cpp
@@ -13,6 +16,7 @@ add_library(origo-viewer-runtime STATIC
     OffscreenSubmission.h
     OrbitCamera.cpp
     OrbitCamera.h
+    ViewerAdapters.h
     ViewerDiagnostics.cpp
     ViewerDiagnostics.h
     ViewerError.h
@@ -57,6 +61,37 @@ else()
     set(viewerProfilingDefinitions ORIGO_VIEWER_PROFILING=0 ORIGO_DISABLE_PROFILING)
 endif()
 # Private Viewer headers and inline scopes must have the same definition in white-box tests.
+if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
+    target_sources(origo-viewer-runtime PRIVATE WindowCapture.h WindowCapture.cpp Investigation.h Investigation.cpp
+        SceneEvidence.cpp SceneEvidence.h SharedSelection.cpp SharedSelection.h)
+    if(ORIGO_BUILD_CAPTURE_IO)
+        target_link_libraries(origo-viewer-runtime PRIVATE origo::capture_io)
+    endif()
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::graph_capture)
+    if(TARGET origo_profile_projection)
+        target_link_libraries(origo-viewer-runtime PRIVATE origo::profile_projection)
+    endif()
+    list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE=1)
+else()
+    origo_exclude_sources(WindowCapture.h WindowCapture.cpp Investigation.h Investigation.cpp
+        SceneEvidence.cpp SceneEvidence.h SharedSelection.cpp SharedSelection.h)
+    list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE=0)
+endif()
+list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_CAPTURE_IO=$<BOOL:${ORIGO_BUILD_CAPTURE_IO}>)
+if(WIN32 AND ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE_IO)
+    target_sources(origo-viewer-runtime PRIVATE LiveSnapshots.cpp LiveSnapshots.h)
+else()
+    origo_exclude_sources(LiveSnapshots.cpp LiveSnapshots.h)
+endif()
+set(liveSources LiveCapture.h LiveCapture.cpp LiveWork.h LiveWork.cpp Win32LiveCapture.cpp)
+if(WIN32 AND ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
+    target_sources(origo-viewer-runtime PRIVATE ${liveSources} "${PROJECT_SOURCE_DIR}/tools/capture/live.py")
+    target_link_libraries(origo-viewer-runtime PRIVATE advapi32 user32)
+    list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_LIVE=1)
+else()
+    origo_exclude_sources(${liveSources})
+    list(APPEND viewerProfilingDefinitions ORIGO_VIEWER_LIVE=0)
+endif()
 target_compile_definitions(origo-viewer-runtime PRIVATE ${viewerProfilingDefinitions})
 add_library(origo::viewer ALIAS origo-viewer-runtime)
 target_sources(origo-viewer-runtime PUBLIC
@@ -72,8 +107,12 @@ origo_source_tree(origo-viewer .)
 
 get_target_property(sceneShaders origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(deployCommands)
-foreach(program IN ITEMS ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
-        ClearCompactWork AppendWork FinalizeWork ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
+set(viewerScenePrograms ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
+    ClearCompactWork AppendWork FinalizeWork)
+set(viewerDetailedPrograms ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
+set_target_properties(origo-viewer PROPERTIES ORIGO_SCENE_PROGRAMS "${viewerScenePrograms}"
+    ORIGO_DETAILED_PROGRAMS "${viewerDetailedPrograms}")
+foreach(program IN LISTS viewerScenePrograms viewerDetailedPrograms)
     list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
         "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
@@ -89,12 +128,25 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
-    add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp tests/CheckOutputTimeout.cmake)
+    add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp
+        tests/CheckOutputTimeout.cmake tests/check_command_output.py)
     target_link_libraries(origo-viewer-output-tests PRIVATE origo::rendergraph
-        origo_rhi_test_support origo_rhi_result_test_support)
+        origo::viewer origo::render_session origo_rhi_test_support origo_rhi_result_test_support
+        origo_render_cancellation_test_support
+        nlohmann_json::nlohmann_json)
+    target_compile_definitions(origo-viewer-output-tests PRIVATE ${viewerProfilingDefinitions})
+    if("spirv_1_6" IN_LIST viewerProfiles)
+        add_dependencies(origo-viewer-output-tests origo-viewer-shaders)
+        add_test(NAME origo-viewer-offscreen-retry COMMAND origo-viewer-output-tests --retry
+            "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+        set_tests_properties(origo-viewer-offscreen-retry PROPERTIES LABELS "core;viewer" TIMEOUT 30)
+    endif()
     origo_set_msvc_options(origo-viewer-output-tests)
     set_property(TARGET origo-viewer-output-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-output-tests .)
+    add_test(NAME origo-viewer-command-output COMMAND "${Python3_EXECUTABLE}" -B -I -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_command_output.py" "$<TARGET_FILE:origo-viewer>")
+    set_tests_properties(origo-viewer-command-output PROPERTIES LABELS "core;viewer" TIMEOUT 40)
     add_test(NAME origo-viewer-offscreen-settlement COMMAND origo-viewer-output-tests)
     set_tests_properties(origo-viewer-offscreen-settlement PROPERTIES LABELS "core;viewer" TIMEOUT 15)
     add_test(NAME origo-viewer-offscreen-cancel-timeout COMMAND "${CMAKE_COMMAND}"
@@ -116,10 +168,18 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     set_property(TARGET origo-viewer-profile-tests PROPERTY FOLDER "Tests/Viewer")
     origo_source_tree(origo-viewer-profile-tests .)
 
-    add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp)
+    add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp
+        tests/BindingInputs.cpp tests/BindingInputs.h tests/run_binding_inputs.py)
     target_compile_definitions(origo-viewer-work-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
         origo_render_work_test_support origo_rhi_result_test_support nlohmann_json::nlohmann_json)
+    if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE_IO)
+        target_compile_definitions(origo-viewer-work-tests PRIVATE ORIGO_TEST_SNAPSHOT_IO=1)
+        target_link_libraries(origo-viewer-work-tests PRIVATE origo::graph_capture origo::capture_io)
+        if(TARGET origo_profile_projection)
+            target_link_libraries(origo-viewer-work-tests PRIVATE origo::profile_projection)
+        endif()
+    endif()
     origo_set_msvc_options(origo-viewer-work-tests)
     set_property(TARGET origo-viewer-work-tests PROPERTY FOLDER "Tests/Viewer")
     add_dependencies(origo-viewer-work-tests origo-viewer-shaders)
@@ -132,7 +192,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
 
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
         add_executable(origo-measurement-reports tests/MeasurementReports.cpp tests/check_measurement_reports.py
-            tests/sandbox-window-v2.json tests/viewer-window-fifo-v3.json)
+            tests/viewer-window-fifo-v3.json)
         target_link_libraries(origo-measurement-reports PRIVATE origo::measurement_report origo::core)
         origo_set_msvc_options(origo-measurement-reports)
         set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
@@ -168,13 +228,18 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             add_test(NAME ${workTest} COMMAND "${CMAKE_COMMAND}" -E env
                 "$<SHELL_PATH:$<TARGET_FILE:origo-viewer-work-tests>>" "${backendName}"
                 "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders" "${testShaders}/SceneTestShaders")
-            set_tests_properties(${workTest} PROPERTIES LABELS "extended;gpu;viewer" TIMEOUT 45)
+            set(bindingTest "origo-viewer-binding-inputs-${backendName}")
+            add_test(NAME ${bindingTest} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_binding_inputs.py"
+                "$<TARGET_FILE:origo-viewer-work-tests>" "${backendName}"
+                "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+            set_tests_properties(${workTest} ${bindingTest} PROPERTIES LABELS "extended;gpu;viewer" TIMEOUT 45)
             if(backendName STREQUAL "vulkan")
-                set_tests_properties(${workTest} PROPERTIES
+                set_tests_properties(${workTest} ${bindingTest} PROPERTIES
                     ENVIRONMENT "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation;VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true;VK_KHRONOS_VALIDATION_REPORT_FLAGS=info,warn,perf,error;VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG"
                     FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD|Validation (Error|Warning)")
             elseif(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-                set_tests_properties(${workTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
+                set_tests_properties(${workTest} ${bindingTest} PROPERTIES ENVIRONMENT "ORIGO_D3D12_DEBUG_LAYER=1"
                     FAIL_REGULAR_EXPRESSION "ORIGO_D3D12_VALIDATION .* failed:")
             endif()
             if(TARGET origo-viewer-measurement-tests)
@@ -228,17 +293,30 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     endforeach()
 else()
     origo_exclude_sources(tests/CourtyardWorkTests.cpp tests/ProfileScenarios.cpp tests/MeasurementReports.cpp
+        tests/BindingInputs.cpp tests/BindingInputs.h tests/run_binding_inputs.py
         tests/OffscreenSubmissionTests.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp)
+    if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
+        target_sources(origo-viewer-window-tests PRIVATE tests/check_investigation.py)
+        target_link_libraries(origo-viewer-window-tests PRIVATE origo::graph_capture)
+        if(ORIGO_BUILD_CAPTURE_IO)
+            target_link_libraries(origo-viewer-window-tests PRIVATE origo::capture_io)
+            target_compile_definitions(origo-viewer-window-tests PRIVATE ORIGO_TEST_SNAPSHOT_IO=1)
+        endif()
+        if(TARGET origo_profile_projection)
+            target_link_libraries(origo-viewer-window-tests PRIVATE origo::profile_projection)
+        endif()
+    endif()
     target_compile_definitions(origo-viewer-window-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer origo::render_session
         origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
-        target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py)
+        target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py
+            tests/capture_pairs.py tests/check_measurement_lock.py tests/run_capture_costs.py)
         target_link_libraries(origo-viewer-window-tests PRIVATE origo::profile_inspection origo::graph_profile)
         add_test(NAME origo-viewer-frame-pacing-logs COMMAND "${Python3_EXECUTABLE}" -B -E -S
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_pacing.py")
@@ -270,6 +348,29 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo_profiler_panel AND PROJECT_IS_TOP_
     origo_source_tree(origo-measurement-review .)
 else()
     origo_exclude_sources(tests/ReviewMeasurement.cpp)
+endif()
+
+if(WIN32 AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE AND PROJECT_IS_TOP_LEVEL
+    AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(origo-viewer-live-tests tests/LiveCaptureTests.cpp tests/check_live.py
+        tests/check_live_window.py tests/check_handoff.py)
+    target_compile_definitions(origo-viewer-live-tests PRIVATE ${viewerProfilingDefinitions})
+    target_link_libraries(origo-viewer-live-tests PRIVATE origo::viewer origo::graph_capture
+        origo::render_session nlohmann_json::nlohmann_json)
+    if(TARGET origo_profile_projection)
+        target_link_libraries(origo-viewer-live-tests PRIVATE origo::profile_projection)
+    endif()
+    origo_set_msvc_options(origo-viewer-live-tests)
+    set_property(TARGET origo-viewer-live-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-live-tests .)
+    add_test(NAME origo-viewer-live-evidence COMMAND origo-viewer-live-tests)
+    add_test(NAME origo-viewer-live-pipe COMMAND "${Python3_EXECUTABLE}" -B -I -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_live.py" "$<TARGET_FILE:origo-viewer-live-tests>"
+        "${PROJECT_SOURCE_DIR}/tools/capture/live.py")
+    set_tests_properties(origo-viewer-live-evidence PROPERTIES LABELS "core;viewer;capture" TIMEOUT 15)
+    set_tests_properties(origo-viewer-live-pipe PROPERTIES LABELS "extended;viewer;capture" TIMEOUT 45)
+else()
+    origo_exclude_sources(tests/LiveCaptureTests.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)

@@ -34,16 +34,16 @@ namespace origo::render::detail
         {
             if (segment.IsFree() && length <= segment.range.length)
             {
-                if (m_Counts)
+                if (auto* counts = Counts())
                 {
-                    m_Counts->findVisits += static_cast<size_t>(&segment - m_Segments.data()) + 1;
+                    counts->findVisits += static_cast<size_t>(&segment - m_Segments.data()) + 1;
                 }
                 return MaterialMapRange{segment.range.base, length};
             }
         }
-        if (m_Counts)
+        if (auto* counts = Counts())
         {
-            m_Counts->findVisits += m_Segments.size();
+            counts->findVisits += m_Segments.size();
         }
         return std::nullopt;
     }
@@ -66,9 +66,9 @@ namespace origo::render::detail
 
     MaterialMapStats MaterialMapAllocator::GetStats() const
     {
-        if (m_Counts)
+        if (auto* counts = Counts())
         {
-            m_Counts->statsVisits += m_Segments.size();
+            counts->statsVisits += m_Segments.size();
         }
         MaterialMapStats stats{.highWater = m_HighWater};
         for (const auto& segment : m_Segments)
@@ -139,19 +139,19 @@ namespace origo::render::detail
         {
             auto& segment = m_Segments[index];
             ORIGO_DEV_ASSERT(segment.live != live && (!live || segment.IsFree()));
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
                 if (live)
                 {
-                    m_Counts->allocatedEntries += segment.range.length;
+                    counts->allocatedEntries += segment.range.length;
                 }
                 else if (segment.references)
                 {
-                    m_Counts->retiredEntries += segment.range.length;
+                    counts->retiredEntries += segment.range.length;
                 }
                 else
                 {
-                    m_Counts->reclaimedEntries += segment.range.length;
+                    counts->reclaimedEntries += segment.range.length;
                 }
             }
             segment.live = live;
@@ -161,9 +161,9 @@ namespace origo::render::detail
     void MaterialMapAllocator::MergeFree() noexcept
     {
         // Only free boundaries can disappear. All referenced range endpoints remain addressable.
-        if (m_Counts)
+        if (auto* counts = Counts())
         {
-            m_Counts->mergeVisits += m_Segments.size();
+            counts->mergeVisits += m_Segments.size();
         }
         std::size_t count = 0;
         for (const auto segment : m_Segments)
@@ -189,9 +189,9 @@ namespace origo::render::detail
 
     void MaterialMapAllocator::Allocate(MaterialMapRange range) noexcept
     {
-        if (m_Counts)
+        if (auto* counts = Counts())
         {
-            ++m_Counts->allocations;
+            ++counts->allocations;
         }
         SetLive(range, true);
         FinishEdit();
@@ -199,9 +199,9 @@ namespace origo::render::detail
 
     void MaterialMapAllocator::Resize(MaterialMapRange current, MaterialMapRange resized) noexcept
     {
-        if (m_Counts)
+        if (auto* counts = Counts())
         {
-            ++m_Counts->resizes;
+            ++counts->resizes;
         }
         if (current.base != resized.base)
         {
@@ -221,9 +221,9 @@ namespace origo::render::detail
 
     void MaterialMapAllocator::Release(MaterialMapRange range) noexcept
     {
-        if (m_Counts)
+        if (auto* counts = Counts())
         {
-            ++m_Counts->releases;
+            ++counts->releases;
         }
         SetLive(range, false);
         FinishEdit();
@@ -250,12 +250,12 @@ namespace origo::render::detail
             ORIGO_DEV_ASSERT(segment.references != 0);
             --segment.references;
             becameFree |= segment.IsFree();
-            if (m_Counts)
+            if (auto* counts = Counts())
             {
-                ++m_Counts->releaseReferenceVisits;
+                ++counts->releaseReferenceVisits;
                 if (segment.IsFree())
                 {
-                    m_Counts->reclaimedEntries += segment.range.length;
+                    counts->reclaimedEntries += segment.range.length;
                 }
             }
         }

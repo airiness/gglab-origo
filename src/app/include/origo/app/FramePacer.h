@@ -56,7 +56,11 @@ namespace origo::app
         FrameTime m_NextStart = FrameTime::min();
     };
 
-    // Convert just before waiting. Zero skips the call; nullopt waits indefinitely.
+    // Keep the clock precision until the platform selects its timer. Zero skips the call;
+    // nullopt waits indefinitely. Long waits are split into finite chunks.
+    [[nodiscard]] std::optional<FrameTime::duration>
+    EventWaitTimeout(FrameTime now, std::optional<FrameTime> deadline) noexcept;
+    // Round up for callers that accept only integer milliseconds.
     [[nodiscard]] std::optional<uint32_t>
     EventWaitTimeoutMs(FrameTime now, std::optional<FrameTime> deadline) noexcept;
 }

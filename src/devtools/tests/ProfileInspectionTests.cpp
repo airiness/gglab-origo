@@ -340,6 +340,24 @@ namespace
                     GraphRetention::Retained,
                 "Measure graph size");
         const auto bytes = measure.Preview(first).scene.requiredBytes;
+        // Preserve the common owner and original backing capacity. Only the nested
+        // command evidence should change the required budget.
+        auto data = std::make_shared<Evidence>(*graph.plan, *graph.recorded);
+        auto& run = data->run;
+        run.commands.front().accesses.reserve(graph.recorded->commands.front().accesses.capacity());
+        run.inputStatus = rg::ShaderInputStatus::Available;
+        run.shaderInputs.push_back({0, 1, 1, {{"capacity", 25u}}});
+        auto& fields = run.shaderInputs.front().fields;
+        fields.front().name.reserve(2 * sizeof(std::string));
+        const auto extra = run.shaderInputs.capacity() * sizeof(rg::RecordedShaderInputs) +
+                           fields.capacity() * sizeof(rg::RecordedPushField) +
+                           fields.front().name.capacity() + 1;
+        const GraphSource annotated{{data, &data->plan}, {data, &data->run}, sizeof(Evidence)};
+        ProfileInspection shortByOne(history, {1, bytes + extra - 1});
+        Require(shortByOne.Publish(first, shortByOne.Preview(first).scene.key, annotated) ==
+                        GraphRetention::TooLarge &&
+                    shortByOne.Preview(first).scene.requiredBytes == bytes + extra,
+                "Shader input storage escaped the graph budget");
         ProfileInspection host(history, {3, 3 * bytes});
         const auto second = add(2);
         const auto third = add(3);

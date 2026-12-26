@@ -1,6 +1,22 @@
 cmake_minimum_required(VERSION 3.24)
 project(Origo LANGUAGES CXX)
 
+# Develop is a custom configuration. A missing rules override leaves its cached flags empty.
+if(PROJECT_IS_TOP_LEVEL AND "${CMAKE_CXX_FLAGS_DEVELOP}" MATCHES "^[ \t]*$")
+    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(multiConfig)
+        string(TOUPPER "${CMAKE_CONFIGURATION_TYPES}" origoConfigurations)
+    else()
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" origoConfigurations)
+    endif()
+    if("DEVELOP" IN_LIST origoConfigurations)
+        message(FATAL_ERROR "CMAKE_CXX_FLAGS_DEVELOP is empty. Develop requires optimization and debug information. "
+            "Configure a fresh build directory with an Origo preset or pass "
+            "-DCMAKE_USER_MAKE_RULES_OVERRIDE_CXX=${PROJECT_SOURCE_DIR}/cmake/Develop.cmake "
+            "on the first configure.")
+    endif()
+endif()
+
 include(cmake/CompilerOptions.cmake)
 include(cmake/OutputDirectories.cmake)
 include(cmake/SourceTree.cmake)
@@ -111,6 +127,8 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 
 option(ORIGO_BUILD_VIEWER "Build the standalone Origo reference viewer" OFF)
+option(ORIGO_BUILD_CAPTURE_IO "Build offline evidence package tools" OFF)
+option(ORIGO_BUILD_CAPTURE "Build in-process submission correlation for diagnostic hosts" OFF)
 include(CMakeDependentOption)
 cmake_dependent_option(ORIGO_BUILD_VIEWER_WINDOW "Include the interactive Viewer and its UI"
     ON "ORIGO_BUILD_VIEWER" OFF)
@@ -128,6 +146,7 @@ elseif(WIN32 AND TARGET origo_rhi_window_test_support)
 else()
     origo_exclude_sources(src/platform/include/origo/platform/ConsoleInput.h
         src/platform/win32/ConsoleInput.cpp
+        src/platform/win32/EventWait.h
         src/platform/include/origo/platform/Win32Window.h
         src/platform/include/origo/platform/WindowEvent.h
         src/platform/win32/Win32Window.cpp)
@@ -177,8 +196,19 @@ if(ORIGO_BUILD_VIEWER)
     add_subdirectory(apps/viewer)
 endif()
 
+# Register the optional cross-process handoff test only when its producer exists.
+add_subdirectory(src/devtools/capture)
+
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
     AND (ORIGO_BUILD_VIEWER_WINDOW OR TARGET origo_rhi_window_test_support))
+    add_executable(origo-win32-event-wait-tests src/platform/tests/EventWaitTests.cpp)
+    target_link_libraries(origo-win32-event-wait-tests PRIVATE origo::core)
+    origo_set_msvc_options(origo-win32-event-wait-tests)
+    set_property(TARGET origo-win32-event-wait-tests PROPERTY FOLDER "Tests/Platform")
+    origo_source_tree(origo-win32-event-wait-tests src/platform/tests)
+    add_test(NAME origo-win32-event-wait COMMAND origo-win32-event-wait-tests)
+    set_tests_properties(origo-win32-event-wait PROPERTIES LABELS "core;platform" TIMEOUT 15)
+
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     add_test(NAME origo-win32-window-tools
         COMMAND "${Python3_EXECUTABLE}" -B -E -S -m unittest tools.tests.test_win32_window
@@ -191,6 +221,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND WIN32 AND NOT CMAKE_CROSSCOMPILING
         VERBATIM)
     set_property(TARGET origo-win32-window-tests PROPERTY FOLDER "Tests/Tools")
     origo_source_tree(origo-win32-window-tests tools/tests)
+else()
+    origo_exclude_sources(src/platform/tests/EventWaitTests.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND TARGET origo_app_pacing)
@@ -200,6 +232,10 @@ else()
 endif()
 
 add_subdirectory(src/app/tests/graphs)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
+    AND TARGET origo-capture AND TARGET origo-rhi-readback-tests)
+    add_subdirectory(tools/capture)
+endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW)
     # Hub and Viewer share one deployment per configuration.

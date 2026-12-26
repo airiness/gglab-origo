@@ -77,6 +77,17 @@ def verify_world(records, backend):
     require(device["backend"] == backend, "Viewer ran the wrong backend")
     frames = [record for record in records if record["event"] == "world-frame"]
     basic, lighting = frames[:9], frames[9:]
+    original, moved = [frame["bindingInputs"] for frame in basic[:2]]
+    edit, = [entry["edit"] for entry in records if entry["event"] == "override-edit"]
+    binding = original["binding"]
+    require(binding == moved["binding"] and binding["sectionIndex"] == 1
+            and original["objectToWorld"][12] == 2 and moved["objectToWorld"][12] == 4
+            and original["upload"] is None and moved["upload"] is None
+            and edit["previousOverride"] == binding["overrideMaterial"] == binding["effectiveMaterial"]
+            and edit["revision"] == basic[2]["sceneRevision"] == moved["revision"] + 1
+            and edit["binding"] == dict(binding, overrideMaterial=None,
+                                        effectiveMaterial=binding["defaultMaterial"]),
+            "published inputs or accepted override differ from the world edits")
     require([frame["step"] for frame in basic] ==
             ["shared", "moved", "default-material", "hidden", "camera",
              "rebind", "near-first", "far-first", "background"]

@@ -162,9 +162,8 @@ namespace origo::viewer
             measure = [this, sequence] { m_Measurement.Draw(*m_Profile, sequence); };
         }
         const auto action = m_Profiler.Draw(
-            m_Inspection ? &*m_Inspection : nullptr,
-            [this, workEnabled] { DrawRecording(workEnabled); }, m_Profile && m_Profile->Enabled(),
-            measure, m_PacingLabel);
+            m_Inspection ? &*m_Inspection : nullptr, [this, workEnabled]
+            { DrawRecording(workEnabled); }, CanRecordGraph(), measure, m_PacingLabel);
         if (m_OpenMeasure)
         {
             m_Profiler.Show(devtools::ProfilerDisplay::Expanded);
@@ -187,7 +186,7 @@ namespace origo::viewer
         using Kind = devtools::ProfilerAction::Kind;
         const bool measureCopy = m_Diagnostics && action.kind == Kind::Freeze;
         const auto start = measureCopy ? Clock::now() : Clock::time_point{};
-        const auto result = action.ApplySelection(*m_Inspection, m_Profile->Enabled());
+        const auto result = action.ApplySelection(*m_Inspection, CanRecordGraph());
         if (measureCopy)
         {
             const auto elapsed =

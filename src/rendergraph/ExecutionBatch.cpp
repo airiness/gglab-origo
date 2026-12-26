@@ -50,6 +50,8 @@ namespace origo::rendergraph
         run.barriers.swap(m_Recording->run.barriers);
         run.captures.swap(m_Recording->run.captures);
         run.commands.swap(m_Recording->run.commands);
+        run.inputStatus = m_Recording->run.inputStatus;
+        run.shaderInputs.swap(m_Recording->run.shaderInputs);
         run.point = m_Recording->run.point;
         if (synchronization)
         {

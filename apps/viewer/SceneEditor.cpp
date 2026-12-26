@@ -13,7 +13,8 @@
 
 namespace origo::viewer
 {
-    bool SceneEditor::Apply(std::optional<uint32_t>& probeSection)
+    bool SceneEditor::Apply(std::optional<uint32_t>& probeSection,
+                            std::optional<render::SceneOverrideEdit>* accepted)
     {
         const auto [id, edit] = *m_Edit;
         m_Edit.reset();
@@ -32,7 +33,7 @@ namespace origo::viewer
         {
             const auto& change = std::get<SectionMaterial>(edit);
             section = change.section;
-            error = m_Scene.SetSelectedMaterialOverride(change.section, change.material);
+            error = m_Scene.SetSelectedMaterialOverride(change.section, change.material, accepted);
         }
         if (error)
         {

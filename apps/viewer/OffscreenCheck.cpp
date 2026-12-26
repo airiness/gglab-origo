@@ -1,6 +1,7 @@
 #include "OffscreenCheck.h"
 
 #include "OffscreenProfile.h"
+#include "OffscreenReceipts.h"
 #include "OffscreenSubmission.h"
 #if ORIGO_VIEWER_PROFILING
 #include "BenchmarkCoverage.h"
@@ -36,6 +37,7 @@ namespace origo::viewer
         {
             // Reserve the same delivery storage before warmup in every recording mode.
             render::ScenePollResult observations;
+            OffscreenReceipts* receipts = nullptr;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
             std::unique_ptr<profiling::MeasurementWindow> window;
@@ -405,38 +407,101 @@ namespace origo::viewer
                                             std::optional<render::GeometryWorkRequest> work = {},
                                             WorkHistory* history = nullptr)
         {
-            const auto deadline = Clock::now() + kTimeout;
+            return SubmitOffscreenView(
+                session, queue,
+                {.view = view,
+                 .probes = probes,
+                 .includeGraphDiagnostics = true,
+                 .geometryWork = work,
+                 .bindingInputs = probes.empty() ? std::nullopt : std::optional{probes.back()}},
+                history, nullptr, 0);
+        }
+    }
+
+    render::SceneViewReceipt SubmitOffscreenView(render::SceneSession& session, rhi::Queue& queue,
+                                                 const render::SceneViewRequest& request,
+                                                 WorkHistory* history, OffscreenReceipts* receipts,
+                                                 uint64_t step)
+    {
+        const auto deadline = Clock::now() + kTimeout;
+        for (;;)
+        {
+            std::optional<render::SceneExecution> execution;
+            OffscreenAttempt* attempt = nullptr;
+            if (receipts)
+            {
+                const auto operation = receipts->ids.Next();
+                attempt =
+                    &receipts->attempts.emplace_back(OffscreenAttempt{step, operation, false});
+                execution.emplace(render::SceneExecution{{receipts->ids, operation}});
+            }
+            auto result = session.SubmitView(request, execution ? &*execution : nullptr);
+            if (attempt)
+            {
+                attempt->primary = execution->graph.result;
+            }
+            if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
+            {
+                if (attempt)
+                {
+                    attempt->Published(*receipt);
+                }
+                // With a history, Track owns this check and must first register the group.
+                if (!history)
+                {
+                    CheckObservations(receipt->publication);
+                }
+                return std::move(*receipt);
+            }
+            const auto error = std::get<render::SceneSessionError>(std::move(result));
+            if (attempt)
+            {
+                attempt->Rejected(error);
+            }
+            if ((error.kind != ErrorKind::Retry && error.kind != ErrorKind::CancellationPending) ||
+                Clock::now() >= deadline)
+            {
+                throw std::runtime_error("submit offscreen view: " + FormatError(error));
+            }
+            std::vector<render::SceneProbeResult> late;
             for (;;)
             {
-                auto result = session.SubmitView({.view = view,
-                                                  .probes = probes,
-                                                  .includeGraphDiagnostics = true,
-                                                  .geometryWork = work});
-                if (auto* receipt = std::get_if<render::SceneViewReceipt>(&result))
-                {
-                    // With a history, Track owns this check and must first register the group.
-                    if (!history)
-                    {
-                        CheckObservations(receipt->publication);
-                    }
-                    return std::move(*receipt);
-                }
-                const auto error = std::get<render::SceneSessionError>(std::move(result));
-                if ((error.kind != ErrorKind::Retry &&
-                     error.kind != ErrorKind::CancellationPending) ||
-                    Clock::now() >= deadline)
-                {
-                    throw std::runtime_error("submit offscreen view: " + FormatError(error));
-                }
-                std::vector<render::SceneProbeResult> late;
                 const auto settlement = Collect(session, late, history);
                 core::Require(late.empty(), "Unexpected probe from an earlier offscreen view");
                 if (settlement.pendingPoint)
                 {
                     Wait(queue, *settlement.pendingPoint);
                 }
+                if (!settlement.cancellationPending)
+                {
+                    break;
+                }
+                core::Require(Clock::now() < deadline, "timeout settling the cancelled scene view");
+                std::this_thread::sleep_for(kRetryInterval);
+            }
+            if (attempt)
+            {
+                attempt->settled = true;
             }
         }
+    }
+
+    namespace
+    {
+        // Preserve the graph outcome even if readback or validation fails after submission.
+        struct OutputReceipt
+        {
+            OffscreenAttempt* attempt;
+            rg::ExecutionObservation* observation;
+
+            ~OutputReceipt()
+            {
+                if (attempt && observation)
+                {
+                    attempt->output = observation->result;
+                }
+            }
+        };
 
         struct CompositeCapture
         {
@@ -447,7 +512,8 @@ namespace origo::viewer
         CompositeCapture CaptureComposite(rhi::Device& device, render::SceneSession& session,
                                           render::SceneViewReceipt& frame, rhi::Extent2D extent,
                                           render::SceneOutputEncoding encoding, bool describeGraph,
-                                          OffscreenProfile* profile = nullptr)
+                                          OffscreenProfile* profile = nullptr,
+                                          rg::ExecutionObservation* receipt = nullptr)
         {
             const auto revision = frame.color.GetContentRevision();
             const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
@@ -477,7 +543,7 @@ namespace origo::viewer
                 "Output graph must import the exact scene color version from the receipt");
             std::vector<rg::RecordedReadback> readbacks;
             std::vector<rg::CaptureReadback> captured;
-            auto* observation = profile ? profile->Output() : nullptr;
+            auto* observation = profile ? profile->Output() : receipt;
             auto batch = Take(rg::RecordOffscreen(plan, device, imports, callbacks, nullptr, pool,
                                                   capture, observation));
             const auto point = SubmitOutput(batch, readbacks, captured, observation);
@@ -587,6 +653,7 @@ namespace origo::viewer
             }
             Emit({{"event", "world-frame"},
                   {"step", step},
+                  {"bindingInputs", DescribeBinding(publication.bindingInputs)},
                   {"scene", publication.sceneId},
                   {"sceneSubmissionSequence", publication.sequence},
                   {"sceneSubmissionPoint", publication.point.GetValue()},
@@ -674,8 +741,10 @@ namespace origo::viewer
             core::Require(moved.uploadCounts == std::array<uint64_t, 4>{1, 0, 0, 0} &&
                               moved.uploadBytes == 112,
                           "Right movement must upload one instance table update");
-            core::Require(!scene.SetMaterialOverride(right, 1, std::nullopt),
+            std::optional<render::SceneOverrideEdit> edit;
+            core::Require(!scene.SetMaterialOverride(right, 1, std::nullopt, &edit) && edit,
                           "Could not clear override");
+            Emit({{"event", "override-edit"}, {"edit", DescribeEdit(*edit)}});
             const auto restored = CheckWorldFrame(device, session, view, "default-material",
                                                   {{112, 42, kGreen}}, 0, 4);
             core::Require(restored.uploadCounts == std::array<uint64_t, 4>{0, 0, 0, 1},
@@ -842,6 +911,17 @@ namespace origo::viewer
             }
             const auto closed =
                 FinishSession(*session, device.GetGraphicsQueue(), failure, history, run);
+            // A measurement aborts on the first rejection. Close may finish cancelling
+            // that last attempt. Fault settlement only releases CPU ownership.
+            if (run && run->receipts && !run->receipts->attempts.empty() &&
+                closed.status == render::SceneCloseStatus::Closed)
+            {
+                auto& last = run->receipts->attempts.back();
+                if (last.error == ErrorKind::CancellationPending)
+                {
+                    last.settled = true;
+                }
+            }
             session.reset();
             if (closed.status == render::SceneCloseStatus::Faulted)
             {
@@ -1007,7 +1087,7 @@ namespace origo::viewer
         BatchResult RunBatch(rhi::Device& device, render::SceneSession& session,
                              const render::SceneViewRequest& request, WorkHistory& history,
                              std::span<OutputSlot> slots, const rhi::TextureDesc& desc,
-                             uint32_t count, BenchmarkRun& run, uint32_t pollInterval)
+                             uint32_t count, BenchmarkRun& run, uint32_t pollInterval, bool warmup)
         {
             auto& queue = device.GetGraphicsQueue();
             std::vector<render::SceneProbeResult> probes;
@@ -1082,13 +1162,34 @@ namespace origo::viewer
                     throw std::runtime_error(FormatError(*settlement.diagnostic));
                 }
                 // A rejected submission invalidates the whole timing run, not just one sample.
+                OffscreenAttempt* attempt = nullptr;
+                if (run.receipts)
+                {
+                    core::Require(execution && output,
+                                  "Measurement requires execution observations");
+                    attempt = &run.receipts->attempts.emplace_back(
+                        OffscreenAttempt{i + 1, execution->graph.operation, warmup});
+                }
                 auto frame = [&]
                 {
 #if ORIGO_VIEWER_PROFILING
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->SceneScope());
 #endif
-                    return Take(session.SubmitView(request, execution));
+                    auto submitted = session.SubmitView(request, execution);
+                    if (attempt)
+                    {
+                        attempt->primary = execution->graph.result;
+                        if (const auto* error = std::get_if<render::SceneSessionError>(&submitted))
+                        {
+                            attempt->Rejected(*error);
+                        }
+                        else
+                        {
+                            attempt->Published(std::get<render::SceneViewReceipt>(submitted));
+                        }
+                    }
+                    return Take(std::move(submitted));
                 }();
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
@@ -1109,6 +1210,7 @@ namespace origo::viewer
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->OutputScope());
 #endif
+                    const OutputReceipt recordOutput{attempt, output};
                     return Composite(device, session, frame, slot, desc, output, timing, run);
                 }();
 #if ORIGO_VIEWER_PROFILING
@@ -1262,7 +1364,8 @@ namespace origo::viewer
 
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          const WorkOptions& options)
+                          const WorkOptions& options, DetailedExport* detailed,
+                          OffscreenReceipts* receipts)
     {
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
@@ -1270,7 +1373,7 @@ namespace origo::viewer
         view.directionalLight = kCourtyardLight;
         std::vector<std::byte> reference;
         auto& queue = device.GetGraphicsQueue();
-        WorkHistory history(queue, true, CheckCourtyardWork);
+        WorkHistory history(queue, true, CheckCourtyardWork, detailed);
         RunCheckedScene(
             device, scene.GetScene(), shaders,
             [&](render::SceneSession& session)
@@ -1278,15 +1381,29 @@ namespace origo::viewer
                 uint64_t revision = 0;
                 for (const bool repeat : {false, true})
                 {
-                    auto frame = SubmitView(session, queue, view, {}, options.request, &history);
+                    auto frame = SubmitOffscreenView(session, queue,
+                                                     {.view = view,
+                                                      .includeGraphDiagnostics = true,
+                                                      .geometryWork = options.request},
+                                                     &history, receipts, repeat ? 2 : 1);
                     auto* work = history.Track(frame, view, options.request);
                     const auto& receipt = frame.publication;
                     const auto* diagnostics =
                         std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
                             &receipt.graphDiagnostics);
                     core::Require(diagnostics && *diagnostics, "Missing scene graph snapshot");
+                    std::optional<rg::ExecutionObservation> output;
+                    if (receipts)
+                    {
+                        output.emplace(rg::ExecutionObservation{
+                            receipts->ids, receipts->attempts.back().operation});
+                    }
+                    const OutputReceipt recordOutput{receipts ? &receipts->attempts.back()
+                                                              : nullptr,
+                                                     output ? &*output : nullptr};
                     auto capture = CaptureComposite(device, session, frame, view.extent,
-                                                    render::SceneOutputEncoding::Srgb, true);
+                                                    render::SceneOutputEncoding::Srgb, true,
+                                                    nullptr, recordOutput.observation);
                     if (work)
                     {
                         work->point = capture.pixels.point;
@@ -1366,7 +1483,8 @@ namespace origo::viewer
     void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                             CourtyardShot shot, const BenchmarkOptions& benchmark,
                             const WorkOptions& options,
-                            [[maybe_unused]] const nlohmann::json& deviceInfo)
+                            [[maybe_unused]] const nlohmann::json& deviceInfo,
+                            OffscreenReceipts* receipts)
     {
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
         const auto extent = benchmark.extent;
@@ -1380,6 +1498,7 @@ namespace origo::viewer
         WorkHistory history(device.GetGraphicsQueue(), false, CheckCourtyardWork);
         BatchResult batch;
         BenchmarkRun run;
+        run.receipts = receipts;
         const auto budget = options.Budget();
         RunCheckedScene(
             device, scene.GetScene(), shaders,
@@ -1397,7 +1516,9 @@ namespace origo::viewer
                 {
                     run.profile = std::make_unique<ViewerProfile>(
                         device, scene.GetScene(), benchmark.mode, benchmark.frames,
-                        benchmark.budgetBytes.value_or(ViewerProfile::kDefaultBudget));
+                        benchmark.budgetBytes.value_or(ViewerProfile::kDefaultBudget),
+                        ViewerProfile::kHistoryGroups, nullptr,
+                        receipts ? &receipts->ids : nullptr);
                     const auto count = static_cast<size_t>(benchmark.frames) + benchmark.warmup;
                     const auto deadline = benchmark.deadlineMs
                                               ? BenchmarkRun::Now() + *benchmark.deadlineMs
@@ -1412,7 +1533,7 @@ namespace origo::viewer
 #endif
                 const auto interval = options.pollInterval.value_or(1);
                 RunBatch(device, session, request, history, slots, desc, benchmark.warmup, run,
-                         interval);
+                         interval, true);
 #if ORIGO_VIEWER_PROFILING
                 if (run.profile && !run.window)
                 {
@@ -1420,7 +1541,7 @@ namespace origo::viewer
                 }
 #endif
                 batch = RunBatch(device, session, request, history, slots, desc, benchmark.frames,
-                                 run, interval);
+                                 run, interval, false);
 #if ORIGO_VIEWER_PROFILING
                 if (run.coverage)
                 {

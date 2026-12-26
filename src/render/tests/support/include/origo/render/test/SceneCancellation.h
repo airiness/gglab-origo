@@ -3,6 +3,8 @@
 #include <origo/core/Require.h>
 #include <origo/rendergraph/Execution.h>
 
+#include <functional>
+
 namespace origo::render::test
 {
     struct CancelControl
@@ -28,5 +30,6 @@ namespace origo::render::test
         bool allow = false;
         size_t attempts = 0;
         const rendergraph::ExecutionBatch* original = nullptr;
+        std::function<void()> beforeCancel;
     };
 }

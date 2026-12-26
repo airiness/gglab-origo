@@ -9,6 +9,9 @@
 
 namespace origo::viewer
 {
+    class DetailedExport;
+    class WindowCapture;
+
     inline constexpr size_t kFrameSlots = 2;
     inline constexpr size_t kViewerWorkGroups = 2;
 
@@ -50,8 +53,9 @@ namespace origo::viewer
     {
     public:
         using Validate = void (*)(const render::GeometryWorkResult&);
-        WorkHistory(const rhi::Queue& queue, bool diagnostics, Validate validate = nullptr)
-            : m_Queue(queue), m_Diagnostics(diagnostics), m_Validate(validate)
+        WorkHistory(const rhi::Queue& queue, bool diagnostics, Validate validate = nullptr,
+                    DetailedExport* detailed = nullptr)
+            : m_Queue(queue), m_Diagnostics(diagnostics), m_Validate(validate), m_Detailed(detailed)
         {
         }
 
@@ -63,6 +67,9 @@ namespace origo::viewer
         [[nodiscard]] size_t PendingCount() const;
         [[nodiscard]] bool IsPending(uint64_t sequence) const;
         [[nodiscard]] const auto& GetLatest() const { return m_Latest; }
+#if ORIGO_VIEWER_CAPTURE
+        void SetCapture(WindowCapture* capture) { m_Capture = capture; }
+#endif
 
     private:
         struct Pending
@@ -78,6 +85,10 @@ namespace origo::viewer
         const rhi::Queue& m_Queue;
         bool m_Diagnostics;
         Validate m_Validate;
+        DetailedExport* m_Detailed;
+#if ORIGO_VIEWER_CAPTURE
+        WindowCapture* m_Capture = nullptr;
+#endif
         std::array<std::optional<Pending>, kViewerWorkGroups> m_Pending;
         std::optional<DeliveredWork> m_Latest;
     };

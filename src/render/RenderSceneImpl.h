@@ -81,6 +81,16 @@ namespace origo::render
             return InstanceId(id, slot, instances[slot].generation);
         }
 
+        [[nodiscard]] SceneSectionBinding GetBinding(SceneSection target) const
+        {
+            const auto& instance = *instances[target.instance.GetSlot()].value;
+            const auto& geometry = *geometries[instance.geometry.GetSlot()].value;
+            const auto& section = instance.sections[target.sectionIndex];
+            return {target, instance.geometry,
+                    geometry.sections[target.sectionIndex].defaultMaterial,
+                    section.overrideMaterial, section.material};
+        }
+
         class SceneCandidate
         {
         public:
@@ -146,11 +156,11 @@ namespace origo::render
                                                   decltype(SceneError::object) object) const
         {
             const auto stats = materialMaps.GetStats();
-            if (workCounts)
+            if (auto* counts = GetWorkCounts())
             {
-                workCounts->requestedEntries = length;
-                workCounts->freeEntries = stats.free;
-                workCounts->largestFreeRange = stats.largestFreeRange;
+                counts->requestedEntries = length;
+                counts->freeEntries = stats.free;
+                counts->largestFreeRange = stats.largestFreeRange;
             }
             return {
                 SceneErrorKind::OutOfCapacity,
@@ -198,6 +208,15 @@ namespace origo::render
             const std::function<detail::SceneCompletionStatus(detail::SceneCompletionPoint)>&
                 query);
 
+        [[nodiscard]] SceneWorkCounts* GetWorkCounts() const noexcept
+        {
+#if defined(ORIGO_DISABLE_PROFILING)
+            return nullptr;
+#else
+            return workCounts ? &*workCounts : nullptr;
+#endif
+        }
+
         SceneDesc desc;
         uint64_t id = 0;
         uint64_t acceptedRevision = 0;
@@ -207,8 +226,6 @@ namespace origo::render
         detail::MaterialMapAllocator materialMaps;
 #if !defined(ORIGO_DISABLE_PROFILING)
         mutable std::optional<SceneWorkCounts> workCounts;
-#else
-        static constexpr SceneWorkCounts* workCounts = nullptr;
 #endif
         uint64_t sceneSubmissionSequence = 0;
         std::optional<detail::PublishedScene> published;

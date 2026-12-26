@@ -1,7 +1,11 @@
 #include "ViewerWork.h"
 
+#include "DetailedExport.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
+#if ORIGO_VIEWER_CAPTURE
+#include "WindowCapture.h"
+#endif
 
 #include <origo/core/Require.h>
 
@@ -114,13 +118,28 @@ namespace origo::viewer
                 std::format("Mismatched geometry work contents #{}", work.publication.sequence));
         }
         const auto& output = pending.output;
-        if (m_Diagnostics)
+#if ORIGO_VIEWER_CAPTURE
+        if (m_Capture)
+        {
+            m_Capture->Work(work);
+        }
+#endif
+        if (m_Diagnostics || m_Detailed)
         {
             auto record = DescribeWork(work);
             record["colorRevision"] = output.colorRevision;
             record["outputSubmissionPoint"] =
                 output.point ? nlohmann::json(output.point->GetValue()) : nlohmann::json(nullptr);
-            Emit(record);
+            if (m_Diagnostics)
+            {
+                Emit(record);
+            }
+            // Keep the matched delivery before validation can throw or a later result replaces it.
+            if (m_Detailed && GetWorkDetails(work))
+            {
+                m_Detailed->Keep(pending.receipt, pending.view, pending.request, output,
+                                 std::move(record));
+            }
         }
         if (m_Validate)
         {
@@ -152,6 +171,14 @@ namespace origo::viewer
                 }
             }
         }
+#if ORIGO_VIEWER_CAPTURE
+        // A terminal batch can still deliver a valid prefix. Settle the rest before
+        // propagating any observer or validation error from this batch.
+        if (m_Capture)
+        {
+            m_Capture->Settled(settlement);
+        }
+#endif
         if (settlement.diagnostic &&
             settlement.diagnostic->kind == render::SceneSessionErrorKind::Terminal)
         {

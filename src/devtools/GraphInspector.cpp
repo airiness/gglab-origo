@@ -288,8 +288,18 @@ namespace origo::devtools
 
         void Commands(const rg::GraphRunRecord& run, size_t pass)
         {
-            for (const auto& cmd : run.commands)
+            if (run.inputStatus == rg::ShaderInputStatus::InvalidLayout)
             {
+                ImGui::TextDisabled("Shader inputs unavailable: invalid field layout");
+            }
+            if (run.inputStatus == rg::ShaderInputStatus::OutOfMemory)
+            {
+                ImGui::TextDisabled("Shader inputs unavailable: out of memory");
+            }
+            auto inputs = run.shaderInputs.begin();
+            for (size_t i = 0; i < run.commands.size(); ++i)
+            {
+                const auto& cmd = run.commands[i];
                 if (cmd.pass != pass)
                 {
                     continue;
@@ -314,6 +324,28 @@ namespace origo::devtools
                 if (!bindings.empty())
                 {
                     ImGui::TextDisabled("Accesses:%s", bindings.c_str());
+                }
+                while (inputs != run.shaderInputs.end() && inputs->commandIndex < i)
+                {
+                    ++inputs;
+                }
+                if (inputs != run.shaderInputs.end() && inputs->commandIndex == i)
+                {
+                    ImGui::TextDisabled("Command %zu   program %llu   variant %llu", i,
+                                        inputs->programId, inputs->variantId);
+                    for (const auto& field : inputs->fields)
+                    {
+                        if (const auto* value = std::get_if<uint32_t>(&field.value))
+                        {
+                            ImGui::Text("%s = %u", field.name.c_str(), *value);
+                        }
+                        else
+                        {
+                            const auto& view = std::get<rg::RecordedView>(field.value);
+                            ImGui::Text("%s = access #%zu   bytes %llu+%llu", field.name.c_str(),
+                                        view.access, view.bytes.offsetBytes, view.bytes.sizeBytes);
+                        }
+                    }
                 }
             }
         }

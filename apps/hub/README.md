@@ -25,7 +25,7 @@ the Viewer owns collection and closes its session before returning to the Hub.
 | Viewer / Raster Fixture | Open the two-instance test scene. |
 | Console / GPU adapters | List once, enter an interactive prompt or watch for changes every two seconds. |
 
-### Returning from a console task
+## Returning from a console task
 
 The console belongs to the whole debug session. Keep it open. **List once** prints
 the adapters and returns immediately. For **Interactive**, focus the console and
@@ -43,7 +43,7 @@ Each line accepts up to 80 printable ASCII characters. Backspace edits the line.
 An unsupported character or overflow rejects the entire line at Enter. Ctrl+C
 and end of input still work while the rest of that line is being discarded.
 
-### Launch settings
+## Launch settings
 
 **App backend** and **Adapter** configure the target. Open the adapter list or use
 **Refresh** to query the selected backend. Auto leaves selection to the application.
@@ -58,13 +58,6 @@ executable. It saves the launch before calling the target, so stopping at a brea
 still leaves the setup available. Startup never launches the saved application automatically.
 An unreadable or incompatible settings file is preserved. Move it aside to start fresh.
 Window placement lasts only for the current session.
-
-A version 1 file containing a retired `clear`, `triangle` or `menu` launch is
-read-only for the session. A retired selection cannot run or copy a replacement
-command. Explicitly select a Viewer or Console task to continue. Other favorites
-and adapter choices remain available. To resume saving, back up the file and
-remove the retired entries or move the file aside before restarting Hub.
-See [replacement checks](../../TESTING.md#replacing-sandbox-commands).
 
 Breakpoints in Hub and Viewer work in one process on one thread. Each window owns
 its graphics device and finishes teardown before the next window starts. The log numbers
@@ -88,17 +81,24 @@ cannot be saved or the adapter preview fails. Hover a notice for details.
 | `--window-diagnostics` | Show Hub and Viewer without activation. Log Hub control rectangles, monotonic frame starts in nanoseconds and Viewer window diagnostics. |
 | `--console list`, `--console interactive` or `--console watch` | Run a GPU adapter task directly. Cannot be combined with `--window-diagnostics`. |
 
-### Verification
+## Verification
 
 Run `open-vs.bat all` and `open-vs.bat viewer` with the same VS preset.
 From the repository root, run the matching command below to check both solutions'
 startup projects, header verification folders, Hub dependencies and the Viewer
-filter. Visual Studio can remember a different startup project for each workspace.
+filter. The check also confirms that the [offline capture tools](../../src/devtools/capture/README.md)
+share the **Tools** folder with `origo-shaderc` in the full solutions, that the
+capture library and tests have their own folders, and that building Hub or the
+filtered Viewer keeps the offline tools out. Visual Studio can remember a different
+startup project for each workspace.
 
 ```powershell
 python -B tools/check_vs_workspaces.py build/windows-vs2026-x64/Origo.slnx
 python -B tools/check_vs_workspaces.py build/windows-x64/Origo.sln
 ```
+
+Run `python -B -m unittest tools.tests.test_generate_vs_filter` for the preset,
+launcher and solution fixtures covering both file formats.
 
 The `origo-hub-frame` CTest requires the SPIR-V shader profile and covers keyboard focus,
 copying, concurrent notices, font upload, color versions, presentation, cancellation

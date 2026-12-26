@@ -242,13 +242,19 @@ namespace origo::render::test
         ExpectDependencyFailure(edge, [&] { CheckDetailedGraph(frame, 1, maps, maps); });
     }
 
-    void CheckDetailedMutations(SceneViewReceipt frame, uint32_t maps, uint32_t capacity)
+    void CheckDetailedMutations(SceneViewReceipt frame, uint32_t instances, uint32_t maps,
+                                uint32_t capacity)
     {
         const auto original = std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
             frame.publication.graphDiagnostics);
         auto trial = std::make_shared<SceneGraphDiagnostics>(*original);
         frame.publication.graphDiagnostics = std::shared_ptr<const SceneGraphDiagnostics>(trial);
-        const auto check = [&] { CheckDetailedGraph(frame, 1, maps, capacity); };
+        Require(trial->run.captures.empty() && trial->graph.synchronization.observations.empty() &&
+                    std::ranges::none_of(trial->run.barriers, [](const auto& entry)
+                                         { return entry.capture || entry.afterCopy; }),
+                "Work dependencies need an independent recording without capture copies");
+        const auto check = [&] { CheckDetailedGraph(frame, instances, maps, capacity); };
+        check();
         const auto pass = [&](std::string_view name) { return WorkPass(*trial, name); };
         const auto fixed = pass("Clear fixed work");
         const auto build = pass("Build fixed work");
@@ -280,6 +286,7 @@ namespace origo::render::test
             const auto it = Barrier(*trial, dependency);
             auto saved = std::move(*it);
             const auto next = barriers.erase(it);
+            std::cout << "Omit recorded barrier only. ";
             ExpectDependencyFailure(dependency, check);
             barriers.insert(next, std::move(saved));
 

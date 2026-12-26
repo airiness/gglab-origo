@@ -1,0 +1,8 @@
+{
+  "fixture": "independent-graph/1",
+  "extent": [97, 61],
+  "operations": [
+    { "primary": "Quadrants", "output": "Composite" },
+    { "primary": "Clear", "output": null }
+  ]
+}

@@ -9,9 +9,10 @@ import subprocess
 import time
 
 from run_measurement import COURTYARD_SECTIONS, COURTYARD_TRIANGLES, frame_period_ns, uint
-from run_window_check import Driver
+from run_window_check import Driver, verify_submission_evidence
 from viewer_test_support import (
-    artifact_hashes, measurement_environment, outputs_by_scene, require, verify_conditions, verify_device,
+    artifact_hashes, measurement_environment, outputs_by_scene, require, validation_environment,
+    validation_evidence, verify_conditions, verify_device,
 )
 
 
@@ -33,6 +34,7 @@ def summarize(rows):
     return {"operations": [rows[0]["operation"], rows[-1]["operation"]],
             "sequences": [rows[0]["sequence"], rows[-1]["sequence"]], "count": len(rows),
             "medianNs": statistics.median(intervals), "p95Ns": intervals[math.ceil(.95 * len(rows)) - 1],
+            "maximumNs": intervals[-1],
             "scenes": sum(bool(r["scenePoint"]) for r in rows),
             "outputs": sum(bool(r["outputPoint"]) for r in rows),
             "busyIntervals": sum(r["frameNotReady"] > 0 for r in rows),
@@ -114,11 +116,16 @@ def check(records, fps, vsync=None):
     result = {"device": device, "conditions": surface, "workload": workload,
               "checked": len(rows) - 1, "minimumNs": min(r["hostIntervalNs"] for r in rows[1:]),
               "allIntervals": summarize(rows[1:])}
+    selected = []
     for name, start in (("before", WARMUP), ("moving", MOVING), ("after", STILL)):
-        sample = summarize(rows[start:start + MEMBERS])
+        segment = rows[start:start + MEMBERS]
+        selected.extend(segment)
+        sample = summarize(segment)
         require(sample["count"] == sample["scenes"] == sample["outputs"] == MEMBERS,
                 f"incomplete submission coverage in {name}")
         result[name] = sample
+    # Take one percentile over all fixed members, excluding the transition guards.
+    result["sample"] = summarize(selected)
     return result
 
 
@@ -131,7 +138,7 @@ def verify_reference(result, reference):
                 f"pacing reference uses a different {name} sample")
 
 
-def run(args):
+def run(args, *, capture=False, panel=False, validate=False):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     viewer = args.viewer.resolve()
@@ -141,16 +148,25 @@ def run(args):
         command.extend(("--window-fps", args.window_fps))
     if args.vsync is not None:
         command.extend(("--vsync", args.vsync))
+    if capture:
+        command.append("--capture-submissions")
+    require(not panel or capture, "panel requires submission evidence")
+    env = validation_environment(args.backend, True) if validate else measurement_environment()
     log = output / "native.log"
     moves = []
     with log.open("wb") as writer, log.open("rb") as stream:
-        child = subprocess.Popen(command, cwd=output, env=measurement_environment(),
+        child = subprocess.Popen(command, cwd=output, env=env,
                                  stdout=writer, stderr=subprocess.STDOUT)
         try:
             driver = Driver(child, stream, False)
             driver.wait("Viewer", driver.window.find)
             driver.wait("first output", lambda: driver.event("window-output"))
             require(not driver.window.is_foreground(), "diagnostic window took focus")
+            if panel:
+                driver.wait_frames(0, "initial overlay")
+                start = driver.click("Investigate", separate_edges=True)
+                opened = driver.wait("visible investigation", lambda: driver.event("investigation", start))
+                require(opened["current"] <= WARMUP, "panel opened after warmup")
             deadline = time.monotonic() + SAMPLE_TIMEOUT_SECONDS
             while True:
                 driver.collect()
@@ -172,6 +188,16 @@ def run(args):
     require(moves and moves[0][0] < MOVING and moves[-1][0] >= MOVING + MEMBERS,
             "pointer traffic did not span the moving sample")
     result = check(driver.records, args.window_fps, args.vsync)
+    if validate:
+        result["validation"] = validation_evidence(
+            log.read_text(encoding="utf-8", errors="replace"), args.backend, True)
+    if capture:
+        verify_submission_evidence(driver.records)
+    require(any(r["event"] == "submission-evidence" for r in driver.records) == capture,
+            "wrong Capture mode")
+    panels = [r for r in driver.records if r["event"] == "investigation"]
+    require(bool(panels) == panel and not any(r["hide"] for r in panels), "unexpected panel state")
+    result["panelReports"] = len(panels)
     verify_device(result["device"], args.backend, args.adapter)
     result.update(command=command, sha256=artifact_hashes(viewer, overlay=True), moves=moves)
     if args.reference:
@@ -180,6 +206,7 @@ def run(args):
     print(args.backend, args.window_fps or "default", result["conditions"]["presentMode"],
           result["checked"], "intervals verified,",
           len(moves), "pointer messages posted")
+    return result
 
 
 if __name__ == "__main__":
@@ -191,4 +218,9 @@ if __name__ == "__main__":
     parser.add_argument("--reference", type=Path, help="match the deployment and workload of a pacing summary.json")
     parser.add_argument("--window-fps", choices=("30", "60", "uncapped"))
     parser.add_argument("--vsync", choices=("on", "off"))
-    run(parser.parse_args())
+    parser.add_argument("--capture-submissions", action="store_true")
+    parser.add_argument("--panel", action="store_true", help="open the investigation during warmup")
+    parser.add_argument("--validate", action="store_true", help="strict preflight, never use its timings")
+    options = parser.parse_args()
+    run(options, capture=options.capture_submissions or options.panel,
+        panel=options.panel, validate=options.validate)

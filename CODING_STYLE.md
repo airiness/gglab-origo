@@ -10,7 +10,7 @@
 | Parameter, local, public data field | lowerCamelCase | `result.frameSerial` |
 | Private data member | `m_` followed by PascalCase | `m_Fence` |
 | Named constant | `kPascalCase` | `kDefaultFrameSlotCount` |
-| Project macro, CMake option | `ORIGO_UPPER_SNAKE_CASE` | `ORIGO_BUILD_TESTS` |
+| Project macro, CMake option | `ORIGO_UPPER_SNAKE_CASE` | `ORIGO_BUILD_VIEWER` |
 
 Use the module's lowercase name in the namespace, public include path and CMake alias.
 For example, the `rhi` module provides `<origo/rhi/CommandList.h>`. Name a type's header and

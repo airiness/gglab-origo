@@ -11,18 +11,43 @@
 
 namespace origo::render::detail
 {
+    GeometryWorkAvailability GeometryWorkObservations::Inspect(const GeometryWorkPlan* plan,
+                                                               WorkAdmission unavailable) const
+    {
+        GeometryWorkAvailability result{unavailable, m_Budget, m_OutstandingBytes, m_Groups.size()};
+        if (plan)
+        {
+            const auto bytes = plan->observationBytes;
+            result.requiredBytes = bytes;
+            result.capacity = plan->capacity;
+            if (!m_Budget.maxOutstandingGroups || bytes > m_Budget.maxOutstandingBytes)
+            {
+                result.admission = WorkAdmission::OverLimit;
+            }
+            else if (m_Groups.size() >= m_Budget.maxOutstandingGroups ||
+                     m_OutstandingBytes > m_Budget.maxOutstandingBytes - bytes)
+            {
+                result.admission = WorkAdmission::Busy;
+            }
+            else
+            {
+                result.admission = WorkAdmission::Available;
+            }
+        }
+        return result;
+    }
+
     std::optional<GeometryWorkBudgetError>
     GeometryWorkObservations::Reserve(Reservation& reservation, const SceneViewDesc& view,
                                       const GeometryWorkPlan& plan) const
     {
         ORIGO_DEV_ASSERT(!reservation.IsGranted());
-        const auto bytes = plan.observationBytes;
-        if (!m_Budget.maxOutstandingGroups || bytes > m_Budget.maxOutstandingBytes)
+        const auto admission = Inspect(&plan).admission;
+        if (admission == WorkAdmission::OverLimit)
         {
-            return GeometryWorkBudgetError{bytes, 1, m_Budget};
+            return GeometryWorkBudgetError{plan.observationBytes, 1, m_Budget};
         }
-        if (m_Groups.size() < m_Budget.maxOutstandingGroups &&
-            m_OutstandingBytes <= m_Budget.maxOutstandingBytes - bytes)
+        if (admission == WorkAdmission::Available)
         {
             reservation.m_Group.emplace_back(Group{view, plan, {}});
         }

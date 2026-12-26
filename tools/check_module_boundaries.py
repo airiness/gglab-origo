@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = tuple(Path(path) for path in (
+    "src/devtools/capture",
     "src/app", "src/core", "src/devtools", "src/math", "src/platform", "src/profiling",
     "src/render", "src/rendergraph", "src/rhi", "src/shader",
     "tools/shaderc",
@@ -31,6 +32,7 @@ WRITER_HEADERS = {Path("src/profiling/include/origo/profiling") / name
                   for name in ("Context.h", "Definition.h")}
 PRODUCTION_DEPENDENCIES = {
     "core": set(),
+    "capture": {"core"},
     "math": {"core"},
     "platform": {"core"},
     "shader": {"core"},
@@ -42,6 +44,8 @@ PRODUCTION_DEPENDENCIES = {
     "profile_inspection": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "app_pacing": set(),
     "graph_profile": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
+    "profile_projection": {"capture", "profiling"},
+    "graph_capture": {"capture", "rendergraph", "rhi"},
     "measurement_report": {"core", "profiling", "profiling_api"},
     "devtools": {"core", "profiling", "profiling_api", "profile_inspection", "rendergraph",
                  "rhi", "shader", "imgui"},
@@ -58,6 +62,10 @@ def layer(module, path):
             return "app_pacing"
         if path.stem == "GraphProfile":
             return "graph_profile"
+        if path.stem == "ProfileProjection":
+            return "profile_projection"
+        if path.stem == "GraphCapture":
+            return "graph_capture"
         if path.stem == "MeasurementReport":
             return "measurement_report"
     return module.name

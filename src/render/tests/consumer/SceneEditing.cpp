@@ -81,20 +81,31 @@ namespace
 
         const auto revisionBeforeOverride = state.acceptedRevision;
         const auto originalStamp = rightSlot.value->sections[0].dirtyRevision;
-        origo::core::Require(!scene.SetMaterialOverride(right, 0, red) &&
-                                 state.acceptedRevision == revisionBeforeOverride + 1 &&
-                                 rightSlot.value->sections[0].overrideMaterial == red &&
-                                 rightSlot.value->sections[0].dirtyRevision == originalStamp &&
-                                 redSlot.value->references == 3,
-                             "An explicit default must only change the CPU edit state");
+        std::optional<SceneOverrideEdit> edit;
+        origo::core::Require(
+            !scene.SetMaterialOverride(right, 0, red, &edit) && edit &&
+                edit->revision == state.acceptedRevision && !edit->previousOverride &&
+                edit->binding == SceneSectionBinding{{right, 0}, shared, red, red, red} &&
+                state.acceptedRevision == revisionBeforeOverride + 1 &&
+                rightSlot.value->sections[0].overrideMaterial == red &&
+                rightSlot.value->sections[0].dirtyRevision == originalStamp &&
+                redSlot.value->references == 3,
+            "An explicit default must only change the CPU edit state");
         const auto beforeRepeat = Snapshot(scene);
-        origo::core::Require(!scene.SetMaterialOverride(right, 0, red) &&
+        origo::core::Require(!scene.SetMaterialOverride(right, 0, red, &edit) && !edit &&
                                  Snapshot(scene) == beforeRepeat,
                              "An identical override must be a no-op");
-        origo::core::Require(!scene.SetMaterialOverride(right, 0, std::nullopt) &&
-                                 !rightSlot.value->sections[0].overrideMaterial &&
-                                 rightSlot.value->sections[0].dirtyRevision == originalStamp,
-                             "Clearing an explicit default must preserve the pending write");
+        origo::core::Require(
+            !scene.SetMaterialOverride(right, 0, std::nullopt, &edit) && edit &&
+                edit->revision == revisionBeforeOverride + 2 && edit->previousOverride == red &&
+                edit->binding == SceneSectionBinding{{right, 0}, shared, red, {}, red} &&
+                !rightSlot.value->sections[0].overrideMaterial &&
+                rightSlot.value->sections[0].dirtyRevision == originalStamp,
+            "Clearing an explicit default must preserve the pending write");
+        const auto rejected = scene.SetMaterialOverride(right, 2, blue, &edit);
+        origo::core::Require(rejected && rejected->kind == SceneErrorKind::InvalidSection &&
+                                 !edit && state.acceptedRevision == revisionBeforeOverride + 2,
+                             "Rejected edits must not return a previous acceptance");
 
         auto translated = leftSlot.value->objectToWorld;
         translated[3][0] = 5;

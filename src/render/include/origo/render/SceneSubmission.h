@@ -9,6 +9,8 @@
 #include <origo/rendergraph/GpuTimings.h>
 #include <origo/rhi/Queue.h>
 
+#include <functional>
+#include <memory>
 #include <variant>
 
 namespace origo::render
@@ -38,6 +40,24 @@ namespace origo::render
         BudgetFull
     };
 
+    // The pass resolves these names to this graph's access and full header range.
+    enum class WorkCaptureTarget
+    {
+        CountsBeforeFinalize,
+        BucketAfterFinalize,
+        // A single request for both sides of the same update. Requires two slots.
+        CountsAroundAppend
+    };
+
+    struct WorkCaptureRequest
+    {
+        WorkCaptureTarget target;
+        std::reference_wrapper<rendergraph::CapturePool> pool;
+        // Only set for a conditional Statistics -> Detailed upgrade. Independent
+        // readers of Detailed keep their work even when the copy cannot be reserved.
+        bool requireForDetailed = false;
+    };
+
     // Synchronous observation only. Neither a candidate nor an in-flight result borrows this.
     struct SceneExecution
     {
@@ -47,6 +67,9 @@ namespace origo::render
         profiling::ScopeId compile{};
         rendergraph::TimingRequest* timing = nullptr;
     };
+
+    using SceneBindingResult =
+        std::variant<std::monostate, std::shared_ptr<const SceneBindingInputs>, SceneErrorKind>;
 
     struct ScenePublishReceipt
     {
@@ -60,5 +83,7 @@ namespace origo::render
         SceneGraphDiagnosticsResult graphDiagnostics{};
         // A batch-level observation failure does not revoke the publication or matched results.
         std::optional<SceneError> observationDiagnostic{};
+        // Empty when not requested. A failed sample leaves the publication intact.
+        SceneBindingResult bindingInputs{};
     };
 }

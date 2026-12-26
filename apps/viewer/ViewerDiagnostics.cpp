@@ -8,6 +8,59 @@ namespace origo::viewer
     {
         using Json = nlohmann::json;
 
+        const char* InputStatus(rendergraph::ShaderInputStatus status)
+        {
+            using enum rendergraph::ShaderInputStatus;
+            switch (status)
+            {
+            case NotRequested:
+                return "not-requested";
+            case Available:
+                return "available";
+            case InvalidLayout:
+                return "invalid-layout";
+            case OutOfMemory:
+                return "out-of-memory";
+            }
+            return "unknown";
+        }
+
+        Json DescribeInputs(const rendergraph::RecordedShaderInputs& inputs)
+        {
+            auto values = Json::object();
+            auto views = Json::object();
+            for (const auto& field : inputs.fields)
+            {
+                if (const auto* value = std::get_if<uint32_t>(&field.value))
+                {
+                    values[field.name] = *value;
+                    continue;
+                }
+                const auto& view = std::get<rendergraph::RecordedView>(field.value);
+                views[field.name] = {{"access", view.access},
+                                     {"kind", view.kind},
+                                     {"offsetBytes", view.bytes.offsetBytes},
+                                     {"sizeBytes", view.bytes.sizeBytes},
+                                     {"strideBytes", view.strideBytes}};
+            }
+            return {{"programId", std::to_string(inputs.programId)},
+                    {"variantId", std::to_string(inputs.variantId)},
+                    {"uint32", std::move(values)},
+                    {"views", std::move(views)}};
+        }
+
+        Json DescribeSection(const render::SceneSectionBinding& binding)
+        {
+            return {{"instance", ObjectId(binding.target.instance)},
+                    {"sectionIndex", binding.target.sectionIndex},
+                    {"geometry", ObjectId(binding.geometry)},
+                    {"defaultMaterial", ObjectId(binding.defaultMaterial)},
+                    {"overrideMaterial", binding.overrideMaterial
+                                             ? ObjectId(*binding.overrideMaterial)
+                                             : Json(nullptr)},
+                    {"effectiveMaterial", ObjectId(binding.effectiveMaterial)}};
+        }
+
         void DescribeStatistics(Json& record, const render::GeometryWorkStatistics& stats)
         {
             record.update({{"observedSequence", stats.observedSequence},
@@ -141,6 +194,50 @@ namespace origo::viewer
                result.capacity == request.capacity.value_or(result.materialMapCapacity);
     }
 
+    nlohmann::json DescribeEdit(const render::SceneOverrideEdit& edit)
+    {
+        return {{"revision", edit.revision},
+                {"previousOverride",
+                 edit.previousOverride ? ObjectId(*edit.previousOverride) : Json(nullptr)},
+                {"binding", DescribeSection(edit.binding)}};
+    }
+
+    nlohmann::json DescribeBinding(const render::SceneBindingResult& result)
+    {
+        if (const auto* error = std::get_if<render::SceneErrorKind>(&result))
+        {
+            return {{"error", *error}};
+        }
+        if (std::holds_alternative<std::monostate>(result))
+        {
+            return nullptr;
+        }
+        const auto& input = *std::get<std::shared_ptr<const render::SceneBindingInputs>>(result);
+        const auto& p = input.position;
+        const auto& color = input.linearRgba;
+        Json upload = nullptr;
+        if (const auto& u = input.upload)
+        {
+            upload = {{"revision", u->revision},
+                      {"slot", u->slot},
+                      {"materialSlot", u->materialSlot},
+                      {"materialGeneration", u->materialGeneration},
+                      {"sizeBytes", u->sizeBytes}};
+        }
+        return {{"sequence", input.sequence},
+                {"revision", input.revision},
+                {"binding", DescribeSection(input.binding)},
+                {"mapSlot", input.mapSlot},
+                {"firstTriangle", input.firstTriangle},
+                {"triangleCount", input.triangleCount},
+                {"indices", input.indices},
+                {"position", {p.x, p.y, p.z}},
+                {"objectToWorld", math::ToColumnMajorArray(input.objectToWorld)},
+                {"linearRgba", {color.r, color.g, color.b, color.a}},
+                {"rasterEnabled", input.rasterEnabled},
+                {"upload", std::move(upload)}};
+    }
+
     nlohmann::json DescribeWork(const render::GeometryWorkResult& result)
     {
         const auto& receipt = result.publication;
@@ -156,6 +253,10 @@ namespace origo::viewer
                               {"capacity", result.capacity},
                               {"frustumCulling", result.request.frustumCulling}};
         record.update(DescribeView(result.view));
+        if (!std::holds_alternative<std::monostate>(receipt.bindingInputs))
+        {
+            record["bindingInputs"] = DescribeBinding(receipt.bindingInputs);
+        }
         if (const auto* error = std::get_if<render::GeometryWorkFailure>(&result.value))
         {
             record["error"] = FormatError(error->error);
@@ -275,7 +376,19 @@ namespace origo::viewer
             {
                 value["groups"] = *groups;
             }
+            else
+            {
+                const auto& draw = std::get<rhi::DrawArguments>(command.arguments);
+                value["draw"] = {{"firstVertex", draw.firstVertex},
+                                 {"vertexCount", draw.vertexCount},
+                                 {"firstInstance", draw.firstInstance},
+                                 {"instanceCount", draw.instanceCount}};
+            }
             commands.push_back(std::move(value));
+        }
+        for (const auto& inputs : run.shaderInputs)
+        {
+            commands.at(inputs.commandIndex)["inputs"] = DescribeInputs(inputs);
         }
         auto exports = Json::array();
         for (const auto& access : graph.exports)
@@ -283,6 +396,8 @@ namespace origo::viewer
             exports.push_back(describeAccess(access));
         }
         return {{"snapshotSchemaVersion", graph.schemaVersion},
+                {"runSchemaVersion", run.schemaVersion},
+                {"shaderInputs", InputStatus(run.inputStatus)},
                 {"point", run.point ? Json(run.point->GetValue()) : Json(nullptr)},
                 {"resources", std::move(resources)},
                 {"passes", std::move(passes)},

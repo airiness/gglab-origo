@@ -71,8 +71,8 @@ namespace origo::app
         m_NextStart = start + m_Period;
     }
 
-    std::optional<uint32_t> EventWaitTimeoutMs(FrameTime now,
-                                               std::optional<FrameTime> deadline) noexcept
+    std::optional<FrameTime::duration> EventWaitTimeout(FrameTime now,
+                                                        std::optional<FrameTime> deadline) noexcept
     {
         if (!deadline)
         {
@@ -80,17 +80,28 @@ namespace origo::app
         }
         if (*deadline <= now)
         {
-            return 0;
+            return FrameTime::duration::zero();
         }
 
         // The positive distance between opposite clock extremes can exceed a signed duration.
         using Ticks = std::make_unsigned_t<FrameTime::rep>;
         const auto remaining = static_cast<Ticks>(deadline->time_since_epoch().count()) -
                                static_cast<Ticks>(now.time_since_epoch().count());
-        constexpr FrameTime::duration kMillisecond = std::chrono::milliseconds{1};
-        const auto timeout = 1 + (remaining - 1) / kMillisecond.count();
         // The window API reserves the largest value for an indefinite wait.
-        constexpr auto kMaxFiniteMs = std::numeric_limits<uint32_t>::max() - 1;
-        return static_cast<uint32_t>(std::min<Ticks>(timeout, kMaxFiniteMs));
+        constexpr FrameTime::duration kMaxWait =
+            std::chrono::milliseconds{std::numeric_limits<uint32_t>::max() - 1};
+        return FrameTime::duration{std::min<Ticks>(remaining, kMaxWait.count())};
+    }
+
+    std::optional<uint32_t> EventWaitTimeoutMs(FrameTime now,
+                                               std::optional<FrameTime> deadline) noexcept
+    {
+        const auto timeout = EventWaitTimeout(now, deadline);
+        if (!timeout)
+        {
+            return std::nullopt;
+        }
+        return static_cast<uint32_t>(
+            std::chrono::ceil<std::chrono::milliseconds>(*timeout).count());
     }
 }

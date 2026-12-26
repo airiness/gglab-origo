@@ -13,6 +13,8 @@ namespace origo::viewer
     [[nodiscard]] const char* InspectionName(render::GeometryWorkInspection inspection);
     [[nodiscard]] const char* WorkStatusName(render::GeometryWorkObservationStatus status);
     [[nodiscard]] nlohmann::json DescribeWork(const render::GeometryWorkResult& result);
+    [[nodiscard]] nlohmann::json DescribeBinding(const render::SceneBindingResult& result);
+    [[nodiscard]] nlohmann::json DescribeEdit(const render::SceneOverrideEdit& edit);
     [[nodiscard]] bool SameSubmission(const render::ScenePublishReceipt& actual,
                                       const render::ScenePublishReceipt& receipt,
                                       const rhi::Queue& queue);

@@ -4,13 +4,25 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.check_module_boundaries import ROOT, check_includes
+from tools.check_module_boundaries import MODULES, ROOT, check_includes
 
 
 class TestHeaderBoundaries(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cmake"), "Requires CMake")
     def test_configured_links(self):
         cases = (
+            ("origo_capture", "origo::rhi", False),
+            ("origo_capture", "origo::profiling", False),
+            ("origo_graph_capture", "origo::capture", True),
+            ("origo_graph_capture", "origo::rendergraph", True),
+            ("origo_graph_capture", "origo::profiling", False),
+            ("origo_profile_projection", "origo::capture", True),
+            ("origo_profile_projection", "origo::profiling", True),
+            ("origo_profile_projection", "origo::rendergraph", False),
+            ("origo_capture_io", "origo::rhi", False),
+            ("origo_capture_io", "$<LINK_ONLY:origo::profiling>", False),
+            ("origo_capture_io", "nlohmann_json", False),
+            ("origo_capture_io", "$<LINK_ONLY:nlohmann_json>", True),
             ("origo_rendergraph", "origo::profiling_api", True),
             ("origo_rendergraph", "origo::profiling", False),
             ("origo_rendergraph", "$<LINK_ONLY:origo::profiling>", False),
@@ -21,6 +33,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_app_pacing", "origo::rhi", False),
             ("origo_app_pacing", "$<LINK_ONLY:origo::profiling>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
+            ("origo-viewer-runtime", "$<LINK_ONLY:origo_capture_io>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_rhi_test_support>", False),
             ("origo-hub-launch", "origo-viewer-runtime", False),
             ("origo-hub-launch", "$<LINK_ONLY:origo-viewer-runtime>", True),
@@ -36,7 +49,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "cmake_minimum_required(VERSION 3.24)\n"
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
-                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling app_pacing)\n"
+                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling app_pacing capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
@@ -92,10 +105,17 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("devtools/ProfilerPanel.cpp", "origo/app/Window.h", "devtools -> app"),
             ("devtools/ProfilerPanel.cpp", "origo/devtools/ProfileInspection.h", None),
             ("app/GraphProfile.cpp", "origo/devtools/ProfilerPanel.h", "graph_profile -> devtools"),
+            ("app/ProfileProjection.cpp", "origo/rhi/Device.h", "profile_projection -> rhi"),
+            ("app/GraphCapture.cpp", "origo/profiling/Session.h", "graph_capture -> profiling"),
+            ("app/GraphCapture.cpp", "origo/rendergraph/Execution.h", None),
             ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),
             ("app/FramePacer.cpp", "origo/app/Window.h", "app_pacing -> app"),
             ("app/include/origo/app/FramePacer.h", "origo/profiling/History.h", "app_pacing -> profiling"),
             ("app/Window.cpp", "origo/devtools/ProfilerPanel.h", None),
+            ("devtools/capture/Package.cpp", "origo/core/Require.h", None),
+            ("devtools/capture/Package.cpp", "origo/rhi/Device.h", "capture -> rhi"),
+            ("devtools/capture/Package.cpp", "origo/profiling/Session.h", "capture -> profiling"),
+            ("devtools/capture/Package.cpp", "imgui.h", "capture -> imgui"),
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -113,7 +133,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             for relative, include, expected in cases:
                 with self.subTest(source=relative, include=include):
                     source = Path("src") / relative
-                    module = Path("src") / source.parts[1]
+                    module = next(base for base in MODULES if base in source.parents)
                     (root / source).parent.mkdir(parents=True, exist_ok=True)
                     (root / source).write_text(f'#include "{include}"\n', encoding="utf-8")
                     errors = list(check_includes(root, {**files, source: module}))

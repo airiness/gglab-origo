@@ -1,6 +1,9 @@
 #include "GeometryWork.h"
 #include "WorkPush.h"
 
+#include <SceneShaders/AppendWork.h>
+#include <SceneShaders/FinalizeWork.h>
+
 #include <origo/core/Bytes.h>
 #include <origo/core/DevAssert.h>
 
@@ -101,7 +104,7 @@ namespace origo::render::detail
 
         CompactBuffers AppendCompact(rg::Graph& graph, ScenePasses& passes,
                                      const PreparedSceneView& view, const GeometryWork& work,
-                                     CompactBuffers buffers)
+                                     CompactBuffers buffers, WorkCopySources& sources)
         {
             using Append = SceneAbi::AppendWorkIndices;
             const auto& plan = work.plan;
@@ -116,15 +119,26 @@ namespace origo::render::detail
                 const auto write = graph.ReadWrite(pass, buffer, kUav, range);
                 views.push_back({write.token, kOutput, offset, range, stride});
                 buffer = write.version;
+                return write.token;
             };
             update(buffers.list, plan.listBytes, offsetof(Append, items));
-            update(buffers.counts, plan.countsBytes, offsetof(Append, counts));
+            sources.appendCounts =
+                update(buffers.counts, plan.countsBytes, offsetof(Append, counts));
             update(buffers.diagnostics, plan.diagnosticsBytes, offsetof(Append, diagnostics));
             if (buffers.instanceData)
             {
                 update(*buffers.instanceData, plan.instanceDataBytes,
                        offsetof(WorkPush<Append>, bindings), plan.inspection.instanceStrideBytes);
             }
+            // Extended kernels own a different program and push layout.
+            namespace program = shader::ids::SceneShaders::AppendWork;
+            static constexpr std::array fields{
+                rg::PushField{"counts", offsetof(Append, counts), rg::PushFieldKind::View},
+                rg::PushField{"frustumCulling", offsetof(Append, frustumCulling),
+                              rg::PushFieldKind::Uint32},
+                rg::PushField{"capacity", offsetof(Append, capacity), rg::PushFieldKind::Uint32}};
+            static constexpr rg::ShaderInputLayout layout{program::kProgramId,
+                                                          program::kDefaultVariantId, fields};
             passes.Add(views.size(),
                        {pass, rg::ComputeCallback{
                                   [kernel = programs.append, command,
@@ -135,16 +149,18 @@ namespace origo::render::detail
                                       WorkPush<Append> push{
                                           .indices = {.frustumCulling = frustum ? 1u : 0u,
                                                       .capacity = capacity}};
-                                      static_cast<void>(command.Dispatch(
-                                          context, kernel.pipeline, {groups, 1, 1},
-                                          push.Bytes(kernel), views, "Append work"));
+                                      static_cast<void>(
+                                          command.Dispatch(context, kernel.pipeline, {groups, 1, 1},
+                                                           push.Bytes(kernel), views, "Append work",
+                                                           kernel.bindings ? nullptr : &layout));
                                   }}});
             return buffers;
         }
 
         // The reservation count alone is not a completion signal for list writes.
         CompactWorkBatch FinalizeCompact(rg::Graph& graph, ScenePasses& passes,
-                                         const GeometryWork& work, const CompactBuffers& buffers)
+                                         const GeometryWork& work, const CompactBuffers& buffers,
+                                         WorkCopySources& sources)
         {
             const auto& plan = work.plan;
             const rhi::BufferRange countsRange{0, plan.countsBytes};
@@ -156,24 +172,35 @@ namespace origo::render::detail
             const auto storage = graph.CreateBuffer(
                 "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, usage});
             const auto bucket = graph.Write(finish, storage, kUav, bucketRange, kFull);
+            sources.countsInput.emplace(raw, rg::PassBoundary::Before, countsRange);
+            sources.bucketOutput.emplace(bucket.token, rg::PassBoundary::After, bucketRange);
             using Finalize = SceneAbi::FinalizeWorkIndices;
+            namespace program = shader::ids::SceneShaders::FinalizeWork;
+            static constexpr std::array fields{
+                rg::PushField{"counts", offsetof(Finalize, counts), rg::PushFieldKind::View},
+                rg::PushField{"bucket", offsetof(Finalize, bucket), rg::PushFieldKind::View},
+                rg::PushField{"capacity", offsetof(Finalize, capacity), rg::PushFieldKind::Uint32}};
+            static constexpr rg::ShaderInputLayout layout{program::kProgramId,
+                                                          program::kDefaultVariantId, fields};
             const std::array views{rg::ViewBinding{raw, rhi::DescriptorKind::StructuredBufferSrv,
                                                    offsetof(Finalize, counts), countsRange,
                                                    sizeof(SceneAbi::WorkCounts)},
                                    rg::ViewBinding{bucket.token, kOutput,
                                                    offsetof(Finalize, bucket), bucketRange,
                                                    sizeof(SceneAbi::WorkBucket)}};
-            passes.Add(views.size(),
-                       {finish, rg::ComputeCallback{
-                                    [pipeline = work.programs.compact->finalize,
-                                     capacity = plan.capacity, views](rg::ComputeContext& context)
-                                    {
-                                        const Finalize push{.capacity = capacity};
-                                        static_cast<void>(context.Dispatch(
-                                            pipeline, {1, 1, 1},
-                                            {.push = core::Bytes(push), .views = views},
-                                            "Finalize work"));
-                                    }}});
+            passes.Add(
+                views.size(),
+                {finish,
+                 rg::ComputeCallback{
+                     [pipeline = work.programs.compact->finalize, capacity = plan.capacity,
+                      views](rg::ComputeContext& context)
+                     {
+                         const Finalize push{.capacity = capacity};
+                         static_cast<void>(context.Dispatch(
+                             pipeline, {1, 1, 1},
+                             {.push = core::Bytes(push), .views = views, .inputLayout = &layout},
+                             "Finalize work"));
+                     }}});
             return {plan, buffers.list, bucket.version, buffers.diagnostics};
         }
     }
@@ -229,14 +256,16 @@ namespace origo::render::detail
         WorkCopySources sources;
         if (plan.stages.fixed)
         {
+            const auto before = passes.GetViewCount();
             sources.fixed = programs.fixed->AddPasses(graph, passes, view, plan.fixedBytes,
                                                       plan.request.frustumCulling);
+            sources.detailedViews += passes.GetViewCount() - before;
         }
         if (plan.stages.compact)
         {
             auto cleared = ClearCompact(graph, passes, imports, *programs.compact, plan);
-            const auto outputs = AppendCompact(graph, passes, view, *this, cleared);
-            const auto batch = FinalizeCompact(graph, passes, *this, outputs);
+            const auto outputs = AppendCompact(graph, passes, view, *this, cleared, sources);
+            const auto batch = FinalizeCompact(graph, passes, *this, outputs, sources);
             sources.list = batch.list;
             sources.bucket = batch.bucket;
             sources.counts = outputs.counts;
@@ -244,8 +273,10 @@ namespace origo::render::detail
             sources.instanceData = outputs.instanceData;
             if (plan.checkBytes)
             {
+                const auto before = passes.GetViewCount();
                 const auto consumed =
                     programs.consumer->AddPasses(graph, passes, view, geometry, batch);
+                sources.detailedViews += passes.GetViewCount() - before;
                 sources.checks = consumed.checks;
                 sources.itemData = consumed.itemData;
                 sources.diagnostics = consumed.diagnostics;
@@ -254,7 +285,7 @@ namespace origo::render::detail
         return sources;
     }
 
-    std::optional<rhi::RhiError>
+    std::optional<WorkReadbackFailure>
     GeometryWork::AddReadbackPasses(rg::Graph& graph, std::vector<rg::ImportBinding>& imports,
                                     ScenePasses& passes, SceneReadbackCopies& copies,
                                     rhi::Device& device, const WorkCopySources& sources) const
@@ -273,7 +304,7 @@ namespace origo::render::detail
                                      role.bufferName, role.passName);
             if (auto* error = std::get_if<rhi::RhiError>(&target))
             {
-                return std::move(*error);
+                return WorkReadbackFailure{std::move(*error), role};
             }
             (work.*role.target).emplace(std::get<SceneReadback>(std::move(target)));
         }

@@ -221,6 +221,58 @@ namespace
         Write(directory / "coverage.json", window, false);
     }
 
+    void CheckFixedMembership(const std::filesystem::path& directory)
+    {
+        // Give both windows the same deliveries and cutoff. Only the substitution control
+        // deliberately skips the missing member and admits the extra submission.
+        constexpr uint64_t kMissing = 17;
+        auto budget = kBudget;
+        budget.pins = 2 * kMembers;
+        History history(kRun, 1, budget);
+        constexpr WindowPlan kPlan{kMembers, 0, kMembers + 1, 10};
+        MeasurementWindow fixed(history, kPlan);
+        MeasurementWindow substituted(history, kPlan);
+        Handle missing{};
+        for (uint64_t step = 1; step <= kMembers; ++step)
+        {
+            auto sample = Member(step);
+            if (step == kMissing)
+            {
+                auto& graph = sample.sceneGraph;
+                graph.page = 2; // Keep the reservation live while page 1 is reused.
+                graph.state = Availability::Pending;
+                graph.collected = graph.collectedNs = 0;
+                graph.graph = {};
+            }
+            const auto handle = history.Append(sample).value();
+            fixed.Observe(handle);
+            if (step == kMissing)
+            {
+                missing = handle;
+            }
+            else
+            {
+                substituted.Observe(handle);
+            }
+        }
+        Require(!fixed.Collect(1), "Missing timing did not hold the selected window open");
+        const auto extra = history.Append(Member(kMembers + 1)).value();
+        fixed.Observe(extra);
+        substituted.Observe(extra);
+        const auto* pending = history.Find(missing);
+        Require(pending != nullptr, "Lost the original timing reservation");
+        auto failure = pending->sceneGraph;
+        failure.state = Availability::ReadFailed;
+        failure.failure = GpuFailure::ReadBackend;
+        failure.collected = kMembers + 1;
+        failure.collectedNs = 100;
+        Require(history.DeliverGpu(missing, false, failure) && fixed.Collect(2) &&
+                    substituted.Collect(2),
+                "Read failure did not settle the original selection");
+        Write(directory / "fixed.json", fixed, false);
+        Write(directory / "substituted.json", substituted, true);
+    }
+
     void CheckOutput(const std::filesystem::path& directory)
     {
         History history(kRun, 1, kBudget);
@@ -393,6 +445,7 @@ try
     CheckNonFiniteFields(directory);
     CheckPayload(directory);
     CheckCoverage(directory);
+    CheckFixedMembership(directory);
     CheckOutput(directory);
     CheckIndependent(directory);
     CheckAttempts(directory);

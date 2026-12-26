@@ -1,6 +1,7 @@
 #include "ReadbackDiagnostics.h"
 
 #include <origo/core/Require.h>
+#include <origo/rhi/test/ExecutionReceipt.h>
 
 #include <bit>
 #include <charconv>
@@ -179,6 +180,31 @@ namespace origo::rhi::tests
                       << "ORIGO_READBACK driver info " << adapter.driver->info << '\n';
         }
         std::cout.flush();
+    }
+
+    void ReportRun(uint64_t run)
+    {
+        std::cout << "ORIGO_REPLAY run " << run << ' ' << ORIGO_BUILD_CONFIGURATION << std::endl;
+    }
+
+    void ReportExecutionDevice(const Instance& instance, const Device& device)
+    {
+        ReportDevice(instance, device.GetAdapterInfo());
+        const auto bindless = device.GetBindlessInfo();
+        const char* binding = "none";
+        if (bindless)
+        {
+            switch (bindless->strategy)
+            {
+            case BindlessStrategy::VulkanMutableV1:
+                binding = "VulkanMutableV1";
+                break;
+            case BindlessStrategy::D3d12DirectV1:
+                binding = "D3d12DirectV1";
+                break;
+            }
+        }
+        std::cout << "ORIGO_REPLAY binding " << binding << std::endl;
     }
 
     void ReportFrame(size_t index, SyncPoint point, const ReadbackBufferMapping& mapping)

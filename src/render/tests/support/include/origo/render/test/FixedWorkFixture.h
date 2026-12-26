@@ -109,6 +109,10 @@ namespace origo::render::test
     void CheckDetailedGraph(const SceneViewReceipt& frame, uint32_t instances, uint32_t maps,
                             uint32_t capacity);
 
+    // Challenge a copy-free recording or a normal Detailed delivery, never an observation plan.
+    void CheckDetailedMutations(SceneViewReceipt frame, uint32_t instances, uint32_t maps,
+                                uint32_t capacity);
+
     // Settle real GPU work before propagating a failed assertion, even without test kernels.
     void RunWorkSession(rhi::Device& device, RenderScene& scene,
                         const SceneShaderArtifacts& shaders, uint64_t geometryBytes,

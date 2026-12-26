@@ -29,6 +29,57 @@ int main()
 try
 {
     Check({"viewer"}, true);
+    Check({"viewer", "--capture-submissions"}, ORIGO_VIEWER_CAPTURE);
+    Check({"viewer", "--capture-live"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live"}, ORIGO_VIEWER_LIVE);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-export"},
+          ORIGO_VIEWER_LIVE && ORIGO_VIEWER_CAPTURE_IO);
+    Check({"viewer", "--capture-submissions", "--capture-live-export"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-export",
+           "--capture-live-export"},
+          false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-work",
+           "--capture-work-ready", "--geometry-work", "auto"},
+          ORIGO_VIEWER_LIVE);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-work",
+           "--geometry-work", "auto"},
+          false);
+    Check({"viewer", "--capture-submissions", "--capture-live-work", "--capture-work-ready",
+           "--geometry-work", "auto"},
+          false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live-work",
+           "--capture-live-work", "--capture-work-ready", "--geometry-work", "auto"},
+          false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--capture-live"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--offscreen-check"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-live", "--measure-display", "hidden"},
+          false);
+    Check({"viewer", "--capture-submissions", "--geometry-work", "auto", "--capture-work-ready"},
+          ORIGO_VIEWER_CAPTURE);
+    Check({"viewer", "--geometry-work", "auto", "--capture-work-ready"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-work-ready"}, false);
+    Check({"viewer", "--capture-submissions", "--geometry-work", "detailed:8",
+           "--capture-work-ready"},
+          false);
+    Check(
+        {"viewer", "--capture-submissions", "--geometry-work", "auto", "--capture-work-once", "2"},
+        ORIGO_VIEWER_CAPTURE);
+    Check({"viewer", "--geometry-work", "auto", "--capture-work-once", "2"}, false);
+    Check({"viewer", "--capture-submissions", "--capture-work-once", "2"}, false);
+    for (const auto* attempt : {"0", "-1", "bad", "18446744073709551616"})
+    {
+        Check({"viewer", "--capture-submissions", "--geometry-work", "auto", "--capture-work-once",
+               attempt},
+              false);
+    }
+    Check({"viewer", "--capture-submissions", "--geometry-work", "detailed:auto",
+           "--capture-work-once", "2"},
+          false);
+    Check({"viewer", "--capture-submissions", "--geometry-work", "auto", "--capture-work-once", "2",
+           "--capture-work-once", "3"},
+          false);
+    Check({"viewer", "--capture-submissions", "--offscreen-check"}, false);
+    Check({"viewer", "--capture-submissions", "--measure-display", "hidden"}, false);
     Check({"viewer", "--window-fps", "30", "--raster-fixture"}, true);
     Check({"viewer", "--courtyard-shot", "overview", "--window-fps", "uncapped"}, true);
     for (const auto* vsync : {"on", "off"})

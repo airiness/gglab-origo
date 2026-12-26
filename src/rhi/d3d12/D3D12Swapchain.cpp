@@ -193,8 +193,8 @@ namespace origo::rhi::d3d12
             }
             if (hadBuffers && reason)
             {
-                std::printf("Released swapchain generation %llu: %s\n", info.generation, reason);
-                std::fflush(stdout);
+                std::fprintf(stderr, "Released swapchain generation %llu: %s\n", info.generation,
+                             reason);
             }
         }
 

@@ -32,6 +32,7 @@ origo_set_msvc_options(origo_render)
 target_sources(origo_render PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES
         include/origo/render/RenderScene.h
+        include/origo/render/SceneBinding.h
         include/origo/render/GeometryWorkTypes.h
         include/origo/render/SceneObjectId.h
         include/origo/render/SceneShaderArtifacts.h
@@ -71,7 +72,7 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
             SceneReadback.cpp SceneReadback.h
             SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
             SceneRaster.cpp SceneRaster.h SceneShaderTarget.h)
-        # The session test supplies CancelBatch at link time. Keep it in its own archive member.
+        # Scripted tests supply CancelBatch at link time. Keep it in its own archive member.
         set_source_files_properties(SceneGpuCancellation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
         add_library(origo::render_session ALIAS origo_render_session)
         target_link_libraries(origo_render_session PUBLIC origo::render origo::rhi origo::rendergraph
@@ -132,7 +133,8 @@ else()
         tests/DetailedBudgetTests.cpp tests/DetailedBudgetTests.h
         tests/GeometryVisibilityTests.cpp tests/GeometryVisibilityTests.h
         tests/DetailedObservationTests.cpp tests/DetailedObservationTests.h
-        tests/WorkSettlementTests.cpp tests/WorkSettlementTests.h tests/SceneCancellation.h tests/WorkReadbackScript.h
+        tests/WorkSettlementTests.cpp tests/WorkSettlementTests.h tests/WorkReadbackScript.h
+        tests/SceneCancellation.cpp tests/support/include/origo/render/test/SceneCancellation.h
         tests/FrustumTests.cpp tests/FrustumTests.h
         tests/FrustumReference.cpp tests/CompactWorkReference.cpp tests/support/include/origo/render/test/FrustumReference.h
         tests/support/include/origo/render/test/WorkBudget.h

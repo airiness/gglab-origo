@@ -237,7 +237,8 @@ namespace origo::app
     }
 
     bool DeliverTiming(p::History& history, p::Handle handle, const rhi::Queue& queue,
-                       const rg::GpuTimingResult& result, uint64_t step, uint64_t nowNs)
+                       const rg::GpuTimingResult& result, uint64_t step, uint64_t nowNs,
+                       std::optional<double>* graphNs)
     {
         const auto* sample = history.Find(handle);
         const auto& key = result.key;
@@ -257,6 +258,12 @@ namespace origo::app
         record.collected = step;
         record.collectedNs = nowNs;
         Decode(record, result);
-        return history.DeliverGpu(handle, output, record);
+        const bool accepted = history.DeliverGpu(handle, output, record);
+        if (accepted && graphNs)
+        {
+            *graphNs = record.state == State::Available ? std::optional{record.graph.nanoseconds}
+                                                        : std::nullopt;
+        }
+        return accepted;
     }
 }

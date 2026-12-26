@@ -265,65 +265,6 @@ namespace origo::hub
                     "selecting a compatible shot did not restore the detailed request");
         }
 
-        void CheckRetiredSelection(const std::vector<std::byte>& shader)
-        {
-            const Request shot{
-                .choice = Choice::ReverseEdited, .work = WorkMode::Detailed, .workCapacity = 8};
-            const Request console{Choice::Interactive};
-            for (const auto* mode : {"clear", "triangle", "menu"})
-            {
-                Preferences preferences;
-                preferences.writable = false;
-                preferences.warning = "Settings contain retired modes";
-                const Retired retired{mode, shot.backend, {}};
-                preferences.saved = {retired, rhi::AdapterLuid{7}, {shot, retired, console}};
-                const auto saved = preferences.saved;
-                PanelInput input(shader, preferences);
-                input.Draw();
-                input.Draw();
-                Require(!input.Visible("clear") && !input.Visible("triangle") &&
-                            !input.Visible("menu") && input.Visible("fixture") &&
-                            input.Visible("settings-warning") && input.Visible("retired") &&
-                            !input.Visible("preview"),
-                        "unexpected modes on restored Hub");
-                input.Enter();
-                input.Click("run");
-                input.Click("copy");
-                input.Click("favorite");
-                Require(input.launches.empty() && input.clipboard.empty() &&
-                            preferences.saved == saved,
-                        "retired last was reinterpreted as an active request");
-
-                input.Click("favorite.0");
-                input.Click("copy");
-                Require(input.Visible("preview") && input.Visible("settings-warning") &&
-                            input.clipboard ==
-                                MakeCommand(shot, true).CopyText(preferences.directory),
-                        "valid favorite could not be copied");
-                input.clipboard = "unchanged";
-                input.Click("favorite.1");
-                input.Click("favorite.1");
-                input.Enter();
-                input.Click("run");
-                input.Click("copy");
-                Require(input.Visible("retired") && !input.Visible("preview") &&
-                            !input.Visible("copy-notice") && input.clipboard == "unchanged" &&
-                            input.launches.empty(),
-                        "retired favorite reused the previous command");
-
-                input.Click("fixture");
-                // The previous shot's capacity exceeds the fixture limit.
-                input.Click("work-none");
-                input.Click("run");
-                input.Click("favorite.2");
-                input.Click("favorite.2");
-                Require(
-                    input.launches == std::vector<Request>{{Choice::Fixture}, console} &&
-                        preferences.saved == saved && input.Visible("settings-warning"),
-                    "valid mode or mixed favorite did not run exactly once with its own options");
-            }
-        }
-
         void CheckRecordingFailure(const std::vector<std::byte>& shader)
         {
             rhi::test::TestDevice fixture(kUiBindings, true, 4);
@@ -614,7 +555,6 @@ try
     hub::CheckReturnFocus(shader);
     hub::CheckCopy(shader);
     hub::CheckUnavailable(shader);
-    hub::CheckRetiredSelection(shader);
     hub::CheckRecordingFailure(shader);
     hub::CheckRebuildPolicy(shader);
     hub::CheckSchedule();

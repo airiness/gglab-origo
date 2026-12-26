@@ -314,7 +314,7 @@ namespace origo::rhi::fake
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion region) override
             {
-                static_cast<void>(gpu.Record(Operation::Copy));
+                static_cast<void>(gpu.Record(Operation::Copy, region.sizeBytes));
                 auto& from = static_cast<Buffer&>(source);
                 auto& to = static_cast<Buffer&>(destination);
                 const auto sourceId = from.resource.GetId();

@@ -8,6 +8,7 @@
 #include <origo/rhi/Queue.h>
 
 #include <algorithm>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <numeric>
@@ -48,19 +49,24 @@ namespace origo::render::detail
     std::optional<rhi::RhiError> SceneRootCommand::Dispatch(
         rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
         std::array<uint32_t, 3> groups, std::span<const std::byte> push,
-        std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const
+        std::span<const rendergraph::ViewBinding> pushViews, std::string_view name,
+        const rendergraph::ShaderInputLayout* layout) const
     {
-        return context.Dispatch(pipeline, groups, GetBindings(push, pushViews), name);
+        auto bindings = GetBindings(push, pushViews);
+        bindings.inputLayout = layout;
+        return context.Dispatch(pipeline, groups, bindings, name);
     }
 
     std::optional<rhi::RhiError>
     SceneRootCommand::Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
                            rhi::GraphicsPipelineHandle pipeline,
                            const rhi::DrawArguments& arguments, std::span<const std::byte> push,
-                           std::span<const rendergraph::ViewBinding> pushViews) const
+                           std::span<const rendergraph::ViewBinding> pushViews,
+                           const rendergraph::ShaderInputLayout& layout) const
     {
-        return context.Draw(color, pipeline, arguments, GetBindings(push, pushViews),
-                            "Draw geometry section");
+        auto bindings = GetBindings(push, pushViews);
+        bindings.inputLayout = &layout;
+        return context.Draw(color, pipeline, arguments, bindings, "Draw geometry section");
     }
 
     SceneRootBinding::SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views)
@@ -216,7 +222,7 @@ namespace origo::render::detail
 
     std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
     SceneFrameStorage::Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views,
-                               uint64_t serial)
+                               uint64_t serial, SceneBindingInputs* binding)
     {
         auto available = FindAvailableSlot();
         if (auto* error = std::get_if<rhi::RhiError>(&available))
@@ -287,6 +293,25 @@ namespace origo::render::detail
             if (auto error = slot.updates->imported.WriteBuffer(m_Device, batch.offsetBytes, bytes))
             {
                 return failed(std::move(*error));
+            }
+            if (binding && batch.table == SceneTable::MaterialMap)
+            {
+                // Map writes are sorted by destination slot. Read the actual staged
+                // record at its batch-relative offset, including after a split.
+                const auto writes = std::span{update.materialMaps}.subspan(
+                    static_cast<size_t>(batch.firstUpdate), batch.count);
+                const auto write = std::ranges::lower_bound(writes, binding->mapSlot, {},
+                                                            &SceneMaterialMapWrite::slot);
+                if (write != writes.end() && write->slot == binding->mapSlot)
+                {
+                    SceneAbi::MaterialMapUpdate encoded;
+                    const auto offset =
+                        static_cast<size_t>(write - writes.begin()) * sizeof(encoded);
+                    std::memcpy(&encoded, bytes.data() + offset, sizeof(encoded));
+                    binding->upload.emplace(write->revision, encoded.slot,
+                                            encoded.record.materialSlot,
+                                            encoded.record.materialGeneration, sizeof(encoded));
+                }
             }
         }
 

@@ -78,7 +78,7 @@ namespace origo::hub
             return result;
         }
 
-        SavedRequest Decode(const Json& value)
+        Request Decode(const Json& value)
         {
             const auto& mode = value.at("mode").get_ref<const std::string&>();
             const auto& backend = value.at("backend").get_ref<const std::string&>();
@@ -87,13 +87,6 @@ namespace origo::hub
                 backend == "Vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             const auto adapter = DecodeAdapter(value.at("adapter"));
             const bool diagnostics = value.value("diagnostics", false);
-            if (mode == "clear" || mode == "triangle" || mode == "menu")
-            {
-                Require(!diagnostics && !value.contains("geometryWork") &&
-                            !value.contains("workCapacity") && !value.contains("animationTime"),
-                        "Invalid options for retired mode");
-                return Retired{mode, kind, adapter};
-            }
             std::optional<Choice> selected;
             for (const auto& [choice, id] : kChoices)
             {
@@ -155,19 +148,11 @@ namespace origo::hub
             loaded.last = Decode(json.at("last"));
             loaded.otherAdapter = DecodeAdapter(json.at("otherAdapter"));
             Require(json.at("favorites").is_array(), "Expected a favorites list");
-            bool retired = std::holds_alternative<Retired>(loaded.last);
             for (const auto& value : json.at("favorites"))
             {
                 loaded.favorites.push_back(Decode(value));
-                retired |= std::holds_alternative<Retired>(loaded.favorites.back());
             }
             saved = std::move(loaded);
-            if (retired)
-            {
-                writable = false;
-                warning = "origo-hub.json contains retired modes. Changes are session only. "
-                          "Move the file aside to save new settings.";
-            }
         }
         catch (const std::exception& error)
         {
@@ -189,10 +174,10 @@ namespace origo::hub
             Json favorites = Json::array();
             for (const auto& request : saved.favorites)
             {
-                favorites.push_back(Encode(std::get<Request>(request)));
+                favorites.push_back(Encode(request));
             }
             const Json json{{"version", kVersion},
-                            {"last", Encode(std::get<Request>(saved.last))},
+                            {"last", Encode(saved.last)},
                             {"otherAdapter", EncodeAdapter(saved.otherAdapter)},
                             {"favorites", std::move(favorites)}};
             const auto data = json.dump(2) + "\n";

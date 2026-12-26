@@ -86,6 +86,29 @@ namespace
         std::array<std::unique_ptr<Table>, kSceneTables.size()> entries;
     };
 
+    void CheckSplitMapSample()
+    {
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{128, 32});
+        auto& device = fixture.GetDevice();
+        constexpr uint64_t kMapBytes = 32;
+        auto storage = Take(
+            SceneFrameStorage::Create(device, {1, 1, 2, 4}, 1, {.maxRangeBytes = 2 * kMapBytes}));
+        const Tables tables(device, storage->GetTables());
+        FrozenSceneUpdate update{.revision = 10};
+        for (uint32_t index = 0; index < 4; ++index)
+        {
+            update.materialMaps.push_back({index, 0, 1, index, 5 + index, index % 2, 1});
+        }
+        SceneBindingInputs sample{.mapSlot = 3};
+        const auto frame = Take(storage->Prepare(update, tables.Views(), 1, &sample));
+        const auto& upload = sample.upload;
+        origo::core::Require(frame.scatter.batches.size() == 2 && upload && upload->slot == 3 &&
+                                 upload->revision == 8 && upload->sizeBytes == kMapBytes &&
+                                 upload->materialSlot == 1 && upload->materialGeneration == 1 &&
+                                 storage->Settle(frame.token, SceneSubmitStatus::Cancelled),
+                             "A sample in the second scatter batch lost its row or dirty revision");
+    }
+
     void CheckFrameSlots()
     {
         rhi::test::TestDevice fixture(rhi::BindlessDesc{128, 32});
@@ -457,6 +480,7 @@ int main(int argc, char** argv)
         const std::string_view test = argc > 1 ? argv[1] : "slots";
         if (test == "slots")
         {
+            CheckSplitMapSample();
             CheckFrameSlots();
         }
         else if (test == "dispatches")

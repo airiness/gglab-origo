@@ -26,6 +26,7 @@ namespace origo::render::detail
         {
         public:
             [[nodiscard]] bool IsGranted() const { return !m_Group.empty(); }
+            void Release() noexcept { m_Group.clear(); }
 
         private:
             friend class GeometryWorkObservations;
@@ -33,6 +34,10 @@ namespace origo::render::detail
         };
 
         explicit GeometryWorkObservations(GeometryWorkBudget budget) : m_Budget(budget) {}
+
+        [[nodiscard]] GeometryWorkAvailability
+        Inspect(const GeometryWorkPlan* plan,
+                WorkAdmission unavailable = WorkAdmission::Unsupported) const;
 
         // The caller serializes submissions. Prepare the list node before recording and
         // splice it only after enqueue. A rejected attempt leaves the ledger untouched.

@@ -1,4 +1,7 @@
 #include "WindowOutput.h"
+#if ORIGO_VIEWER_CAPTURE
+#include "WindowCapture.h"
+#endif
 #if ORIGO_VIEWER_PROFILING
 #include "ViewerProfile.h"
 #endif
@@ -82,6 +85,12 @@ namespace origo::viewer
         m_AcquireStatus = m_Submission.Acquire();
         if (m_AcquireStatus)
         {
+#if ORIGO_VIEWER_CAPTURE
+            if (m_Capture)
+            {
+                m_Capture->Skipped(publication, *m_AcquireStatus);
+            }
+#endif
             return;
         }
         try
@@ -105,6 +114,12 @@ namespace origo::viewer
             work->point = m_Last->point;
         }
         m_SceneSequenceWithoutOutput.reset();
+#if ORIGO_VIEWER_CAPTURE
+        if (m_Capture && execution)
+        {
+            m_Capture->Output(*m_Last, *execution, timing);
+        }
+#endif
         Settle();
     }
 
@@ -191,6 +206,12 @@ namespace origo::viewer
                 if (m_Last && !m_SceneSequenceWithoutOutput)
                 {
                     m_Last->presentationFailed = true;
+#if ORIGO_VIEWER_CAPTURE
+                    if (m_Capture)
+                    {
+                        m_Capture->Presented(*m_Last);
+                    }
+#endif
                     if (m_Report)
                     {
                         m_Report(*m_Last);
@@ -206,6 +227,12 @@ namespace origo::viewer
         if (status)
         {
             m_Last->presentation = status;
+#if ORIGO_VIEWER_CAPTURE
+            if (m_Capture)
+            {
+                m_Capture->Presented(*m_Last);
+            }
+#endif
             // A retry may succeed during shutdown, after the final window tick.
             if (m_Report)
             {

@@ -3,6 +3,7 @@
 #include <origo/platform/WindowEvent.h>
 #include <origo/rhi/Surface.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <span>
@@ -47,6 +48,8 @@ namespace origo::app
         // Between windows there is no pump to consume a quit posted during teardown.
         [[nodiscard]] static bool ConsumeThreadQuit();
         void WaitForEvents(std::optional<uint32_t> timeoutMs = {});
+        // Preserve fractional milliseconds for precise waits. An empty timeout waits indefinitely.
+        void WaitForEventsWithTimeout(std::optional<std::chrono::nanoseconds> timeout);
 
     private:
         struct Impl;

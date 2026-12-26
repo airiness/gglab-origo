@@ -3,6 +3,8 @@
 #include <origo/profiling/History.h>
 #include <origo/rendergraph/GpuTimings.h>
 
+#include <optional>
+
 namespace origo::app
 {
     inline constexpr size_t kProfileBudgetBytes = 64 * 1024 * 1024;
@@ -48,9 +50,10 @@ namespace origo::app
                        const rendergraph::TimingRequest& request);
 
     // The caller resolves the operation. Verify its graph, queue and page generation
-    // against the original admission before publishing a delayed result.
+    // against the original admission before publishing a delayed result. On acceptance,
+    // optionally return the decoded duration even if delivery retires the sample.
     [[nodiscard]] bool DeliverTiming(profiling::History& history, profiling::Handle handle,
                                      const rhi::Queue& queue,
                                      const rendergraph::GpuTimingResult& result, uint64_t step,
-                                     uint64_t nowNs);
+                                     uint64_t nowNs, std::optional<double>* graphNs = nullptr);
 }

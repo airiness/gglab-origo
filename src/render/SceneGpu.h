@@ -44,6 +44,7 @@ namespace origo::render::detail
     {
         SceneViewDesc desc;
         std::optional<GeometryWork> work{};
+        std::optional<SceneSection> bindingInputs{};
     };
 
     // Borrowed only during graph construction. A cancelled batch never owns the ledger.
@@ -51,6 +52,10 @@ namespace origo::render::detail
     {
         const GeometryWorkObservations& ledger;
         GeometryWorkObservations::Reservation reservation;
+        std::optional<WorkCaptureRequest> capture;
+        std::optional<GeometryWork> statistics;
+        std::optional<rendergraph::CaptureDiagnostic> rejected;
+        std::optional<WorkAdmission> rejectedUpgrade;
     };
 
     struct SceneSubmissionData
@@ -59,6 +64,7 @@ namespace origo::render::detail
         std::optional<SceneError> observationDiagnostic;
         glm::mat4 worldToClip{1};
         std::vector<rendergraph::CaptureReadback> captures;
+        SceneBindingResult bindingInputs{};
     };
 
     struct SceneSubmission
@@ -131,7 +137,8 @@ namespace origo::render::detail
             [[nodiscard]] SceneGpuStatus Build(WorkObservation* observation = nullptr,
                                                SceneExecution* execution = nullptr);
             [[nodiscard]] SceneGpuStatus Record(WorkObservation* observation = nullptr,
-                                                SceneExecution* execution = nullptr);
+                                                SceneExecution* execution = nullptr,
+                                                bool captureShaderInputs = false);
             [[nodiscard]] SceneGpuSubmission Submit(bool includeGraphDiagnostics = false,
                                                     SceneExecution* execution = nullptr);
             [[nodiscard]] std::optional<rhi::RhiError> Cancel();
@@ -151,24 +158,29 @@ namespace origo::render::detail
 
             Work(SceneGpu& gpu, std::span<const SceneProbeQuery> queries,
                  std::optional<SceneGpuView> view);
-            [[nodiscard]] SceneGpuStatus Assemble(std::unique_ptr<FrameGraph>& graph);
+            [[nodiscard]] SceneGpuStatus Assemble(std::unique_ptr<FrameGraph>& graph,
+                                                  bool rebuilding = false);
             [[nodiscard]] SceneGpuStatus Compile(std::unique_ptr<FrameGraph> graph,
                                                  WorkObservation* observation = nullptr,
                                                  SceneExecution* execution = nullptr);
             [[nodiscard]] SceneGpuStatus
             Record(rendergraph::CapturePool* pool,
                    std::span<const rendergraph::CaptureRequest> captures,
-                   WorkObservation* observation = nullptr, SceneExecution* execution = nullptr);
+                   WorkObservation* observation = nullptr, SceneExecution* execution = nullptr,
+                   bool captureShaderInputs = false);
             [[nodiscard]] std::optional<rhi::RhiError> CancelBatch();
             void SettleWithoutPoint(SceneSubmitStatus status);
             void ReleaseSettled() noexcept;
             [[nodiscard]] bool SelectsCurrentPublication() const;
+            void FreezeBinding(SceneSection target) noexcept;
 
             SceneGpu& m_Gpu;
             std::vector<SceneProbeQuery> m_Queries;
             std::optional<RenderScene::Impl::SceneCandidate> m_Candidate;
             std::optional<SceneReadToken> m_Read;
-            const std::optional<SceneGpuView> m_View;
+            std::optional<SceneGpuView> m_View;
+            std::shared_ptr<SceneBindingInputs> m_Binding;
+            std::optional<SceneErrorKind> m_BindingError;
             uint64_t m_Revision = 0;
             uint64_t m_Sequence = 0;
             std::optional<PreparedSceneFrame> m_Frame;

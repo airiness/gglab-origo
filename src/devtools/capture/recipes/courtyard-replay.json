@@ -1,0 +1,21 @@
+{
+  "schema": "origo.replay/1",
+  "case": "viewer-courtyard",
+  "caseVersion": 1,
+  "start": "fresh-courtyard",
+  "inputSha256": "b40818fa70281d591deaae8c4f5e1b5a5ddef797b77bda2402fcc8361ee9f962",
+  "dependencies": ["viewer/1", "scene-shaders/1"],
+  "conditions": {
+    "backend": "vulkan",
+    "adapter": "luid:0100000000000000",
+    "configuration": "Develop",
+    "binding": "VulkanMutableV1",
+    "fallback": "none"
+  },
+  "observations": { "capture": "color", "graphs": "scene-and-output", "inspection": "statistics" },
+  "cutoff": { "domain": "scene-publication", "count": 2 },
+  "criterion": "courtyard-color-and-work/1",
+  "allow": ["capacity", "inspection"],
+  "mode": "diagnostic",
+  "overrides": { "inspection": "detailed" }
+}

@@ -169,7 +169,7 @@ namespace origo::hub
                 Require(saved == preferences.saved, "restoring a pinned request changed it");
                 for (const auto& entry : {saved.last, saved.favorites.front()})
                 {
-                    const auto command = MakeCommand(std::get<Request>(entry));
+                    const auto command = MakeCommand(entry);
                     const auto error = ValidateLaunch(command, adapters);
                     const auto pin = "--adapter " + rhi::FormatAdapterRequest(id);
                     Require(error.starts_with("Adapter missing or ambiguous") &&
@@ -188,54 +188,6 @@ namespace origo::hub
             std::ifstream file(path, std::ios::binary);
             Require(file.good(), "settings file disappeared");
             return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-        }
-
-        void CheckRetiredSettings(const std::filesystem::path& dir)
-        {
-            using Backend = rhi::BackendKind;
-            const auto path = dir / "origo-hub.json";
-            const auto pin = rhi::ParseAdapterRequest("luid:0011223344556677");
-            const auto other = rhi::ParseAdapterRequest("luid:8899aabbccddeeff");
-            const auto check = [&](const std::string& original, const Settings& expected)
-            {
-                std::ofstream(path, std::ios::binary) << original;
-                Preferences loaded(dir);
-                Require(!loaded.writable && loaded.warning.find("retired") != std::string::npos &&
-                            loaded.saved == expected,
-                        "retired selection lost its warning, device or neighboring favorites");
-                // A successful launch replaces last in memory, not the protected file.
-                loaded.saved.last = Request{Choice::Fixture};
-                loaded.saved.favorites.clear();
-                loaded.Save();
-                Require(ReadBytes(path) == original && Preferences(dir).saved == expected,
-                        "session changes replaced retired settings");
-            };
-            const std::string header = R"({"version":1, "otherAdapter":"luid:8899aabbccddeeff",)";
-            for (const auto* mode : {"clear", "triangle", "menu"})
-            {
-                check(
-                    header +
-                        R"("last":{"backend":"Vulkan","adapter":"luid:0011223344556677","mode":")" +
-                        mode + "\"},\"favorites\":[]}\r\n",
-                    {Retired{mode, Backend::Vulkan, pin}, other, {}});
-            }
-            const Request camera{.choice = Choice::ReverseEdited,
-                                 .backend = Backend::Vulkan,
-                                 .adapter = pin,
-                                 .work = WorkMode::Detailed,
-                                 .workCapacity = 8};
-            check(
-                header +
-                    R"("last":{"backend":"D3D12","mode":"console-list","adapter":"auto"},)"
-                    R"("favorites":[{"backend":"Vulkan","mode":"reverse-edited",)"
-                    R"("adapter":"luid:0011223344556677","geometryWork":"detailed","workCapacity":8},)"
-                    R"({"backend":"D3D12","mode":"menu","adapter":"luid:8899aabbccddeeff"},)"
-                    R"({"backend":"Vulkan","mode":"console-watch","adapter":"auto"}]})"
-                    "\n",
-                {Request{Choice::List, Backend::D3D12},
-                 other,
-                 {camera, Retired{"menu", Backend::D3D12, other},
-                  Request{Choice::Watch, Backend::Vulkan}}});
         }
 
         void CheckSettings()
@@ -281,7 +233,6 @@ namespace origo::hub
             reopened.Save();
             Require(Preferences(dir).saved == reopened.saved, "could not reopen Console settings");
             CheckRestoredAdapters(dir);
-            CheckRetiredSettings(dir);
             for (const auto* option : {R"("geometryWork":"other")", R"("workCapacity":0)",
                                        R"("geometryWork":"detailed","workCapacity":-1)",
                                        R"("geometryWork":"statistics","workCapacity":4294967296)"})
@@ -294,15 +245,12 @@ namespace origo::hub
                 Require(!ignored.warning.empty() && !ignored.writable,
                         "bad geometry work settings accepted");
             }
-            for (
-                const auto* invalid :
-                {"{", R"({"version":9})", R"({"version":1,"last":{}})",
-                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
-                 R"("last":{"mode":"unrecognized","adapter":"auto","backend":"Vulkan"}})",
-                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
-                 R"("last":{"mode":"menu","adapter":"auto","backend":"Vulkan","diagnostics":true}})",
-                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
-                 R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
+            for (const auto* invalid :
+                 {"{", R"({"version":9})", R"({"version":1,"last":{}})",
+                  R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                  R"("last":{"mode":"unrecognized","adapter":"auto","backend":"Vulkan"}})",
+                  R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                  R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
             {
                 std::ofstream(path) << invalid;
                 Preferences ignored(dir);

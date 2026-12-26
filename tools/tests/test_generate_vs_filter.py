@@ -22,12 +22,24 @@ OUTPUT = "apps/viewer/origo-viewer-output-tests.vcxproj"
 BOOTSTRAP = "build/bootstrap.vcxproj"
 HEADER_CHECK = "src/profiling/origo_profiling_verify_interface_header_sets.vcxproj"
 CAPTURE = "apps/viewer/tests/origo-viewer-capture-tests.vcxproj"
+SHADERC = "tools/shaderc/origo-shaderc.vcxproj"
+ARCHIVE = "src/devtools/capture/origo_capture_io.vcxproj"
+PACKER = "src/devtools/capture/origo-capture.vcxproj"
+READER = "src/devtools/capture/origo-capture-reader.vcxproj"
+ARCHIVE_TESTS = "src/devtools/capture/origo-capture-tests.vcxproj"
+ARCHIVE_HEADERS = "src/devtools/capture/origo_capture_io_verify_interface_header_sets.vcxproj"
 
 # Project path -> (solution folder, *build dependencies). The startup project comes first.
 VIEWER_PROJECTS = {
     VIEWER: ("Apps/Viewer", RUNTIME),
     RUNTIME: ("Apps/Viewer", BOOTSTRAP),
-    BOOTSTRAP: (None,),
+    BOOTSTRAP: (None, SHADERC),
+    SHADERC: ("Tools",),
+    ARCHIVE: ("Engine/DevTools",),
+    PACKER: ("Tools", ARCHIVE, READER),
+    READER: ("Tools",),
+    ARCHIVE_TESTS: ("Tests/DevTools", ARCHIVE, PACKER),
+    ARCHIVE_HEADERS: ("Build Infrastructure/Header Verification", ARCHIVE),
     OUTPUT: ("Tests/Viewer", RUNTIME),
     CAPTURE: ("Tests/Viewer/Capture", BOOTSTRAP),
     HEADER_CHECK: ("Build Infrastructure/Header Verification",),
@@ -119,9 +131,20 @@ class TestGenerateVsFilter(unittest.TestCase):
         output = viewer.with_suffix(".Viewer.slnf")
         data = json.loads(output.read_text(encoding="utf-8"))["solution"]
         self.assertEqual(data["path"], viewer.name)
-        expected = sorted(map(PureWindowsPath, (VIEWER, RUNTIME, BOOTSTRAP, OUTPUT, CAPTURE)))
+        expected = sorted(map(PureWindowsPath, (VIEWER, RUNTIME, BOOTSTRAP, SHADERC, OUTPUT, CAPTURE)))
         self.assertEqual(data["projects"], [str(path) for path in expected])
         return solution, viewer
+
+    def test_windows_presets_enable_capture_io(self):
+        # Exercise the shared setting even on CI hosts without a VS generator.
+        config = json.loads((TOOLS.parent / "CMakePresets.json").read_text(encoding="utf-8"))
+        presets = {item["name"]: item for item in config["configurePresets"]}
+        shared = presets["windows-x64"]["cacheVariables"]
+        newer = presets["windows-vs2026-x64"]
+        self.assertEqual(newer["inherits"], "windows-x64")
+        inherited = {**shared, **newer.get("cacheVariables", {})}
+        self.assertEqual(shared["ORIGO_BUILD_CAPTURE_IO"], "ON")
+        self.assertEqual(inherited["ORIGO_BUILD_CAPTURE_IO"], "ON")
 
     def test_solution_formats_select_the_same_projects(self):
         for suffix in FORMATS:
@@ -137,20 +160,17 @@ class TestGenerateVsFilter(unittest.TestCase):
     def test_only_viewer_generates_a_filter(self):
         for suffix in FORMATS:
             solution = self.write_solution(suffix, ALL_PROJECTS)
-            for args in (("all",), ("sandbox",), ("Sandbox",), ("rhi",), ("rendergraph",), ()):
+            for args in (("all",), ("rhi",), ("rendergraph",), ("unknown",), ()):
                 with self.subTest(suffix=suffix, args=args):
                     result = self.run_tool(GENERATOR, solution, *args)
                     self.assertEqual(result.returncode, 2, result.stderr)
-                    if args and args[0].casefold() == "sandbox":
-                        self.assertIn("Sandbox workspace is retired", result.stderr)
-                    else:
-                        self.assertIn("workspace", result.stderr)
+                    self.assertIn("workspace", result.stderr)
                     self.assertFalse(list(solution.parent.glob("*.slnf")))
 
     @unittest.skipUnless(os.name == "nt", "Windows batch launcher")
     def test_launcher_rejects_retired_workspace_before_studio_detection(self):
-        for args in (["sandbox"], ["Sandbox", "--preset", "windows-x64"],
-                     ["rhi"], ["rendergraph", "--preset", "windows-vs2026-x64"]):
+        for args in (["rhi"], ["rendergraph", "--preset", "windows-vs2026-x64"],
+                     ["unknown", "--preset", "windows-x64"]):
             with self.subTest(args=args):
                 result = subprocess.run(
                     ["cmd.exe", "/d", "/c", "open-vs.bat", *args],
@@ -163,8 +183,6 @@ class TestGenerateVsFilter(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("Use all", result.stderr)
-                if args[0].casefold() == "sandbox":
-                    self.assertIn("Sandbox workspace is retired", result.stderr)
 
     @unittest.skipUnless(os.name == "nt", "Windows batch launcher")
     def test_launcher_offers_only_all_and_viewer(self):
@@ -189,7 +207,7 @@ class TestGenerateVsFilter(unittest.TestCase):
                  "Header Verification"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub",)}, "expected app folders"),
                 ({**ALL_PROJECTS, HUB: ("Apps/Hub", VIEWER, OUTPUT)}, "unexpected test dependency"),
-                ({**ALL_PROJECTS, "apps/sandbox/origo-sandbox.vcxproj": ("Apps/Sandbox",)},
+                ({**ALL_PROJECTS, "apps/extra/origo-extra.vcxproj": ("Apps/Extra",)},
                  "expected app folders"),
             ):
                 with self.subTest(suffix=suffix, diagnostic=diagnostic):
@@ -203,10 +221,45 @@ class TestGenerateVsFilter(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn(r"expected startup apps\viewer\origo-viewer.vcxproj", result.stderr)
 
+    def test_checker_rejects_missing_or_misplaced_archive_projects(self):
+        for suffix in FORMATS:
+            solution, _ = self.generate_workspaces(suffix)
+            for projects, diagnostic in (
+                ({key: value for key, value in ALL_PROJECTS.items()
+                  if not key.startswith("src/devtools/capture/")}, "missing"),
+                ({**ALL_PROJECTS, PACKER: ("Engine/DevTools", ARCHIVE, READER)}, "origo-capture.vcxproj"),
+                ({**ALL_PROJECTS, READER: ("Build Infrastructure",)}, "origo-capture-reader"),
+                ({**ALL_PROJECTS, ARCHIVE: ("Tools",)}, "origo_capture_io"),
+                ({**ALL_PROJECTS, ARCHIVE_TESTS: ("Tests/Viewer", ARCHIVE, PACKER)}, "origo-capture-tests"),
+                ({key: value for key, value in ALL_PROJECTS.items() if key != ARCHIVE_HEADERS},
+                 "verify_interface_header_sets"),
+                ({**ALL_PROJECTS, PACKER: ("Tools", ARCHIVE)}, "origo-capture-reader"),
+                ({**ALL_PROJECTS, PACKER: ("Tools", READER)}, "origo_capture_io"),
+                ({**ALL_PROJECTS, HUB: ("Apps/Hub", VIEWER, PACKER)}, "offline capture"),
+            ):
+                with self.subTest(suffix=suffix, diagnostic=diagnostic):
+                    self.write_solution(suffix, projects)
+                    result = self.run_tool(CHECKER, solution)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(diagnostic, result.stderr)
+
+    def test_viewer_filter_does_not_pull_in_offline_tools(self):
+        for suffix in FORMATS:
+            with self.subTest(suffix=suffix):
+                solution, viewer = self.generate_workspaces(suffix)
+                # A regenerated, internally consistent filter can still expose an accidental dependency.
+                projects = {**VIEWER_PROJECTS, RUNTIME: ("Apps/Viewer", BOOTSTRAP, READER)}
+                self.write_solution(suffix, projects, viewer=True)
+                generated = self.run_tool(GENERATOR, viewer, "viewer")
+                self.assertEqual(generated.returncode, 0, generated.stderr)
+                result = self.run_tool(CHECKER, solution)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("offline capture", result.stderr)
+
     def test_checker_rejects_incomplete_or_retired_filters(self):
         for suffix in FORMATS:
             solution, viewer = self.generate_workspaces(suffix)
-            for name in ("Sandbox", "RHI", "RenderGraph"):
+            for name in ("RHI", "RenderGraph"):
                 with self.subTest(suffix=suffix, name=name):
                     retired = solution.with_suffix(f".{name}.slnf")
                     retired.write_text("{}", encoding="utf-8")

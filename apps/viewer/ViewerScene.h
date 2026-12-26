@@ -77,7 +77,8 @@ namespace origo::viewer
         SetSelectedTranslation(glm::vec3 translation);
         [[nodiscard]] std::optional<render::SceneError> SetSelectedRasterEnabled(bool enabled);
         [[nodiscard]] std::optional<render::SceneError>
-        SetSelectedMaterialOverride(uint32_t section, std::optional<render::MaterialId> material);
+        SetSelectedMaterialOverride(uint32_t section, std::optional<render::MaterialId> material,
+                                    std::optional<render::SceneOverrideEdit>* accepted = nullptr);
 
     private:
         static ViewerScene CreateFixture(bool withGeometry);

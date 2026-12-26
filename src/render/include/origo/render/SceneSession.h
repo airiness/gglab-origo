@@ -26,11 +26,7 @@ namespace origo::render
         uint64_t sequence;
     };
 
-    struct SceneProbeRequest
-    {
-        InstanceId instance;
-        uint32_t sectionIndex;
-    };
+    using SceneProbeRequest = SceneSection;
 
     struct SceneViewRequest
     {
@@ -40,6 +36,21 @@ namespace origo::render
         bool includeGraphDiagnostics = false;
         // Independent of direct draws, probes and graph diagnostics.
         std::optional<GeometryWorkRequest> geometryWork{};
+        // One logical target. The device outlives the pool and every returned ticket.
+        // The session does not keep the pool after submission.
+        std::optional<WorkCaptureRequest> workCapture{};
+        // Optional CPU evidence. No probe, readback or graph diagnostics required.
+        std::optional<SceneSection> bindingInputs{};
+        // The caller requested Statistics and only an optional observer needs Detailed.
+        // A capture required for Detailed also implies this policy.
+        bool allowStatisticsFallback = false;
+    };
+
+    // Separate readback storage for the two versions of one in-place access.
+    struct WorkCapturePair
+    {
+        rendergraph::CaptureReadback before;
+        rendergraph::CaptureReadback after;
     };
 
     struct SceneViewReceipt
@@ -48,6 +59,13 @@ namespace origo::render
         SceneColor color;
         SceneRasterStats raster;
         GeometryWorkObservationStatus geometryWorkStatus = GeometryWorkObservationStatus::None;
+        // A diagnostic belongs to the rejected plan. Read each ticket after the
+        // publication point completes, or discard it when no longer needed.
+        std::variant<std::monostate, rendergraph::CaptureReadback, WorkCapturePair,
+                     rendergraph::CaptureDiagnostic>
+            workCapture{};
+        // Detailed itself was refused before recording. The submitted work uses Statistics.
+        std::optional<WorkAdmission> rejectedUpgrade{};
     };
 
     struct SceneProbeValue
@@ -121,6 +139,10 @@ namespace origo::render
         SceneSession& operator=(const SceneSession&) = delete;
 
         [[nodiscard]] SceneSessionState GetState() const;
+        // Dry run against the loaded programs and current uncollected groups.
+        // No reservation, collection or change to SubmitView's admission policy.
+        [[nodiscard]] GeometryWorkAvailability
+        InspectGeometryWork(const SceneViewDesc& view, GeometryWorkRequest request) const;
         // At most four probes per publication and two uncollected groups. A full probe budget
         // still allows publication, identified as BudgetFull in the receipt.
         // If creating a probe readback buffer fails, Publish returns an error before enqueueing the

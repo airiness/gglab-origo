@@ -2,12 +2,22 @@
 
 - Consult the relevant decision and acceptance criteria in the private Origo design documents. Use the notes for background and examples.
 - Edit the root README only when explicitly requested or when a change would otherwise leave the project overview or getting-started instructions inaccurate.
+- Keep [TESTING.md](TESTING.md) as a high-level testing guide and routing index; put module-specific build and verification recipes in that module's README.
 - The host owns the main loop, device and presentation. Keep native GPU types inside their backend. Reuse GPU storage only after its last use completes on every queue that accessed it.
 - Follow [CODING_STYLE.md](CODING_STYLE.md) for naming, layout and folders. For C++ changes, run `python tools/check_format.py` from the repository root.
 - Create files in the source tree and list each one in its target in `CMakeLists.txt`; never add files through Visual Studio. Put public headers in the target's `FILE_SET HEADERS`, private headers next to its sources, and platform-only files inside the platform condition. Call `origo_source_tree()` after the last `target_sources()` of a new target.
 - Use lasting semantic names for identifiers and filenames. Keep temporary implementation-stage numbers, commit labels and cache-epoch labels out of durable names and source comments. Explain behavior and constraints in comments; record implementation milestones and acceptance results in the Origo design documents.
-- Preserve unrelated edits. Run the checks that exercise the changed behavior and report any relevant gaps.
+- Preserve unrelated edits. Follow [TESTING.md](TESTING.md) to run the checks that exercise the changed behavior and report any relevant gaps.
 - Use English for code, comments and commit messages. After each completed implementation, propose one short, imperative `type(scope): summary` commit subject in a plain fenced code block.
+
+## Build and verification storage
+
+- Reuse the [CMake preset](CMakePresets.json) and `open-vs.bat` directories under `build/` for daily work, including the separate Viewer workspaces. Keep independent repositories and permanent backups outside `build/`. Reserve `.vs/` for Visual Studio.
+- For isolated builds and verification, create one short, unique `build/tmp/<task>/` per task. Point CMake `-B` at a subdirectory per variant. Keep temporary scripts, logs and staged evidence alongside the variants. Use a fresh output directory for each run. Track the owner, purpose, status and last update in `run.json` at the task root.
+- For acceptance, save each run separately under `../origo-history/<year>/<month>/<task>-<revision>/` outside the checkout. Preserve the [required evidence](TESTING.md#acceptance), local patches, commands, scripts and any exact binaries needed for replay or diagnosis. Omit regenerable intermediates and dependency caches.
+- Read back the archive and verify its contents and SHA-256 hashes against the originals. Record the result, archive location and checksum in the private Origo `worklog/`. If archiving or verification fails, keep the originals and report the gap.
+- Before handoff, clean up only the completed task's directory under `build/tmp/` once any required archive is verified. Check ownership, resolved paths and active use first. Never follow links, delete nested repositories or sweep `build/`. Preserve shared tools, pinned runs, unresolved failures and unrelated files.
+- Report retained paths and reasons. Review interrupted runs after 24 hours and failed runs after 7 days. Age alone never authorizes deletion.
 
 ## Design and review
 

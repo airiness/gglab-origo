@@ -131,6 +131,27 @@ namespace origo::render
             detail::SceneGpu::Create(scene, device, shaders, geometryStorageBytes));
     }
 
+    GeometryWorkAvailability SceneSession::InspectGeometryWork(const SceneViewDesc& view,
+                                                               GeometryWorkRequest request) const
+    {
+        const auto& ledger = m_Impl->geometryWork;
+        const bool detailed = request.inspection == GeometryWorkInspection::Detailed;
+        if (m_Impl->closed || m_Impl->closing || m_Impl->fault ||
+            (!detailed && request.inspection != GeometryWorkInspection::Statistics))
+        {
+            return ledger.Inspect(nullptr);
+        }
+        auto programs = m_Impl->gpu->GetWorkPrograms(request.inspection);
+        if (!programs.compact || (detailed && (!programs.fixed || !programs.consumer)))
+        {
+            return ledger.Inspect(nullptr, WorkAdmission::NotLoaded);
+        }
+        const SceneViewRequest input{.view = view, .geometryWork = request};
+        const auto plan = m_Impl->PlanView({input, std::move(programs)});
+        const auto* planned = std::get_if<detail::SceneGpuView>(&plan);
+        return ledger.Inspect(planned ? &planned->work->plan : nullptr);
+    }
+
     SceneSessionState SceneSession::GetState() const
     {
         const auto& impl = *m_Impl;
@@ -222,6 +243,26 @@ namespace origo::render
     SceneSession::Impl::PlanView(RequestedView input) const
     {
         detail::SceneGpuView view{input.request.view};
+        view.bindingInputs = input.request.bindingInputs;
+        if (input.request.allowStatisticsFallback &&
+            (!input.request.geometryWork ||
+             input.request.geometryWork->inspection != GeometryWorkInspection::Detailed))
+        {
+            return MakeError(
+                {SceneErrorKind::InvalidScene, "publish scene", "allowStatisticsFallback"});
+        }
+        if (const auto& capture = input.request.workCapture)
+        {
+            if (!input.request.geometryWork ||
+                (capture->target != WorkCaptureTarget::CountsBeforeFinalize &&
+                 capture->target != WorkCaptureTarget::BucketAfterFinalize &&
+                 capture->target != WorkCaptureTarget::CountsAroundAppend) ||
+                (capture->requireForDetailed &&
+                 input.request.geometryWork->inspection != GeometryWorkInspection::Detailed))
+            {
+                return MakeError({SceneErrorKind::InvalidScene, "publish scene", "workCapture"});
+            }
+        }
         if (!input.request.geometryWork)
         {
             return view;
@@ -322,6 +363,24 @@ namespace origo::render
                 if (view->work)
                 {
                     observation.emplace(geometryWork);
+                    observation->capture = requested->request.workCapture;
+                    if (requested->request.allowStatisticsFallback ||
+                        (observation->capture && observation->capture->requireForDetailed))
+                    {
+                        // Preserve the view, capacity and culling when withdrawing the upgrade.
+                        auto base = requested->request;
+                        base.allowStatisticsFallback = false;
+                        base.workCapture.reset();
+                        base.geometryWork->inspection = GeometryWorkInspection::Statistics;
+                        auto fallback =
+                            PlanView({base, gpu->GetWorkPrograms(base.geometryWork->inspection)});
+                        if (auto* error = std::get_if<SceneSessionError>(&fallback))
+                        {
+                            return std::move(*error);
+                        }
+                        observation->statistics =
+                            std::get<detail::SceneGpuView>(std::move(fallback)).work;
+                    }
                 }
             }
             if (probeCount)
@@ -347,7 +406,8 @@ namespace origo::render
                                                       result.uploadBytes,
                                                       probeStatus,
                                                       std::move(result.graphDiagnostics),
-                                                      result.data->observationDiagnostic};
+                                                      result.data->observationDiagnostic,
+                                                      std::move(result.data->bindingInputs)};
                     published = receipt;
                     if (prepared)
                     {
@@ -367,8 +427,28 @@ namespace origo::render
                     }
                     if (result.color)
                     {
-                        return SceneViewReceipt{receipt, SceneColor(std::move(result.color)),
-                                                result.raster, workStatus};
+                        SceneViewReceipt frame{receipt, SceneColor(std::move(result.color)),
+                                               result.raster, workStatus};
+                        if (observation && observation->rejectedUpgrade)
+                        {
+                            frame.rejectedUpgrade = observation->rejectedUpgrade;
+                        }
+                        else if (observation && observation->rejected)
+                        {
+                            frame.workCapture = *observation->rejected;
+                        }
+                        else if (result.data->captures.size() == 2)
+                        {
+                            auto& tickets = result.data->captures;
+                            frame.workCapture.emplace<WorkCapturePair>(std::move(tickets[0]),
+                                                                       std::move(tickets[1]));
+                        }
+                        else if (!result.data->captures.empty())
+                        {
+                            ORIGO_DEV_ASSERT(result.data->captures.size() == 1);
+                            frame.workCapture = std::move(result.data->captures.front());
+                        }
+                        return frame;
                     }
                     return receipt;
                 }

@@ -263,7 +263,7 @@ class Driver(WindowDriver):
         require(stopped["animationPhaseSeconds"] == phase and stopped["revision"] == held["revision"],
                 "the manual animation switch must keep the sculpture paused after deselection")
 
-    def drive(self, backend, courtyard=False, work=None):
+    def drive(self, backend, courtyard=False, work=None, once=False):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
         require(device["backend"] == backend, "wrong Viewer backend")
@@ -290,6 +290,9 @@ class Driver(WindowDriver):
                     require(matches == ([] if item["index"] is None else [item["index"]]),
                             "followed item not located by identity in the delivered prefix")
                 self.click("Follow item")
+            if once:
+                self.wait("Statistics after target", lambda: self.event("geometry-work",
+                    match=lambda entry: entry["sequence"] == 3))
             for status in ("None", "Submitted"):
                 start = len(self.records)
                 self.click(inspection)
@@ -431,6 +434,15 @@ class Driver(WindowDriver):
         click("show history", 39, 473)
         find_mark("pinned counter", [246, 205, 119], 593, 611, 460, 990)
 
+    def click_profile_detail(self, name, x, y):
+        for send in (lambda: self.window.wheel(x, y, 0), lambda: self.window.click(x, y)):
+            self.collect()
+            start = len(self.records)
+            send()
+            self.wait_frames(start, name)
+        self.wait_frames(len(self.records), name)
+        return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
+
     def check_profile_graphs(self, backend):
         self.wait("Viewer window", self.window.find)
         device = self.wait("device", lambda: self.event("device"))
@@ -441,14 +453,7 @@ class Driver(WindowDriver):
         self.click("Profiler")
         self.wait("profiler", lambda: self.event("profile-ui"))
 
-        def click(name, x, y):
-            for send in (lambda: self.window.wheel(x, y, 0), lambda: self.window.click(x, y)):
-                self.collect()
-                start = len(self.records)
-                send()
-                self.wait_frames(start, name)
-            self.wait_frames(len(self.records), name)
-            return next(e for e in reversed(self.records) if e["event"] == "profile-ui")
+        click = self.click_profile_detail
 
         def record_next(role, y):
             start = len(self.records)
@@ -893,6 +898,153 @@ def verify_interactive_work(records, delivered):
                 "missing full-capacity Amber observations before and after the edit")
 
 
+def verify_once(records, over_limit):
+    jobs = [r for r in records if r["event"] == "work-once"]
+    require(len(jobs) == 1, "missing or repeated one-shot job")
+    job = jobs[0]
+    rows = {r["sequence"]: r for r in records if r["event"] == "submission-evidence"}
+    work = {r["sequence"]: r for r in records if r["event"] == "geometry-work"}
+    target = rows[2]
+    require(job["run"] == target["run"] and job["operation"] == target["operation"] and
+            job["requiredBytes"] == 3248 and job["capacity"] == 25 and job["reader"] == 1 and
+            job["released"] and job["complete"] == (not over_limit), "wrong one-shot target")
+    require(all(seq in work for seq in (1, 2, 3)), "missing original business observation")
+    if over_limit:
+        require(job["decision"] == "over-limit" and job["submission"] is None and
+                job["point"] is None and job["list"] is None, "rejected request was bound")
+        return None
+    require(job["decision"] == "granted" and job["point"] == target["primary"]["point"] and
+            job["submission"] == target["primary"]["submission"] and
+            job["list"] == work[2]["list"] and work[2]["effectiveCount"] == 25, "wrong one-shot delivery")
+    return 2
+
+
+def verify_submission_evidence(records):
+    def by_sequence(name, key="sequence"):
+        items = [r for r in records if r["event"] == name]
+        rows = {r[key]: r for r in items}
+        require(len(rows) == len(items), f"duplicate {name}")
+        return rows
+
+    publications = by_sequence("window-publication")
+    outputs = by_sequence("window-output", "sceneSubmissionSequence")
+    skips = by_sequence("window-no-output", "sceneSubmissionSequence")
+    work = by_sequence("geometry-work")
+    profiles = by_sequence("window-profile")
+    evidence = by_sequence("submission-evidence")
+    settled = [r for r in records if r["event"] == "submission-settlement"]
+    require(len(settled) == 1 and settled[0]["rejected"] == settled[0]["pending"] == 0
+            and settled[0]["run"] > 0,
+            "rejected or missing submission evidence")
+    require(evidence and publications.keys() == evidence.keys() == outputs.keys() | skips.keys()
+            and not outputs.keys() & skips.keys(), "missing or unrelated output")
+    identities = set()
+
+    def unique(value):
+        require(value > 0 and value not in identities, "missing or reused execution identity")
+        identities.add(value)
+
+    for sequence, row in evidence.items():
+        source = publications[sequence]
+        require(row["run"] == settled[0]["run"] and row["queue"] == "graphics" and
+                all(row[k] == source[k] for k in ("scene", "revision", "colorRevision")) and
+                row["primary"]["point"] == source["point"], "wrong publication")
+        unique(row["operation"])
+        target = row["output"]
+        if sequence in outputs:
+            actual = outputs[sequence]
+            require(target and row["acquire"] == "acquired" and
+                    row["presentation"] == actual["status"] and
+                    actual["sceneSubmissionPoint"] == source["point"] and
+                    actual["colorRevision"] == source["colorRevision"] and
+                    target["point"] == actual["outputSubmissionPoint"], "wrong output")
+        else:
+            require(target is None and row["presentation"] == "no-output" and
+                    row["acquire"] == skips[sequence]["acquireSkip"], "borrowed output")
+
+        expected = {"Submitted": "available", "None": "not-selected",
+                    "BudgetFull": "budget-full"}[source["geometryWorkStatus"]]
+        require(row["work"] == expected, "wrong Work status")
+        if expected == "available":
+            result = work[sequence]
+            require(result["point"] == source["point"] and
+                    (row["requested"], row["effective"]) ==
+                    (result["requestedCount"], result["effectiveCount"]), "wrong Work result")
+        else:
+            require(sequence not in work and row["requested"] is None and row["effective"] is None,
+                    "invented Work counts")
+        profile = profiles.get(sequence)
+        for graph, role in ((row["primary"], "scene"), (target, "output")):
+            if graph is None:
+                continue
+            unique(graph["graph"])
+            unique(graph["submission"])
+            timed = graph["timing"] == "available"
+            require(graph["timing"] in ("not-selected", "budget-full", "available", "failed") and
+                    (graph["ns"] is not None) == timed, "invalid timing settlement")
+            if profile:
+                require(profile["run"] == row["run"] and profile["operation"] == row["operation"]
+                        and profile[role + "Graph"] == graph["graph"] and
+                        profile[role + "Point"] == graph["point"] and profile[role + "Timed"] == timed,
+                        "graph differs from profiler history")
+                if role == "scene":
+                    require(profile["sceneSubmission"] == graph["submission"] and
+                            (not timed or profile["sceneNs"] == graph["ns"]), "wrong scene timing")
+            elif not profiles:
+                require(graph["timing"] == "not-selected", "invented timing without profiling")
+
+    verify_history(settled[0]["history"], evidence, profiles, work)
+
+
+def verify_history(history, evidence, profiles, work):
+    # Reconstruct retention from the independent stream, never from delivery order.
+    ordered = sorted(evidence.values(), key=lambda row: row["operation"])
+    retained = ordered[-64:]
+    rows = history["rows"]
+    require([row["evidence"] for row in rows] == retained,
+            "history lost, reordered or changed a settled submission")
+    require(history["peakRecords"] == len(retained) and
+            history["evicted"] == len(ordered) - len(retained) and
+            history["evictedThrough"] == (ordered[-65]["operation"] if len(ordered) > 64 else 0) and
+            history["rejected"] == history["profileGaps"] == 0 and
+            history["position"] >= len(ordered) + history["evicted"] and
+            0 < history["summaryReservation"] <= 65536 and history["payloadReservation"] == 8192,
+            "invalid history coverage or reservation")
+
+    detailed = {seq: result for seq, result in work.items() if result["inspection"] == "Detailed"}
+    prefixes = [row["sequence"] for row in ordered
+                if row["sequence"] in detailed and 0 < row["effective"] <= 64]
+    payload_bytes = 0
+    positions = []
+    for item in rows:
+        sequence = item["evidence"]["sequence"]
+        profile = item["profile"]
+        require((profile is not None) == (sequence in profiles), "incorrect profile coverage")
+        if profile is not None:
+            require(not profile["recovered"] and profile["generation"] > 0 and profile["position"] > 0,
+                    "missing profile source revision")
+            positions.append((profile["generation"], profile["position"]))
+        state, prefix = "absent", None
+        if sequence in detailed:
+            result = detailed[sequence]
+            count = result["effectiveCount"]
+            if count > 64:
+                state = "too-large"
+            elif count and sequence not in prefixes[-8:]:
+                state = "expired"
+            else:
+                state, prefix = "available", result["list"][:count]
+                payload_bytes += count * 16
+        require(item["payload"] == state and item["list"] == prefix, "incorrect Work prefix")
+    require(positions == sorted(set(positions)), "reused or reversed profile position")
+    require(history["payloadBytes"] == payload_bytes <= history["peakPayloadBytes"]
+            <= history["payloadReservation"] and
+            history["payloadEvicted"] == len(prefixes) - sum(
+                bool(item["list"]) for item in rows) and
+            history["payloadRejected"] == sum(r["effectiveCount"] > 64 for r in detailed.values()),
+            "incorrect Work payload accounting")
+
+
 def run(args):
     viewer = args.viewer.resolve()
     output = args.output.resolve()
@@ -900,6 +1052,10 @@ def run(args):
     env = validation_environment(args.backend, strict=True)
     command = [str(viewer), "--backend", args.backend, "--window-diagnostics"]
     command.extend(work_options(args))
+    if args.capture_submissions:
+        command.append("--capture-submissions")
+    if args.capture_work_once:
+        command.extend(("--capture-work-once", "2"))
     if args.window_fps is not None:
         command.extend(("--window-fps", args.window_fps))
     if args.vsync is not None:
@@ -927,11 +1083,22 @@ def run(args):
                 elif args.profiler:
                     driver.check_profiler(args.backend)
                 else:
-                    driver.drive(args.backend, args.courtyard, args.geometry_work)
+                    driver.drive(args.backend, args.courtyard, args.geometry_work, args.capture_work_once)
                 if args.adapter:
                     verify_device(driver.event("device"), args.backend, args.adapter)
                 verify_conditions(driver.records, args.window_fps, vsync=args.vsync)
-                delivered = verify_work(driver.records, args.geometry_work)
+                once = None
+                if args.capture_work_once:
+                    once = verify_once(driver.records, args.work_budget == 96)
+                else:
+                    require(not any(r["event"] == "work-once" for r in driver.records),
+                            "unrequested one-shot observation")
+                delivered = verify_work(driver.records, args.geometry_work, detailed_sequence=once)
+                if args.capture_submissions:
+                    verify_submission_evidence(driver.records)
+                else:
+                    require(not any(r["event"] in ("submission-evidence", "submission-settlement")
+                                    for r in driver.records), "unexpected submission capture")
                 if args.courtyard:
                     verify_interactive_work(driver.records, delivered)
             finally:
@@ -947,7 +1114,7 @@ def run(args):
     validation = validation_evidence(text, args.backend, strict=True)
     manifest = {"backend": args.backend, "validation": validation, "windowPixels": driver.samples,
                 "sha256": artifact_hashes(viewer, overlay=True,
-                                          detailed=(args.geometry_work or "").startswith("detailed:")),
+                                          detailed=args.capture_work_once or (args.geometry_work or "").startswith("detailed:")),
                 "records": [record for record in driver.records if record["event"] != "control"]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     checks = ("courtyard lighting, animation, selection, and GPU readback" if args.courtyard else
@@ -970,6 +1137,10 @@ def main():
     parser.add_argument("--backend", required=True, choices=("vulkan", "d3d12"))
     parser.add_argument("--output", required=True, type=Path, help="new evidence directory")
     parser.add_argument("--adapter", help="Vulkan UUID or D3D12 LUID")
+    parser.add_argument("--capture-work-once", action="store_true",
+                        help="check one Detailed attempt between two Statistics publications")
+    parser.add_argument("--capture-submissions", action="store_true",
+                        help="check submission identities against native window diagnostics")
     parser.add_argument("--window-pixels", action="store_true", help="verify pixels captured from the window")
     parser.add_argument("--window-fps", help="Viewer frame limit in Hz or uncapped")
     parser.add_argument("--vsync", choices=("on", "off"))
@@ -984,6 +1155,10 @@ def main():
     scenario.add_argument("--profiler-start", action="store_true",
                           help=f"check the first measured operation at {START_TEST_HZ} Hz with a short deadline")
     args = parser.parse_args()
+    if args.capture_work_once and (not args.capture_submissions or not args.courtyard
+                                   or args.geometry_work != "auto" or args.work_budget not in (None, 96)):
+        parser.error("one-shot check requires --capture-submissions --courtyard --geometry-work auto "
+                     "and either default budget or --work-budget 96")
     if args.profiler_start:
         if (args.window_fps not in (None, str(START_TEST_HZ)) or args.window_pixels
                 or args.geometry_work is not None or args.work_budget is not None):

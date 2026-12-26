@@ -115,6 +115,14 @@ namespace origo::rhi::test
         return m_Impl->gpu.CountCalls(fake::Operation::CreateBuffer);
     }
 
+    void TestDevice::FailNextBufferCreation(size_t skip, RhiErrorKind kind)
+    {
+        auto& gpu = m_Impl->gpu;
+        gpu.Plan(fake::Operation::CreateBuffer,
+                 gpu.CountCalls(fake::Operation::CreateBuffer) + skip + 1,
+                 RhiError{"fake buffer", "buffer allocation failed", {}, kind});
+    }
+
     void TestDevice::RejectNextSubmit()
     {
         RejectSubmitAfter(0);
@@ -311,6 +319,19 @@ namespace origo::rhi::test
     size_t TestDevice::GetRecordedBarrierCount() const
     {
         return m_Impl->gpu.textureBarriers.size() + m_Impl->gpu.bufferBarriers;
+    }
+
+    uint64_t TestDevice::GetRecordedBufferCopyBytes() const
+    {
+        uint64_t bytes = 0;
+        for (const auto& call : m_Impl->gpu.calls)
+        {
+            if (call.operation == fake::Operation::Copy)
+            {
+                bytes += call.value;
+            }
+        }
+        return bytes;
     }
 
     size_t TestDevice::GetDispatchAttempts() const

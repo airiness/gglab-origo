@@ -15,6 +15,7 @@
 namespace origo::viewer
 {
     struct WorkOutput;
+    class WindowCapture;
 #if ORIGO_VIEWER_PROFILING
     class ViewerProfile;
 #endif
@@ -56,6 +57,14 @@ namespace origo::viewer
                     rendergraph::ExecutionObservation* execution = nullptr,
                     rendergraph::TimingRequest* timing = nullptr);
         void Settle();
+#if ORIGO_VIEWER_CAPTURE
+        void SetCapture(WindowCapture* capture) { m_Capture = capture; }
+        // Alias the immutable CPU graph and run using the pre-enqueue owner.
+        [[nodiscard]] std::shared_ptr<const OutputSubmission> ShareGraph() const noexcept
+        {
+            return m_Last && m_Last->graph ? m_Last : nullptr;
+        }
+#endif
 #if ORIGO_VIEWER_PROFILING
         void PublishGraphs(devtools::ProfileInspection& inspection, profiling::Handle handle,
                            const render::ScenePublishReceipt& scene,
@@ -76,6 +85,9 @@ namespace origo::viewer
         rhi::Swapchain& m_Swapchain;
         app::WindowSubmission m_Submission;
         Report m_Report;
+#if ORIGO_VIEWER_CAPTURE
+        WindowCapture* m_Capture = nullptr;
+#endif
         std::optional<render::SceneColor> m_Color;
         std::shared_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;

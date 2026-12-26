@@ -48,7 +48,7 @@ namespace
         auto result = [&]
         {
             rhi::test::AllocationCounter counter(backend, submitted + 1, counts);
-            return submit();
+            return Take(submit());
         }();
         std::cout << label << " allocations before enqueue: " << counts.beforeEnqueue
                   << ", after enqueue: " << counts.afterEnqueue << '\n';
@@ -56,7 +56,60 @@ namespace
                 "Measurement did not span a successful submission");
         Require(counts.afterEnqueue == 0,
                 "Scene submission must not allocate after successful enqueue");
-        return Take(std::move(result));
+        return result;
+    }
+
+    void CheckCaptureHandoff(rhi::test::TestDevice& backend, SceneSession& session,
+                             SceneViewDesc view, GeometryWorkRequest work)
+    {
+        using Target = WorkCaptureTarget;
+        using Ticket = rendergraph::CaptureReadback;
+        constexpr size_t kSlots = 2;
+        rendergraph::CapturePool pool(backend.GetDevice(),
+                                      {kSlots, kSlots * sizeof(SceneAbi::WorkCounts)});
+        const auto submit = [&](const char* label, Target target)
+        {
+            const SceneViewRequest request{.view = view,
+                                           .geometryWork = work,
+                                           .workCapture = WorkCaptureRequest{target, pool, true}};
+            const auto sequence = session.GetState().sequence;
+            auto frame =
+                MeasureHandoff(backend, label, [&] { return session.SubmitView(request); });
+            Require(frame.publication.sequence == sequence + 1 &&
+                        frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted,
+                    "Capture changed the submission");
+            backend.Complete(frame.publication.point);
+            Require(session.Poll().geometryWork.size() == 1, "Missing Work delivery");
+            return std::move(frame.workCapture);
+        };
+        auto first = submit("Single capture", Target::CountsBeforeFinalize);
+        auto& single = std::get<Ticket>(first);
+        Require(single.GetPoint() &&
+                    single.GetPoint()->GetValue() == backend.GetLastSubmittedValue() &&
+                    single.GetCapture().position == rendergraph::PassBoundary::Before,
+                "Single ticket lost its point or capture");
+        // A completed but still held ticket leaves only one slot for a two-copy request.
+        const auto denied = submit("Capture fallback", Target::CountsAroundAppend);
+        const auto& error = std::get<rendergraph::CaptureDiagnostic>(denied);
+        Require(error.code == rendergraph::CaptureErrorCode::BudgetExceeded && error.busy &&
+                    error.request == 1,
+                "Partial reservation did not fall back");
+        single.Discard();
+        auto next = submit("Paired capture", Target::CountsAroundAppend);
+        auto& pair = std::get<WorkCapturePair>(next);
+        for (auto* ticket : {&pair.before, &pair.after})
+        {
+            Require(ticket->GetPoint() &&
+                        ticket->GetPoint()->GetValue() == backend.GetLastSubmittedValue() &&
+                        ticket->GetCapture().position == (ticket == &pair.before
+                                                              ? rendergraph::PassBoundary::Before
+                                                              : rendergraph::PassBoundary::After),
+                    "Paired ticket lost its point or capture");
+            ticket->Discard();
+        }
+        const auto reused = submit("Reused capture pair", Target::CountsAroundAppend);
+        Require(std::holds_alternative<WorkCapturePair>(reused),
+                "Discarded tickets still occupied the capture pool");
     }
 
     void CheckCandidateFailures(rhi::test::TestDevice& backend, SceneSession& session,
@@ -256,7 +309,12 @@ namespace
         {
             CheckCandidateFailures(backend, *session, request);
             CheckPublication(backend, *session, request, geometry, material);
+            CheckCaptureHandoff(backend, *session, request.view, *request.geometryWork);
             CheckCandidateFailures(backend, *session, request);
+        }
+        if (detailed)
+        {
+            request.bindingInputs = requests.front();
         }
         std::cout << "Work bytes=" << workBytes << " detailed=" << detailed
                   << " record=" << options.record << " Poll OOM bytes=" << failBytes << '\n';
@@ -271,6 +329,10 @@ namespace
                         : session->SubmitView(request);
         };
         const auto observed = MeasureHandoff(backend, "Mixed", submit).publication;
+        Require(detailed ? std::holds_alternative<std::shared_ptr<const SceneBindingInputs>>(
+                               observed.bindingInputs)
+                         : std::holds_alternative<std::monostate>(observed.bindingInputs),
+                "Only the requested publications should retain binding inputs");
         Require(observed.sequence == sequence + 1 &&
                     observed.probeStatus == SceneProbeStatus::Submitted &&
                     observed.point.GetValue() == backend.GetLastSubmittedValue(),
@@ -331,6 +393,9 @@ namespace
                     Take(retry.probes.front().value).geometry == geometry &&
                     retry.probes.front().publication.sequence == observed.sequence &&
                     retry.geometryWork.front().publication.sequence == observed.sequence &&
+                    retry.probes.front().publication.bindingInputs == observed.bindingInputs &&
+                    retry.geometryWork.front().publication.bindingInputs ==
+                        observed.bindingInputs &&
                     !retry.settlement.diagnostic && !retry.settlement.probesPending &&
                     !retry.settlement.geometryWorkPending,
                 "Retry did not return both original observations");
@@ -381,6 +446,9 @@ namespace
 int main(int argc, char** argv)
 {
     std::cout << std::unitbuf;
+#if defined(_ITERATOR_DEBUG_LEVEL)
+    std::cout << "_ITERATOR_DEBUG_LEVEL=" << _ITERATOR_DEBUG_LEVEL << '\n';
+#endif
     Require(argc == 3, "Expected scene and test shader directories");
     const std::filesystem::path directory(argv[1]);
     test::SceneShaderFixture fixture(directory);

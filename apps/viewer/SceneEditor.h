@@ -22,7 +22,8 @@ namespace origo::viewer
         // A selection change can require a new probe even without an edit.
         [[nodiscard]] bool Draw();
         [[nodiscard]] bool HasEdit() const { return m_Edit.has_value(); }
-        [[nodiscard]] bool Apply(std::optional<uint32_t>& probeSection);
+        [[nodiscard]] bool Apply(std::optional<uint32_t>& probeSection,
+                                 std::optional<render::SceneOverrideEdit>* accepted = nullptr);
 
     private:
         struct SectionMaterial

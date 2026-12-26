@@ -8,13 +8,27 @@
 #include "../WindowDiagnostics.h"
 #include "../WindowOutput.h"
 #include "../WindowSchedule.h"
+#if ORIGO_VIEWER_LIVE
+#include "../LiveWork.h"
+#endif
+#if ORIGO_VIEWER_CAPTURE
+#include "../WindowCapture.h"
+#include "../SceneEvidence.h"
+#ifdef ORIGO_TEST_SNAPSHOT_IO
+#include <origo/capture/Package.h>
+#endif
+#endif
 #if ORIGO_VIEWER_PROFILING
 #include "../ViewerProfile.h"
+#include "../WindowProfile.h"
 #include "../WindowTiming.h"
 #include <origo/app/GraphProfile.h>
+#include <imgui.h>
+#include <nlohmann/json.hpp>
 #endif
 
 #include <origo/core/Bytes.h>
+#include <origo/core/Platform.h>
 #include <origo/core/Require.h>
 #include <origo/rhi/test/AllocationCounter.h>
 #include <origo/rhi/test/TestDevice.h>
@@ -22,8 +36,11 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace origo::viewer
@@ -240,10 +257,11 @@ namespace origo::viewer
         {
         public:
             explicit ObservationSequence(const render::SceneShaderArtifacts& shaders,
-                                         WorkHistory::Validate validate = nullptr)
-                : session(Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
-                                                            kViewerGeometryStorageBytes,
-                                                            WorkOptions{request}.Budget()))),
+                                         WorkHistory::Validate validate = nullptr,
+                                         std::optional<uint64_t> budget = {})
+                : session(Take(render::SceneSession::Create(
+                      device, scene.GetScene(), shaders, kViewerGeometryStorageBytes,
+                      WorkOptions{request, budget}.Budget()))),
                   history(queue, false, validate)
             {
             }
@@ -283,9 +301,27 @@ namespace origo::viewer
                     timing = profile->Timing();
                 }
 #endif
+#if ORIGO_VIEWER_CAPTURE
+                if (capture)
+                {
+                    capture->Begin(execution, outputExecution);
+                }
+#endif
                 auto frame = Take(session->SubmitView(
                     {.view = view, .includeGraphDiagnostics = true, .geometryWork = request},
                     execution));
+#if ORIGO_VIEWER_CAPTURE
+                if (capture)
+                {
+                    const auto& graph =
+                        std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                            frame.publication.graphDiagnostics);
+                    const auto owners = graph.use_count();
+                    capture->Submitted(frame, *execution);
+                    Require(owners > 0 && graph.use_count() == owners,
+                            "history retained the scene graph");
+                }
+#endif
 #if ORIGO_VIEWER_PROFILING
                 if (profile)
                 {
@@ -392,6 +428,7 @@ namespace origo::viewer
             std::unique_ptr<render::SceneSession> session;
             render::ScenePollResult observations = session->CreatePollBuffer();
             WorkHistory history;
+            WindowCapture* capture = nullptr;
 #if ORIGO_VIEWER_PROFILING
             std::unique_ptr<ViewerProfile> profile;
             std::optional<devtools::ProfileInspection> inspection;
@@ -432,6 +469,840 @@ namespace origo::viewer
                     core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
             }
         };
+
+#if ORIGO_VIEWER_CAPTURE
+        void CheckWorkCaptureCancellation(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            auto& session = *run.session;
+            auto& gpu = run.fixture;
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            rendergraph::CapturePool pool(run.device, WindowCapture::kResourceBudget);
+            const render::WorkCaptureRequest copy{render::WorkCaptureTarget::CountsAroundAppend,
+                                                  pool, true};
+            const render::GeometryWorkRequest detailed{
+                .inspection = render::GeometryWorkInspection::Detailed};
+            const auto begins = gpu.GetBeginAttempts();
+            for (const auto work : {std::optional<render::GeometryWorkRequest>{},
+                                    std::optional{render::GeometryWorkRequest{}}})
+            {
+                const auto invalid =
+                    session.SubmitView({.view = view, .geometryWork = work, .workCapture = copy});
+                Require(std::get<render::SceneSessionError>(invalid).kind ==
+                                render::SceneSessionErrorKind::InvalidWork &&
+                            gpu.GetBeginAttempts() == begins,
+                        "conditional copy requires a Detailed request");
+            }
+            // Once the list is acquired, an error must cancel the batch. Neither a
+            // second recording nor the provisional observation may be published.
+            const render::SceneViewRequest request{
+                .view = view, .geometryWork = detailed, .workCapture = copy};
+            gpu.FailNextEnd();
+            const auto failed = session.SubmitView(request);
+            Require(std::get<render::SceneSessionError>(failed).kind ==
+                            render::SceneSessionErrorKind::InvalidWork &&
+                        gpu.GetBeginAttempts() == begins + 1 && !gpu.GetSubmitAttempts() &&
+                        !session.GetState().sequence &&
+                        !session.InspectGeometryWork(view, detailed).outstandingGroups,
+                    "recording failure caused a fallback or leaked a Work group");
+            const auto allocated = gpu.GetReadbackIds().size();
+            {
+                auto frame = Take(session.SubmitView(request));
+                const auto reads = gpu.GetReadbackIds().subspan(allocated);
+                Require(
+                    frame.publication.sequence == 1 && frame.publication.uploadBytes &&
+                        frame.geometryWorkStatus == Status::Submitted && reads.size() == 6 &&
+                        std::holds_alternative<render::WorkCapturePair>(frame.workCapture),
+                    "fresh attempt lost the frozen edits or failed to reuse the cancelled slot");
+                gpu.SetReadbackBytes(reads[4], core::Bytes(std::array{0u, 0u, 1u, 0u}));
+                gpu.Complete(frame.publication.point);
+                const auto results = session.Poll();
+                Require(results.geometryWork.size() == 1 &&
+                            GetWorkDetails(results.geometryWork.front()),
+                        "wrong delivery after capture cancellation");
+            }
+            Require(session.Close().canDestroy && !gpu.HasBackendViolations(),
+                    "cancelled capture retained GPU state");
+        }
+
+        void CheckCommandSelection(const render::SceneShaderArtifacts& shaders)
+        {
+            using Diagnostics = render::SceneGraphDiagnostics;
+            ObservationSequence run(shaders);
+            auto& gpu = run.fixture;
+            auto& session = *run.session;
+            WindowCapture recorder(run.queue);
+            run.history.SetCapture(&recorder);
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            {
+                auto warm = Take(session.SubmitView({.view = view}));
+                gpu.Complete(warm.publication.point);
+            }
+            run.Poll();
+            std::shared_ptr<const Diagnostics> baseline;
+            const auto sample = [&](uint32_t capacity, uint32_t section)
+            {
+                render::SceneExecution* execution = nullptr;
+                rendergraph::ExecutionObservation* output = nullptr;
+                recorder.Begin(execution, output);
+                const render::GeometryWorkRequest stats{.capacity = capacity};
+                const auto start = gpu.GetReadbackIds().size();
+                auto frame = Take(session.SubmitView(
+                    {.view = view,
+                     .includeGraphDiagnostics = true,
+                     .geometryWork = stats,
+                     .bindingInputs =
+                         render::SceneSection{run.scene.GetInstances()[1].id, section}},
+                    execution));
+                const auto& receipt = frame.publication;
+                const auto* row = recorder.Submitted(frame, *execution);
+                recorder.Skipped(receipt, rhi::AcquireStatus::NotReady);
+                run.history.Track(frame, view, stats);
+                const auto& data =
+                    std::get<std::shared_ptr<const Diagnostics>>(receipt.graphDiagnostics);
+                if (!baseline)
+                {
+                    baseline = data;
+                }
+                const auto sameAccess = [](const auto& a, const auto& b)
+                { return a.input == b.input && a.output == b.output && a.mode == b.mode; };
+                const auto samePass = [&](const auto& a, const auto& b)
+                {
+                    return a.name == b.name && a.kind == b.kind &&
+                           std::ranges::equal(a.accesses, b.accesses, sameAccess);
+                };
+                const auto sameCommand = [](const auto& a, const auto& b)
+                {
+                    using Groups = std::array<uint32_t, 3>;
+                    if (a.name != b.name || a.pass != b.pass || a.accesses != b.accesses ||
+                        a.arguments.index() != b.arguments.index())
+                    {
+                        return false;
+                    }
+                    if (const auto* dispatch = std::get_if<Groups>(&a.arguments))
+                    {
+                        return *dispatch == std::get<Groups>(b.arguments);
+                    }
+                    const auto& x = std::get<rhi::DrawArguments>(a.arguments);
+                    const auto& y = std::get<rhi::DrawArguments>(b.arguments);
+                    return x.firstVertex == y.firstVertex && x.vertexCount == y.vertexCount &&
+                           x.firstInstance == y.firstInstance && x.instanceCount == y.instanceCount;
+                };
+                Require(
+                    data->graph.resources.size() == baseline->graph.resources.size() &&
+                        std::ranges::equal(data->graph.passes, baseline->graph.passes, samePass) &&
+                        std::ranges::equal(data->run.commands, baseline->run.commands, sameCommand),
+                    "command control changed graph topology, dispatch groups or draws");
+                const auto* scene = row ? recorder.History().Scene(row->primary.id) : nullptr;
+                Require(!receipt.uploadBytes && scene &&
+                            scene->commands == capture::Delivery::Available && scene->work &&
+                            scene->draw && scene->section &&
+                            scene->work->finalize.capacity == capacity &&
+                            scene->work->finalize.groups == std::array{1u, 1u, 1u} &&
+                            scene->draw->instanceSlot == 1 &&
+                            scene->draw->sectionIndex == section &&
+                            scene->draw->vertexCount == 32 * 3 &&
+                            scene->draw->firstIndex == (section == 1 ? 64u : 96u) * 3,
+                        "raw Finalize capacity or equal-length cylinder cap was lost");
+
+                const auto mutate = [&](capture::CommandKey key, const char* field,
+                                        std::optional<uint32_t> replacement = {})
+                {
+                    auto partial = std::make_shared<Diagnostics>(*data);
+                    auto& inputs = partial->run.shaderInputs;
+                    const auto it = std::ranges::find(
+                        inputs, key.index, &rendergraph::RecordedShaderInputs::commandIndex);
+                    Require(it != inputs.end(), "missing recorded command");
+                    const auto value =
+                        std::ranges::find(it->fields, field, &rendergraph::RecordedPushField::name);
+                    Require(value != it->fields.end(), "missing mutation target");
+                    if (replacement)
+                    {
+                        value->value = *replacement;
+                    }
+                    else
+                    {
+                        it->fields.erase(value);
+                    }
+                    auto changed = receipt;
+                    changed.graphDiagnostics = std::shared_ptr<const Diagnostics>{partial};
+                    return ProjectScene(row->primary.id, changed, nullptr);
+                };
+                // A normal capacity change reaches Append as well as Finalize. Isolate
+                // one raw field so a projection reading Append twice cannot pass.
+                const auto finalize = scene->work->finalize.key;
+                const auto projected = mutate(finalize, "capacity", capacity + 1);
+                Require(projected.work && projected.work->append.capacity == capacity &&
+                            projected.work->finalize.capacity == capacity + 1,
+                        "Finalize was inferred from Append");
+                for (const auto& missing :
+                     {mutate(finalize, "capacity"), mutate(scene->draw->key, "firstIndex")})
+                {
+                    Require(missing.commands == capture::Delivery::Failed && !missing.work &&
+                                !missing.draw && missing.section,
+                            "inferred missing command data from related inputs");
+                }
+                const auto result = *scene;
+                const auto reads = gpu.GetReadbackIds().subspan(start);
+                Require(reads.size() == 3, "unexpected Statistics copies");
+                gpu.SetReadbackBytes(
+                    reads[2],
+                    core::Bytes(std::array{0u, 0u, static_cast<uint32_t>(receipt.sequence), 0u}));
+                gpu.Complete(receipt.point);
+                run.Poll();
+                Require(row->work == capture::Delivery::Available && !recorder.Rejected(),
+                        "command control lost Statistics");
+                return result;
+            };
+            const auto a = sample(8, 1);
+            const auto b = sample(9, 1);
+            const auto c = sample(9, 2);
+            Require(a.work->finalize.key.index == b.work->finalize.key.index &&
+                        a.draw->key.index == b.draw->key.index &&
+                        b.draw->key.index != c.draw->key.index &&
+                        b.draw->key.pass == c.draw->key.pass &&
+                        b.draw->key.program == c.draw->key.program &&
+                        b.draw->key.variant == c.draw->key.variant,
+                    "failed to distinguish commands at equal group or vertex counts");
+            Require(session.Close().canDestroy && !gpu.HasBackendViolations(),
+                    "command samples did not drain");
+            std::cout << "Finalize capacity " << a.work->finalize.capacity << " -> "
+                      << b.work->finalize.capacity << ", equal-length Draw firstIndex "
+                      << b.draw->firstIndex << " -> " << c.draw->firstIndex << '\n';
+        }
+
+        size_t CountCommands(std::string_view trace, std::string_view token)
+        {
+            size_t count = 0;
+            for (auto i = trace.find(token); i != std::string_view::npos;
+                 i = trace.find(token, i + token.size()))
+            {
+                ++count;
+            }
+            return count;
+        }
+
+        enum class SharedFault
+        {
+            None,
+            TimingRead,
+            UnknownSubmission
+        };
+
+        void CheckSharedObservation(const render::SceneShaderArtifacts& shaders, SharedFault fault)
+        {
+            using capture::Decision;
+            using capture::JobState;
+            constexpr uint64_t kDetailedBytes = 3248;
+            constexpr uint32_t kMarkers = 2; // Whole graph only.
+            ObservationSequence run(shaders, nullptr, kDetailedBytes);
+            auto& gpu = run.fixture;
+            auto& session = *run.session;
+            WindowCapture recorder(run.queue);
+            run.history.SetCapture(&recorder);
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            {
+                render::SceneExecution* warm = nullptr;
+                rendergraph::ExecutionObservation* output = nullptr;
+                recorder.Begin(warm, output);
+                auto frame = Take(session.SubmitView({.view = view}, warm));
+                const auto* row = recorder.Submitted(frame, *warm);
+                recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);
+                Require(row && row->work == capture::Delivery::NotSelected && !row->counts &&
+                            gpu.GetReadbackIds().empty(),
+                        "unselected Work became zero or pending");
+                gpu.Complete(frame.publication.point);
+            }
+            run.Poll();
+
+            rendergraph::GpuTimings timings(run.device,
+                                            {1, kMarkers, kMarkers * sizeof(uint64_t), 1});
+            rendergraph::TimingRequest timing{timings, rendergraph::TimingMode::Graph};
+            render::SceneExecution* execution = nullptr;
+            rendergraph::ExecutionObservation* output = nullptr;
+            recorder.Begin(execution, output);
+            execution->timing = &timing;
+            render::GeometryWorkRequest request{};
+            const auto offer = recorder.InspectWork(session, *execution, view, request, false);
+            auto& once = recorder.StartWork(offer.target);
+            Require(offer.target.capacity == 25 && offer.bytes == kDetailedBytes &&
+                        once.Request({offer.target, 1, kDetailedBytes}) == Decision::Granted &&
+                        once.Request({offer.target, 2, kDetailedBytes, 0,
+                                      capture::Companion::Required}) == Decision::Granted &&
+                        once.Seal(offer, 0, Decision::Granted) && once.NeedsCompanion() &&
+                        !once.RequiresCompanionForWork(),
+                    "incompatible shared readers");
+            request.inspection = render::GeometryWorkInspection::Detailed;
+            rendergraph::CapturePool pool(run.device, WindowCapture::kResourceBudget);
+            const auto before = gpu.GetObservationCounts();
+            const auto dispatches = gpu.GetDispatchAttempts();
+            const auto start = gpu.GetCommandTrace().size();
+            const auto bytes = gpu.GetRecordedBufferCopyBytes();
+            if (fault == SharedFault::UnknownSubmission)
+            {
+                // Also reserve a real copy pair. The backend has enqueued this list
+                // and classified the fault before diagnostic construction fails.
+                const auto resource =
+                    recorder.PrepareResource(render::WorkCaptureTarget::CountsAroundAppend, pool);
+                static thread_local bool attempted;
+                attempted = false;
+                gpu.FailNextSubmit(rhi::RhiErrorKind::ExecutionUnknown);
+                gpu.SetAfterSubmit(
+                    []
+                    {
+#if ORIGO_PLATFORM(WINDOWS)
+                        rhi::test::AllocationCounter::FailNextAllocation();
+                        try
+                        {
+                            const std::string diagnostic("test backend cannot confirm execution of "
+                                                         "the submitted graphics list");
+                            static_cast<void>(diagnostic);
+                        }
+                        catch (const std::bad_alloc&)
+                        {
+                            attempted = true;
+                            throw;
+                        }
+#else
+                        attempted = true;
+                        throw std::bad_alloc{};
+#endif
+                    });
+                const auto failed = session.SubmitView({.view = view,
+                                                        .includeGraphDiagnostics = true,
+                                                        .geometryWork = request,
+                                                        .workCapture = resource},
+                                                       execution);
+                static_cast<void>(rhi::test::AllocationCounter::ClearPendingFailure());
+                const auto& error = std::get<render::SceneSessionError>(failed);
+                recorder.SubmissionFailed(*execution, error.kind);
+                const auto close = session.Close();
+                const auto* cause = std::get_if<rhi::RhiError>(&error.cause);
+                Require(attempted && error.kind == render::SceneSessionErrorKind::Terminal &&
+                            cause && cause->kind == rhi::RhiErrorKind::ExecutionUnknown &&
+                            close.canDestroy && close.status == render::SceneCloseStatus::Faulted &&
+                            gpu.RetainsNativeDevice(),
+                        "diagnostic failure hid unknown execution");
+                Require(gpu.GetSubmitAttempts() == before.submissions + 1 &&
+                            gpu.GetLastSubmittedValue() == 2 &&
+                            gpu.GetRecordedBufferCopyBytes() - bytes ==
+                                kDetailedBytes + 2 * WindowCapture::kHeaderBytes &&
+                            gpu.GetObservationCounts().pageCreations == before.pageCreations + 1 &&
+                            session.GetState().sequence == 1 &&
+                            recorder.History().Usage().records == 1 && !timings.Poll() &&
+                            !timings.Pending() && !recorder.LastResource() &&
+                            gpu.GetMapAttempts() == before.maps,
+                        "uncertain submission published or mapped a provisional result");
+                Require(!once.Bound() && once.State() == capture::BatchState::Isolated &&
+                            once.Find(1)->state == JobState::Failed &&
+                            once.Find(1)->work == Decision::Unknown &&
+                            once.Find(2)->state == JobState::Failed &&
+                            once.Find(2)->work == Decision::Unknown &&
+                            once.Find(2)->companion == Decision::Unknown &&
+                            !once.Retire({gpu.GetLastSubmittedValue()}, false) &&
+                            !recorder.CanStartWork(),
+                        "unknown submission exposed or recycled a reservation");
+                std::cout
+                    << "Shared Work isolated after unknown submission and diagnostic failure\n";
+                return;
+            }
+            {
+                auto frame = Take(session.SubmitView(
+                    {.view = view, .includeGraphDiagnostics = true, .geometryWork = request},
+                    execution));
+                const auto* row = recorder.Submitted(frame, *execution);
+                recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);
+                run.history.Track(frame, view, request);
+                const auto trace = gpu.GetCommandTrace().substr(start);
+                const auto reads = gpu.GetReadbackIds();
+                const auto* graph =
+                    std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                        &frame.publication.graphDiagnostics);
+                Require(row && row->primary.source.markers == kMarkers && graph && *graph &&
+                            (*graph)->run.point &&
+                            (*graph)->run.point->GetValue() == row->primary.id.point &&
+                            once.SubmitCalls() == 1 &&
+                            gpu.GetSubmitAttempts() == before.submissions + 1 &&
+                            gpu.GetDispatchAttempts() - dispatches == 7 && reads.size() == 6 &&
+                            gpu.GetRecordedBufferCopyBytes() - bytes == kDetailedBytes &&
+                            gpu.GetObservationCounts().pageCreations == before.pageCreations + 1 &&
+                            trace.find("reset 0 ") != std::string::npos &&
+                            trace.find("1 resolve ") != std::string::npos &&
+                            CountCommands(trace, "resolve ") == 1 &&
+                            CountCommands(trace, "reset ") == 1 &&
+                            CountCommands(trace, "copy ") == reads.size(),
+                        "shared readers changed physical work or timing coverage");
+                gpu.SetReadbackBytes(reads[4], core::Bytes(std::array{0u, 0u, 2u, 0u}));
+                gpu.Complete(frame.publication.point);
+                const bool fail = fault == SharedFault::TimingRead;
+                if (fail)
+                {
+                    gpu.FailNextTimestampRead();
+                }
+                const auto delivered = timings.Poll();
+                Require(delivered && bool(delivered->error) == fail && !timings.Pending() &&
+                            !timings.Poll(),
+                        "wrong timing delivery");
+                std::optional<double> ns;
+                if (!delivered->error)
+                {
+                    ns = std::get<rhi::TimestampDelta>(delivered->Measure()).nanoseconds;
+                }
+                recorder.Timing(*delivered, ns);
+                Require(once.Other(row->primary.id, ns.has_value(), 0) &&
+                            !once.Retire({row->primary.id.point}, false),
+                        "timing consumed unread Work");
+                run.Poll();
+                Require(!recorder.Rejected() && row->work == capture::Delivery::Available &&
+                            row->primary.timing ==
+                                (fail ? capture::Delivery::Failed : capture::Delivery::Available) &&
+                            once.State() == capture::BatchState::Released && once.Items(1) &&
+                            once.Find(1)->state == JobState::Complete &&
+                            once.Find(2)->state == (fail ? JobState::Failed : JobState::Complete) &&
+                            once.Items(2).has_value() != fail &&
+                            gpu.GetObservationCounts().timestampReads ==
+                                before.timestampReads + 1 &&
+                            gpu.GetMapAttempts() == before.maps + reads.size(),
+                        "timing failure leaked into the independent reader or lost Work");
+                std::cout << "Shared Work timingFailed=" << fail
+                          << " dispatches=" << gpu.GetDispatchAttempts() - dispatches
+                          << " copies=" << reads.size()
+                          << " bytes=" << gpu.GetRecordedBufferCopyBytes() - bytes
+                          << " markers=" << row->primary.source.markers << '\n';
+            }
+            Require(session.Close().canDestroy && !gpu.HasBackendViolations(),
+                    "shared readers did not drain");
+        }
+
+        void CheckOneShot(render::SceneShaderArtifacts shaders)
+        {
+            // A terminal fault cannot depend on allocating a diagnostic string.
+            const capture::WorkTarget key{1, 2, 25, true};
+            capture::WorkObservation lost(key);
+            Require(lost.Request({key, 1, 3248, 0, capture::Companion::Required}) ==
+                            capture::Decision::Granted &&
+                        lost.Seal({key, capture::Decision::Granted, 3248}, 0,
+                                  capture::Decision::Granted),
+                    "setup for quarantine");
+            rhi::test::AllocationCounter::FailUntilCleared();
+            lost.Isolate();
+            static_cast<void>(rhi::test::AllocationCounter::ClearPendingFailure());
+            Require(lost.State() == capture::BatchState::Isolated && lost.NeedsCompanion() &&
+                        !lost.Retire({5, 5, 5}, false),
+                    "quarantine depended on diagnostics");
+
+            using capture::Companion;
+            using capture::Decision;
+            using capture::JobState;
+            using Inspection = render::GeometryWorkInspection;
+            enum class Case
+            {
+                Business,
+                Both,
+                Pair,
+                PairBusy,
+                PairReadFailure,
+                ReadFailure,
+                OverLimit,
+                Refused,
+                Shared,
+                Cancel,
+                Late,
+                Unloaded,
+                Locked,
+                Limit,
+                Busy,
+                Retry,
+                Fail,
+                ReadbackAllocation
+            };
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            for (const auto mode :
+                 {Case::Business, Case::Both, Case::Pair, Case::PairBusy, Case::PairReadFailure,
+                  Case::ReadFailure, Case::OverLimit, Case::Refused, Case::Shared, Case::Cancel,
+                  Case::Unloaded, Case::Locked, Case::Limit, Case::Busy, Case::Retry, Case::Fail,
+                  Case::Late, Case::ReadbackAllocation})
+            {
+                const bool busy = mode == Case::Busy;
+                const bool held =
+                    mode == Case::Refused || mode == Case::Shared || mode == Case::PairBusy;
+                const bool pair =
+                    mode == Case::Pair || mode == Case::PairBusy || mode == Case::PairReadFailure;
+                const bool readFailure = mode == Case::ReadFailure || mode == Case::PairReadFailure;
+                const bool captured = mode == Case::Both || mode == Case::Pair || readFailure;
+                const size_t headers = captured ? (pair ? 2u : 1u) : 0u;
+                const bool combined = captured || held || mode == Case::OverLimit;
+                const bool extra = captured || mode == Case::Shared || mode == Case::Late ||
+                                   mode == Case::Cancel || mode == Case::Retry ||
+                                   mode == Case::Fail;
+                auto programs = shaders;
+                if (mode == Case::Unloaded)
+                {
+                    programs.work->detailed.reset();
+                }
+                ObservationSequence run(programs, nullptr,
+                                        busy                  ? 3248
+                                        : mode == Case::Limit ? 3247
+                                                              : 3296);
+                auto& gpu = run.fixture;
+                auto& session = *run.session;
+                WindowCapture recorder(run.queue);
+                run.history.SetCapture(&recorder);
+                using Target = render::WorkCaptureTarget;
+                auto budget = pair ? WindowCapture::kResourceBudget
+                                   : rendergraph::CaptureBudget{1, WindowCapture::kHeaderBytes};
+                if (mode == Case::OverLimit)
+                {
+                    --budget.bytes;
+                }
+                rendergraph::CapturePool pool(run.device, budget);
+                const render::GeometryWorkRequest stats{};
+                const auto detailed =
+                    render::GeometryWorkRequest{.inspection = Inspection::Detailed};
+                // Warm resident geometry. In the pressure case the GPU is done but
+                // no Poll has taken the first Statistics group from the producer.
+                {
+                    render::SceneExecution* warm = nullptr;
+                    rendergraph::ExecutionObservation* warmOutput = nullptr;
+                    recorder.Begin(warm, warmOutput);
+                    // A completed but unread capture leaves one fewer free slot than needed.
+                    const render::WorkCaptureRequest previous{Target::CountsBeforeFinalize, pool};
+                    auto first = Take(session.SubmitView(
+                        {.view = view,
+                         .geometryWork = busy || held ? std::optional{stats} : std::nullopt,
+                         .workCapture = held ? std::optional{previous} : std::nullopt},
+                        warm));
+                    recorder.Submitted(first, *warm);
+                    recorder.Skipped(first.publication, rhi::AcquireStatus::NotReady);
+                    gpu.Complete(first.publication.point);
+                    if (busy || held)
+                    {
+                        Require(!held || std::holds_alternative<rendergraph::CaptureReadback>(
+                                             first.workCapture),
+                                "failed to occupy capture pool");
+                        run.history.Track(first, view, stats);
+                        gpu.SetReadbackBytes(gpu.GetReadbackIds()[2],
+                                             core::Bytes(std::array{0u, 0u, 1u, 0u}));
+                    }
+                    if (!busy)
+                    {
+                        run.Poll();
+                    }
+                    render::SceneExecution* execution = nullptr;
+                    rendergraph::ExecutionObservation* output = nullptr;
+                    recorder.Begin(execution, output);
+                    auto request = stats;
+                    const auto before = gpu.GetObservationCounts();
+                    const auto usage = session.InspectGeometryWork(view, detailed);
+                    const auto offer = recorder.InspectWork(session, *execution, view, stats,
+                                                            mode == Case::Locked);
+                    const auto target = offer.target;
+                    const auto expected = mode == Case::Locked     ? Decision::Locked
+                                          : mode == Case::Unloaded ? Decision::NotLoaded
+                                          : mode == Case::Limit    ? Decision::OverLimit
+                                          : busy                   ? Decision::Busy
+                                                                   : Decision::Granted;
+                    Require(offer.availability == expected &&
+                                (mode == Case::Unloaded
+                                     ? !usage.requiredBytes
+                                     : usage.requiredBytes == 3248 && target.capacity == 25) &&
+                                usage.outstandingGroups == (busy ? 1u : 0u) &&
+                                usage.outstandingBytes == (busy ? 48u : 0u),
+                            "wrong dry run");
+                    auto& once = recorder.StartWork(target);
+                    bool local = mode != Case::Business;
+#if ORIGO_VIEWER_LIVE
+                    LiveWork jobs([] {});
+                    const auto nowMs = ObservationTime();
+                    constexpr uint64_t kShortTimeoutMs = 1;
+                    nlohmann::json reply;
+                    const auto query = [&](uint64_t key)
+                    {
+                        Require(jobs.Request("job", std::array{key}, 0, ObservationTime(), reply) ==
+                                    "ok",
+                                "missing live reader");
+                        return reply.at("job");
+                    };
+                    if (mode == Case::Retry || mode == Case::Fail)
+                    {
+                        local = false;
+                        const std::array<uint64_t, 3> firstReader{1, LiveWork::kMaxTimeoutMs,
+                                                                  offer.bytes};
+                        const std::array<uint64_t, 3> earlyExpiry{2, kShortTimeoutMs, offer.bytes};
+                        Require(jobs.Request("observe", firstReader, 0, nowMs, reply) == "ok" &&
+                                    jobs.Request("observe", earlyExpiry, 0, nowMs, reply) == "ok",
+                                "could not queue live readers");
+                        jobs.Advance(nullptr, 0, true, nowMs);
+                        jobs.Attach(once, nowMs);
+                    }
+#endif
+                    if (local)
+                    {
+                        Require(once.Request({target, 1, 3248, mode == Case::Late ? 1u : 0u,
+                                              combined ? Companion::Required : Companion::None}) ==
+                                    Decision::Granted,
+                                "request");
+                    }
+                    if (mode == Case::Shared || mode == Case::Cancel || mode == Case::Late)
+                    {
+                        Require(once.Request({target, 2, 3248}) == Decision::Granted,
+                                "shared request");
+                    }
+                    if (combined)
+                    {
+                        Require(once.Check(once.Find(1)->demand, offer, 0) == Decision::Granted &&
+                                    !once.Bound(),
+                                "preflight was not provisional");
+                    }
+                    const bool upgrade = once.Seal(offer, 0, Decision::Granted);
+                    const bool allocation = mode == Case::ReadbackAllocation;
+                    Require(upgrade == (extra || combined || allocation) &&
+                                once.NeedsCompanion() == combined &&
+                                once.RequiresCompanionForWork() ==
+                                    (combined && mode != Case::Shared) &&
+                                before == gpu.GetObservationCounts(),
+                            "selection changed producer cadence");
+                    if (upgrade)
+                    {
+                        request.inspection = Inspection::Detailed;
+                    }
+                    const auto dispatches = gpu.GetDispatchAttempts();
+                    const auto copies = gpu.GetReadbackIds().size();
+                    const auto bytes = gpu.GetRecordedBufferCopyBytes();
+                    const auto trace = gpu.GetCommandTrace().size();
+                    const auto begins = gpu.GetBeginAttempts();
+                    std::optional<render::WorkCaptureRequest> resource;
+                    if (combined)
+                    {
+                        resource = recorder.PrepareResource(
+                            pair ? Target::CountsAroundAppend : Target::BucketAfterFinalize, pool);
+                    }
+                    if (allocation)
+                    {
+                        // Keep the view constants and the first Detailed copy. Fail the
+                        // compact list allocation after the reservation is already live.
+                        constexpr size_t kViewBuffers = 1;
+                        constexpr size_t kFixedReadbacks = 1;
+                        gpu.FailNextBufferCreation(kViewBuffers + kFixedReadbacks);
+                    }
+                    auto frame = Take(session.SubmitView({.view = view,
+                                                          .geometryWork = request,
+                                                          .workCapture = resource,
+                                                          .allowStatisticsFallback = upgrade},
+                                                         execution));
+                    Require(allocation
+                                ? frame.rejectedUpgrade == render::WorkAdmission::AllocationFailed
+                                : !frame.rejectedUpgrade,
+                            "unexpected Work upgrade refusal");
+                    if (combined && !captured)
+                    {
+                        const auto* error =
+                            std::get_if<rendergraph::CaptureDiagnostic>(&frame.workCapture);
+                        Require(error &&
+                                    error->code == rendergraph::CaptureErrorCode::BudgetExceeded &&
+                                    error->busy == held && error->pass && error->version &&
+                                    error->request == (pair ? 1u : 0u),
+                                "missing physical refusal");
+                    }
+                    rhi::test::AllocationCounts handoff;
+                    {
+                        rhi::test::AllocationCounter counter(
+                            gpu, frame.publication.point.GetValue(), handoff);
+                        if (upgrade)
+                        {
+                            recorder.ResolveUpgrade(frame, request);
+                        }
+                        recorder.Submitted(frame, *execution);
+                    }
+                    Require(!handoff.beforeEnqueue && !handoff.afterEnqueue, "handoff allocated");
+                    recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);
+                    run.history.Track(frame, view, request);
+                    const auto recorded = gpu.GetCommandTrace().substr(trace);
+                    const auto copyCount = CountCommands(recorded, "copy ");
+                    // The fixture lists allocations in creation order. A strict refusal
+                    // drops the six provisional Detailed buffers before recording Statistics.
+                    const auto allocated = gpu.GetReadbackIds().subspan(copies);
+                    // The first allocation for a pair survives in the pool if the second
+                    // reservation fails. Neither capture command may reach the GPU.
+                    const size_t discarded =
+                        (combined && !extra ? 6u : 0u) + (mode == Case::PairBusy) + allocation;
+                    Require(allocated.size() == discarded + (extra ? 6u : 3u) + headers,
+                            "wrong provisional allocations");
+                    const auto reads = allocated.subspan(discarded);
+                    const auto delta = gpu.GetRecordedBufferCopyBytes() - bytes;
+                    std::cout << "Work case " << static_cast<int>(mode)
+                              << " dispatches=" << gpu.GetDispatchAttempts() - dispatches
+                              << " copies=" << copyCount << " bytes=" << delta << '\n';
+                    Require(request.inspection ==
+                                    (extra ? Inspection::Detailed : Inspection::Statistics) &&
+                                frame.geometryWorkStatus == Status::Submitted &&
+                                gpu.GetSubmitAttempts() == before.submissions + 1 &&
+                                gpu.GetDispatchAttempts() - dispatches == (extra ? 7u : 3u) &&
+                                gpu.GetBeginAttempts() == begins + 1 &&
+                                gpu.GetWaitAttempts() == before.waits &&
+                                reads.size() == (extra ? 6u : 3u) + headers &&
+                                copyCount == reads.size() &&
+                                delta == (extra ? 3248u : 48u) + headers * 16u &&
+                                recorded.find("resolve ") == std::string::npos &&
+                                gpu.GetObservationCounts().pageCreations == before.pageCreations &&
+                                gpu.GetMapAttempts() == before.maps && !recorder.LastResource(),
+                            "unexpected physical work");
+                    // Zeroed fixture readbacks represent an empty visible set. Native
+                    // window checks validate all 25 entries against the scene inputs.
+                    constexpr std::array sample{17u, 13u, 4u, 1u};
+                    constexpr std::array initial{1u, 2u, 3u, 4u};
+                    if (pair && captured)
+                    {
+                        gpu.SetReadbackBytes(reads[reads.size() - headers], core::Bytes(initial));
+                    }
+                    if (readFailure)
+                    {
+                        gpu.FailReadback(reads.back(), rhi::RhiErrorKind::Backend);
+                    }
+                    else if (captured)
+                    {
+                        gpu.SetReadbackBytes(reads.back(), core::Bytes(sample));
+                    }
+                    gpu.SetReadbackBytes(reads[extra ? 4 : 2],
+                                         core::Bytes(std::array{0u, 0u, 2u, 0u}));
+                    gpu.Complete(frame.publication.point);
+                    if (mode == Case::Cancel)
+                    {
+                        Require(once.Cancel(1), "reader cancellation");
+                    }
+                    if (mode == Case::Retry || mode == Case::Fail)
+                    {
+#if ORIGO_VIEWER_LIVE
+                        // The GPU has completed. With no further frames, one reader
+                        // expires before the CPU can receive the shared group.
+                        jobs.Advance(&once, 0, false, nowMs + kShortTimeoutMs);
+                        Require(query(1).at("phase") == "submitted" &&
+                                    query(2).at("phase") == "expired" &&
+                                    !once.Retire({frame.publication.point.GetValue()}, false),
+                                "early release before stopped-window Poll");
+#endif
+                        rhi::test::AllocationCounts counts;
+                        rhi::test::AllocationCounter counter(
+                            gpu, frame.publication.point.GetValue(), counts);
+                        counter.FailNextAllocationOfSize(25 * sizeof(render::GeometryWorkItem),
+                                                         mode == Case::Retry ? 1 : 2);
+                        run.Poll();
+                        Require(!counter.RemainingFailures(), "receiver failure did not fire");
+                    }
+                    else
+                    {
+                        run.Poll();
+                    }
+                    if (busy)
+                    {
+                        Require(run.observations.geometryWork.size() == 2 &&
+                                    run.observations.geometryWork[0].publication.sequence == 1 &&
+                                    gpu.GetMapAttempts() == 6,
+                                "retained Statistics was lost");
+                    }
+                    const auto& copy = recorder.LastResource();
+                    if (mode == Case::Pair)
+                    {
+                        Require(copy && copy->target == Target::CountsAroundAppend && copy->after &&
+                                    copy->first.words == initial && copy->after->words == sample &&
+                                    copy->first.version.resource == copy->after->version.resource &&
+                                    copy->first.version.version + 1 == copy->after->version.version,
+                                "in-place versions or delivery order changed");
+                    }
+                    else
+                    {
+                        Require(copy.has_value() == (mode == Case::Both) &&
+                                    (!copy || (copy->target == Target::BucketAfterFinalize &&
+                                               copy->first.words == sample && !copy->after)),
+                                "lost capture or retained partial bytes");
+                    }
+                    if (combined)
+                    {
+                        const auto reason = held                      ? Decision::Busy
+                                            : mode == Case::OverLimit ? Decision::OverLimit
+                                            : readFailure             ? Decision::Failed
+                                                                      : Decision::Granted;
+                        Require(once.Find(1)->companion == reason && !once.NeedsCompanion(),
+                                "wrong capture result");
+                    }
+                    const auto& result = run.history.GetLatest()->result;
+#if ORIGO_VIEWER_LIVE
+                    if (mode == Case::Retry || mode == Case::Fail)
+                    {
+                        jobs.Advance(&once, 0, false, ObservationTime());
+                        const auto delivered = query(1);
+                        Require(delivered.at("phase") ==
+                                        (mode == Case::Fail ? "failed" : "complete") &&
+                                    delivered.at("submission") ==
+                                        std::to_string(once.Bound().value().submission) &&
+                                    delivered.contains("effective") == (mode == Case::Retry) &&
+                                    query(2).at("phase") == "expired" &&
+                                    !query(2).contains("effective") && !jobs.Pending() &&
+                                    once.SubmitCalls() == 1,
+                                "receiver retry changed the live job or duplicated the submission");
+                    }
+#endif
+                    Require(result.publication.sequence == 2 &&
+                                (std::holds_alternative<render::GeometryWorkFailure>(
+                                     result.value) == (mode == Case::Fail)) &&
+                                (bool(GetWorkDetails(result)) == (extra && mode != Case::Fail)) &&
+                                !run.history.PendingCount() && !recorder.Rejected() &&
+                                once.State() == capture::BatchState::Released &&
+                                once.Bound().has_value() == extra,
+                            "one-shot settlement");
+                    if (mode != Case::Business)
+                    {
+                        const auto* job = once.Find(1);
+                        Require(job &&
+                                    job->state ==
+                                        (mode == Case::Late                  ? JobState::Expired
+                                         : mode == Case::Cancel              ? JobState::Cancelled
+                                         : mode == Case::Fail || readFailure ? JobState::Failed
+                                         : mode == Case::Shared || !extra ? JobState::Rejected
+                                                                          : JobState::Complete) &&
+                                    (extra || job->work == (allocation ? Decision::AllocationFailed
+                                                                       : expected)),
+                                "wrong reader state");
+                    }
+                    if (mode == Case::Shared || mode == Case::Cancel || mode == Case::Late)
+                    {
+                        Require(once.Items(2) && !once.Items(1), "lost independent reader");
+                    }
+                    if (mode != Case::PairBusy)
+                    {
+                        Require(!session.Close().canDestroy, "recycled borrowed scene color");
+                    }
+                }
+                if (mode == Case::PairBusy)
+                {
+                    // The earlier ticket has gone out of scope. Both slots, including
+                    // the provisional one, must be reusable without a new allocation.
+                    const auto allocated = gpu.GetReadbackIds().size();
+                    const render::WorkCaptureRequest retry{Target::CountsAroundAppend, pool};
+                    auto next = Take(session.SubmitView(
+                        {.view = view, .geometryWork = stats, .workCapture = retry}));
+                    Require(std::holds_alternative<render::WorkCapturePair>(next.workCapture) &&
+                                gpu.GetReadbackIds().size() == allocated + 3,
+                            "a partially reserved pair kept its first slot");
+                    gpu.SetReadbackBytes(gpu.GetReadbackIds().back(),
+                                         core::Bytes(std::array{0u, 0u, 3u, 0u}));
+                    gpu.Complete(next.publication.point);
+                    const auto results = session.Poll();
+                    Require(results.geometryWork.size() == 1 &&
+                                std::holds_alternative<render::GeometryWorkStatistics>(
+                                    results.geometryWork.front().value),
+                            "pair reuse lost Statistics");
+                }
+                Require(session.Poll().geometryWork.empty() && session.Close().canDestroy &&
+                            !gpu.HasBackendViolations(),
+                        "leaked or repeated group");
+            }
+        }
+#endif
 
         void CheckWindowConditions()
         {
@@ -921,6 +1792,473 @@ namespace origo::viewer
                     "A batch error or unmatched group discarded the next valid observation");
         }
 
+#if ORIGO_VIEWER_CAPTURE
+        enum class SnapshotOrder
+        {
+            TimingFirst,
+            WorkFirst,
+            WorkBeforeEviction
+        };
+
+        using SnapshotPair = std::array<capture::SnapshotReader, 2>;
+
+#if ORIGO_VIEWER_LIVE && ORIGO_VIEWER_CAPTURE_IO
+        void CheckLiveSnapshots(WindowCapture& capture, capture::GraphId id)
+        {
+            LiveWork jobs([] {}, false, kCourtyardMapCapacity);
+            constexpr uint64_t kTimeoutMs = 100;
+            uint64_t now = ObservationTime();
+            uint64_t policy = 0;
+            const auto call = [&](std::string_view verb, std::initializer_list<uint64_t> args)
+            {
+                nlohmann::json reply;
+                Require(jobs.Request(verb, args, policy, now, reply) == "ok", "snapshot request");
+                return reply.at("job");
+            };
+            const auto advance = [&] { jobs.Advance(nullptr, policy, false, now, &capture); };
+            const auto used = [&] { return capture.History().Retained(); };
+            const auto freeze = [&](uint64_t key)
+            { return call("freeze", {key, kTimeoutMs, id.operation, id.submission}); };
+            freeze(1);
+            call("cancel", {1, 1});
+            advance();
+            Require(call("job", {1}).at("phase") == "cancelled" && !used().readers,
+                    "cancelled freeze retained a reader");
+            freeze(2);
+            now += kTimeoutMs;
+            advance();
+            Require(call("job", {2}).at("phase") == "expired" && !used().readers,
+                    "late freeze retained a reader");
+            freeze(3);
+            advance();
+            const auto frozen = call("job", {3});
+            const auto expiry = now + LiveWork::kRetentionMs;
+            Require(frozen.at("cutoff") == std::to_string(capture.History().Head().position) &&
+                        frozen.at("point") == std::to_string(id.point) && !used().holds &&
+                        used().readers == 1 && used().versions == 1 && jobs.DeadlineMs() == expiry,
+                    "wrong frozen version, deadline or Hold lifetime");
+            call("export", {4, kTimeoutMs, 3});
+            call("cancel", {4, 4});
+            advance();
+            Require(call("job", {4}).at("phase") == "cancelled" && !jobs.Writing(),
+                    "cancelled export started writing");
+            freeze(5);
+            call("export", {6, kTimeoutMs, 3});
+            ++policy;
+            advance();
+            ++policy;
+            advance();
+            Require(call("job", {5}).at("decision") == "locked" &&
+                        call("job", {6}).at("decision") == "locked" && !jobs.Writing() &&
+                        freeze(3) == frozen && used().readers == 1,
+                    "measurement replayed a request or replaced the old snapshot");
+            now = expiry;
+            call("export", {7, kTimeoutMs, 3});
+            advance();
+            Require(call("job", {7}).at("phase") == "expired" && !used().activeBytes &&
+                        !jobs.DeadlineMs(),
+                    "old version survived expiry");
+            freeze(3);
+            advance();
+            Require(call("job", {3}).at("id") != frozen.at("id") && used().readers == 1,
+                    "recycled a frozen identity");
+            jobs.Revoke();
+            advance();
+            Require(!used().activeBytes && !jobs.Writing(), "revocation retained a version");
+        }
+
+        void CheckLiveWriter(WindowCapture& capture, capture::GraphId id)
+        {
+            using capture::Decision;
+            std::binary_semaphore done{0};
+            std::atomic<bool> cancel{false};
+            LiveSnapshots snapshots(kCourtyardMapCapacity, [&] { done.release(); });
+            LiveSnapshots::Reference snapshot;
+            const auto now = ObservationTime();
+            const auto expiry = now + LiveWork::kRetentionMs;
+            constexpr uint64_t kFrozen = 1;
+            Require(snapshots.Freeze(capture, id.operation, id.submission, kFrozen, expiry,
+                                     snapshot) == Decision::Granted,
+                    "missing writer input");
+            // The first deadline is already due when the writer receives the immutable reader.
+            // The remaining writes receive a cancellation before the worker can stage anything.
+            for (size_t i = 0; i < LiveSnapshots::kAttempts; ++i)
+            {
+                cancel.store(i != 0);
+                const auto job = kFrozen + i + 1;
+                Require(snapshots.Start(kFrozen, job, i ? expiry : now, cancel, snapshot) ==
+                                Decision::Granted &&
+                            snapshots.Start(kFrozen, job + 1, expiry, cancel, snapshot) !=
+                                Decision::Granted &&
+                            snapshots.Writing() && done.try_acquire_for(std::chrono::seconds{2}),
+                        "writer failed to serialize transfers");
+                Require(snapshots.Poll() == (i ? Decision::Cancelled : Decision::Expired) &&
+                            !snapshots.Writing() && capture.History().Retained().readers == 1,
+                        "writer lost cancellation or kept its reader");
+            }
+            Require(snapshots.Start(kFrozen, kFrozen + LiveSnapshots::kAttempts + 1, expiry, cancel,
+                                    snapshot) == Decision::OverLimit &&
+                        !snapshots.Expire(expiry) && !capture.History().Retained().activeBytes,
+                    "export budget or last reader was not settled");
+        }
+#endif
+
+        SnapshotPair CheckSnapshotOrder(const render::SceneShaderArtifacts& shaders,
+                                        SnapshotOrder order)
+        {
+            ObservationSequence run(shaders);
+            constexpr uint32_t kOneVisible = 1;
+            WindowCapture capture(run.queue, kOneVisible);
+            run.capture = &capture;
+            run.history.SetCapture(&capture);
+            run.output.SetCapture(&capture);
+#if ORIGO_VIEWER_PROFILING
+            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph",
+                                                          0, ViewerProfile::kDefaultBudget,
+                                                          kOneVisible, &capture);
+#endif
+            const auto sync = [&]
+            {
+#if ORIGO_VIEWER_PROFILING
+                capture.SyncProfile(run.profile->Records());
+#endif
+            };
+            const auto gpu = [&]
+            {
+#if ORIGO_VIEWER_PROFILING
+                run.profile->CollectGpu();
+#endif
+                sync();
+            };
+            const auto work = [&]
+            {
+                run.session->PollInto(run.observations);
+                Require(run.observations.geometryWork.size() == 1,
+                        "expected one ready Work result");
+#if ORIGO_VIEWER_PROFILING
+                run.profile->Receive(run.observations);
+#endif
+                DispatchObservations(std::move(run.observations), &run.history,
+                                     [](auto&&) { throw std::runtime_error("unexpected probe"); });
+                sync();
+            };
+            const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted, true);
+            sync();
+            const auto& history = capture.History();
+            std::array<capture::IndexedEvidence, 1> rows{};
+            Require(history.Browse({history.Head()}, rows).written == 1,
+                    "missing skipped execution");
+            const auto id = rows[0].submission.primary.id;
+#if ORIGO_VIEWER_LIVE && ORIGO_VIEWER_CAPTURE_IO
+            if (order == SnapshotOrder::TimingFirst)
+            {
+                CheckLiveSnapshots(capture, id);
+                CheckLiveWriter(capture, id);
+            }
+#endif
+            const auto held = capture.Hold(id, {0, 8});
+            Require(held && id.point == a.receipt.point.GetValue(), "wrong retained submission");
+            run.fixture.Complete(a.receipt.point);
+            if (order == SnapshotOrder::WorkFirst)
+            {
+                work();
+            }
+            else
+            {
+                gpu();
+            }
+            auto first = capture.Freeze(held.key);
+            Require(first && first->row.submission.skipped == capture::AcquireSkip::NotReady &&
+                        !first->row.submission.output,
+                    "first snapshot invented an output");
+            const auto initial = first->row.submission;
+            if (order == SnapshotOrder::WorkBeforeEviction)
+            {
+                work();
+            }
+            const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted);
+            sync();
+            Require(!history.Find(id) && history.Tracked(id), "Hold pinned the live slot");
+            if (order == SnapshotOrder::TimingFirst)
+            {
+                work();
+            }
+            if (order == SnapshotOrder::WorkFirst)
+            {
+                gpu();
+            }
+            auto second = capture.Freeze(held.key);
+            Require(second && first->cutoff < second->cutoff && initial == first->row.submission &&
+                        initial.counts.has_value() == (order == SnapshotOrder::WorkFirst) &&
+                        second->row.submission.primary.id == id && !second->row.submission.output &&
+                        second->row.submission.skipped == capture::AcquireSkip::NotReady &&
+                        second->row.submission.counts == capture::WorkCounts{25, 0} &&
+                        second->row.payload == capture::PayloadState::Available &&
+                        second->items.empty() && capture.Release(held.key) && !history.Tracked(id),
+                    "late delivery crossed versions");
+#if ORIGO_VIEWER_PROFILING
+            Require(initial.primary.nanoseconds.has_value() ==
+                            (order != SnapshotOrder::WorkFirst) &&
+                        second->row.submission.primary.nanoseconds && first->row.profile &&
+                        second->row.profile == first->row.profile &&
+                        second->profileCutoff >= first->profileCutoff,
+                    "missing held timing or summary");
+#else
+            Require(!initial.primary.nanoseconds && !second->row.submission.primary.nanoseconds &&
+                        !first->row.profile && !second->row.profile,
+                    "invented a profile");
+#endif
+            run.fixture.Complete(*b.output.point);
+            run.Poll();
+            sync();
+            size_t settled = 0;
+            capture.Drain([&](const auto&) { ++settled; });
+            Require(settled == 2 && !capture.Rejected() && run.session->Close().canDestroy &&
+                        !run.fixture.HasBackendViolations(),
+                    "snapshot changed settlement");
+            return {std::move(first), std::move(second)};
+        }
+
+        void CheckSnapshots(const render::SceneShaderArtifacts& shaders,
+                            [[maybe_unused]] const char* destination)
+        {
+            for (auto order : {SnapshotOrder::TimingFirst, SnapshotOrder::WorkFirst,
+                               SnapshotOrder::WorkBeforeEviction})
+            {
+                auto pair = CheckSnapshotOrder(shaders, order);
+                Require(pair[0]->row.submission.primary.id == pair[1]->row.submission.primary.id,
+                        "snapshot depended on a closed host");
+#ifdef ORIGO_TEST_SNAPSHOT_IO
+                if (destination)
+                {
+                    const std::filesystem::path root(destination);
+                    const auto scenario = order == SnapshotOrder::TimingFirst ? "timing"
+                                          : order == SnapshotOrder::WorkFirst ? "work"
+                                                                              : "early";
+                    for (size_t i = 0; i < pair.size(); ++i)
+                    {
+                        const auto directory = root / (std::string(scenario) + (i ? "-b" : "-a"));
+                        const auto staged =
+                            capture::StagedPackage::StageSnapshot(*pair[i], directory);
+                        staged.Publish();
+                    }
+                }
+#endif
+            }
+        }
+
+        void CheckSubmissionEvidence(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            WindowCapture evidence(run.queue);
+            run.capture = &evidence;
+            run.history.SetCapture(&evidence);
+            run.output.SetCapture(&evidence);
+#if ORIGO_VIEWER_PROFILING
+            // Evict A before its final timing delivery. That delivery retires its history slot.
+            constexpr uint32_t kVisible = 1;
+            run.profile =
+                std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "graph", 0,
+                                                ViewerProfile::kDefaultBudget, kVisible, &evidence);
+#endif
+            const auto a = run.Submit(CourtyardShot::Overview, Status::Submitted);
+#if ORIGO_VIEWER_PROFILING
+            auto& source = run.profile->Records();
+            evidence.SyncProfile(source);
+            const auto sampleA = *source.Find(source.At(0));
+#endif
+            const auto b = run.Submit(CourtyardShot::Reverse, Status::Submitted, true);
+            Require(a.receipt.revision == b.receipt.revision &&
+                        a.view.worldToView != b.view.worldToView,
+                    "expected two different views");
+            run.fixture.Complete(a.receipt.point);
+            const auto blocked = run.session->SubmitView({.view = b.view});
+            const auto* retry = std::get_if<render::SceneSessionError>(&blocked);
+            Require(retry && retry->kind == render::SceneSessionErrorKind::Retry,
+                    "color reused while output was reading it");
+            run.fixture.Complete(*a.output.point);
+#if ORIGO_VIEWER_PROFILING
+            evidence.SyncProfile(source);
+            run.profile->Select("off");
+#endif
+            // C starts after recording stops while both earlier Work groups remain outstanding.
+            constexpr size_t kAmber = 4;
+            Require(run.scene.Select(run.scene.GetInstances()[kAmber].id) &&
+                        !run.scene.SetSelectedRasterEnabled(false),
+                    "edit C");
+            auto view =
+                OrbitCamera::ForCourtyardShot(CourtyardShot::Reverse).GetView(kCourtyardShotExtent);
+            render::SceneExecution* scene = nullptr;
+            rendergraph::ExecutionObservation* output = nullptr;
+            evidence.Begin(scene, output);
+            auto frame =
+                Take(run.session->SubmitView({.view = view, .geometryWork = run.request}, scene));
+            Require(frame.geometryWorkStatus == Status::BudgetFull &&
+                        frame.publication.revision > b.receipt.revision &&
+                        frame.color.GetContentRevision() != a.output.colorRevision &&
+                        evidence.History().Usage().records == 2,
+                    "expected edited C");
+            evidence.Submitted(frame, *scene);
+            WindowOutput finalOutput(run.device, run.swapchain);
+            finalOutput.SetCapture(&evidence);
+            run.fixture.FailNextPresent();
+            bool failed = false;
+            try
+            {
+                finalOutput.Render(*run.session, std::move(frame), false, nullptr, nullptr, nullptr,
+                                   output);
+            }
+            catch (const std::runtime_error& error)
+            {
+                failed =
+                    std::string_view(error.what()).find("fake present") != std::string_view::npos;
+            }
+            Require(failed && finalOutput.GetLastSubmission(), "expected submitted output C");
+            const auto& c = *finalOutput.GetLastSubmission();
+            run.fixture.Complete(c.point);
+            run.session->PollInto(run.observations);
+            auto& work = run.observations.geometryWork;
+            Require(work.size() == 2, "expected two delayed results");
+            if (work.front().publication.sequence == a.receipt.sequence)
+            {
+                std::swap(work.front(), work.back());
+            }
+#if ORIGO_VIEWER_PROFILING
+            run.profile->Collect(run.observations);
+#endif
+            DispatchObservations(std::move(run.observations), &run.history,
+                                 [](auto&&) { throw std::runtime_error("unexpected probe"); });
+            std::vector<WindowCapture::Record> rows;
+            evidence.Drain([&](const auto& row) { rows.push_back(row); });
+            Require(rows.size() == 3 && !evidence.Rejected() && run.session->Close().canDestroy &&
+                        !run.history.PendingCount() && !run.fixture.HasBackendViolations(),
+                    "lost or duplicated submission evidence");
+            std::array<capture::IndexedEvidence, 3> indexed{};
+            const auto& index = evidence.History();
+#if ORIGO_VIEWER_PROFILING
+            const auto delivered = index.Head();
+            evidence.SyncProfile(source);
+            evidence.SyncProfile(source);
+            Require(delivered == index.Head() && !index.Usage().profileGaps && !evidence.Rejected(),
+                    "source replay duplicated deliveries");
+#endif
+            const auto page = index.Browse({index.Head()}, indexed);
+            Require(page.written == rows.size() && !page.more && !index.Usage().rejected,
+                    "draining in-flight records lost the rolling history");
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                Require(indexed[i].submission == rows[i],
+                        "indexed submission differs from original");
+            }
+            const auto& first = rows[0];
+            const auto& skipped = rows[1];
+            const auto& last = rows[2];
+            Require(index.ReadWork(first.primary.id, 0, {}) == 0 &&
+                        index.ReadWork(skipped.primary.id, 0, {}) == 0 &&
+                        !index.ReadWork(last.primary.id, 0, {}),
+                    "empty Work confused with missing Work");
+            Require(first.publication == capture::Publication{a.receipt.sceneId, a.receipt.sequence,
+                                                              a.receipt.revision} &&
+                        skipped.publication == capture::Publication{b.receipt.sceneId,
+                                                                    b.receipt.sequence,
+                                                                    b.receipt.revision} &&
+                        last.publication && last.publication->revision > b.receipt.revision &&
+                        first.primary.id.run == skipped.primary.id.run &&
+                        last.primary.id.run == first.primary.id.run &&
+                        first.primary.id.operation < skipped.primary.id.operation &&
+                        skipped.primary.id.operation < last.primary.id.operation &&
+                        first.primary.id.point == a.receipt.point.GetValue() && first.output &&
+                        first.output->id.point == a.output.point->GetValue() &&
+                        first.presentation == capture::Presentation::Presented && first.counts &&
+                        first.counts->requested == 25 &&
+                        skipped.primary.id.point == b.receipt.point.GetValue() &&
+                        skipped.colorRevision == b.output.colorRevision && !skipped.output &&
+                        skipped.skipped == capture::AcquireSkip::NotReady && skipped.counts &&
+                        skipped.counts->requested == 25 && last.output &&
+                        last.output->id.point == c.point.GetValue() &&
+                        last.presentation == capture::Presentation::Failed && !last.counts &&
+                        last.work == capture::Delivery::BudgetFull && !last.primary.nanoseconds,
+                    "submission cross-linked a different view, Work or presentation");
+#if ORIGO_VIEWER_PROFILING
+            Require(first.primary.nanoseconds && first.output->nanoseconds &&
+                        skipped.primary.nanoseconds && !run.profile->Pending(),
+                    "stopping the profiler dropped late timings");
+            Require(!indexed[0].profile && indexed[1].profile && !indexed[2].profile,
+                    "profile eviction destroyed or misattributed evidence");
+            // Read two publications under a single cutoff, then overflow the change ring.
+            const auto old = source.Head();
+            const auto runId = old.run;
+            const auto generation = old.generation + 1;
+            constexpr profiling::HistoryBudget budget{5, 2, 0, 2, 1024 * 1024, 0, 1024};
+            profiling::History replacement(runId, generation, budget);
+            evidence.SyncProfile(replacement);
+            Require(evidence.LastProfileGap().after == old &&
+                        evidence.LastProfileGap().through == replacement.Head() &&
+                        !index.Find(skipped.primary.id)->profile,
+                    "generation change retained stale links");
+            auto publish = [&](profiling::Sample sample)
+            {
+                sample.key.dictionary = generation;
+                Require(replacement.Append(sample).has_value(), "source publication failed");
+            };
+            publish(sampleA);
+            publish(*source.Find(source.At(0)));
+            evidence.SyncProfile(replacement);
+            const auto projected = replacement.Head();
+            const auto one = index.Find(first.primary.id)->profile;
+            const auto two = index.Find(skipped.primary.id)->profile;
+            Require(one && two && !one->recovered && !two->recovered && one->position == 1 &&
+                        two->position == 2 && one->generation == generation &&
+                        two->generation == generation && one->draws == sampleA.draws &&
+                        one->triangles == sampleA.triangles,
+                    "page cutoff used as publication position");
+            profiling::Sample attempt{};
+            attempt.key = {runId, generation, last.primary.id.operation};
+            for (size_t i = 0; i < 3; ++i)
+            {
+                ++attempt.key.operation;
+                publish(attempt);
+            }
+            evidence.SyncProfile(replacement);
+            const auto recovered = index.Head();
+            evidence.SyncProfile(replacement);
+            const auto link = index.Find(first.primary.id)->profile;
+            Require(index.Head() == recovered && link && link->recovered &&
+                        link->position == replacement.Head().position &&
+                        index.Find(first.primary.id)->submission == first &&
+                        index.Usage().profileGaps == 2 && !evidence.Rejected() &&
+                        evidence.LastProfileGap().after == projected &&
+                        evidence.LastProfileGap().through == replacement.Head(),
+                    "missing recovery cutoff or lost capture delivery");
+            profiling::History foreign(runId + 1, generation, budget);
+            evidence.SyncProfile(foreign);
+            Require(index.Head() == recovered && evidence.Rejected() == 1,
+                    "foreign source accepted");
+            ++attempt.key.operation;
+            publish(attempt);
+            evidence.SyncProfile(replacement);
+            Require(index.Usage().profileGaps == 2 && !index.Find(first.primary.id)->profile &&
+                        index.Find(skipped.primary.id)->profile && evidence.Rejected() == 1,
+                    "source did not resume from the recovery cutoff");
+            profiling::History conflict(runId, generation + 1, budget);
+            auto incompatible = sampleA;
+            ++incompatible.sceneGraph.id.submission;
+            incompatible.key.dictionary = generation + 1;
+            Require(conflict.Append(incompatible).has_value(), "failed to construct conflict");
+            evidence.SyncProfile(conflict);
+            Require(evidence.Rejected() == 2 && !index.Find(first.primary.id)->profile &&
+                        index.Find(first.primary.id)->submission == first &&
+                        evidence.LastProfileGap().through == conflict.Head(),
+                    "conflicting submission acquired a link or overwrote capture");
+#else
+            Require(!indexed[0].profile && !indexed[1].profile && !indexed[2].profile &&
+                        !first.primary.nanoseconds && !first.output->nanoseconds &&
+                        !skipped.primary.nanoseconds,
+                    "invented timing without profiling");
+#endif
+        }
+#endif
+
         void CheckDeferredObservations(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
@@ -1046,6 +2384,78 @@ namespace origo::viewer
         }
 
 #if ORIGO_VIEWER_PROFILING
+        void CheckMeasurementReaders()
+        {
+            // Use the window writer's dictionary and the default measurement size.
+            namespace p = profiling;
+            constexpr size_t kMembers = 300;
+            constexpr size_t kStorageBytes = 16 * 1024 * 1024;
+            OffscreenProfile writer("profile");
+            const auto dictionary = writer.Definitions();
+            const auto bytes =
+                sizeof(p::Snapshot) + dictionary.size_bytes() + kMembers * sizeof(p::Sample);
+            for (size_t copies : {1u, 2u})
+            {
+                for (size_t shortfall : {0u, 1u})
+                {
+                    const auto limit = copies * bytes - shortfall;
+                    p::HistoryBudget budget{kMembers,
+                                            0,
+                                            0,
+                                            kMembers,
+                                            kStorageBytes,
+                                            limit,
+                                            kMembers * p::Sample::kMaxRecords};
+                    p::History history(writer.Run(), 1, budget, dictionary);
+                    std::array<p::Handle, kMembers> handles{};
+                    for (size_t i = 0; i < kMembers; ++i)
+                    {
+                        p::Sample sample;
+                        sample.key = {writer.Run(), 1, i + 1};
+                        sample.attempt = p::Attempt::Submitted;
+                        sample.sequence = i + 1;
+                        handles[i] = history.Append(sample).value();
+                    }
+                    auto first = history.Freeze(handles);
+                    Require(first.required == bytes, "incorrect measurement charge");
+                    if (limit < bytes)
+                    {
+                        Require(!first.data && first.refusal == p::Refusal::TooLarge &&
+                                    history.SnapshotBytesAvailable() == limit,
+                                "a single reader exceeded its budget");
+                        continue;
+                    }
+                    auto shared = first.data;
+                    Require(shared && shared->members.size() == kMembers &&
+                                history.SnapshotBytesAvailable() == limit - bytes,
+                            "sharing duplicated the measurement");
+                    first.data.reset();
+                    auto second = history.Freeze(handles);
+                    if (limit < 2 * bytes)
+                    {
+                        Require(!second.data && second.refusal == p::Refusal::Busy &&
+                                    history.SnapshotBytesAvailable() == limit - bytes,
+                                "a shared measurement lost its reservation");
+                    }
+                    else
+                    {
+                        Require(second.data && second.data != shared &&
+                                    second.data->members.size() == kMembers &&
+                                    !history.SnapshotBytesAvailable(),
+                                "two freezes must charge two measurements");
+                    }
+                    second.data.reset();
+                    Require(history.SnapshotBytesAvailable() == limit - bytes &&
+                                shared->members.back().sequence == kMembers,
+                            "independent release changed the shared result");
+                    shared.reset();
+                    Require(history.SnapshotBytesAvailable() == limit, "measurement charge leaked");
+                }
+            }
+            std::cout << "Frozen measurement bytes " << bytes << " shared, " << 2 * bytes
+                      << " independent\n";
+        }
+
         void CheckProfileBudgets()
         {
             constexpr auto recording = app::ProfileRecordingBudget(2, 2, 2);
@@ -1491,6 +2901,96 @@ namespace origo::viewer
                     "Timing exhaustion blocked work or displaced a previous result");
         }
 
+        void CheckMeasurementProbe(const render::SceneShaderArtifacts& shaders)
+        {
+            ObservationSequence run(shaders);
+            ViewerProfile profile(run.device, run.scene.GetScene(), "off");
+            const nlohmann::json device;
+            ViewerMeasurement measurement(device, {}, true, false);
+            WindowConditions conditions{};
+            conditions.surface.extent = kCourtyardShotExtent;
+            measurement.Prepare(profile, run.queue, conditions, false, false);
+            const auto view = OrbitCamera::ForCourtyardShot(CourtyardShot::Overview)
+                                  .GetView(kCourtyardShotExtent);
+            const auto probes = run.scene.GetProbeRequests();
+            const auto version = profile.Version();
+
+            // Locate Start with the same panel layout, then drive the Viewer with diagnostics off.
+            std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(
+                ImGui::CreateContext(), ImGui::DestroyContext);
+            auto& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            io.DisplaySize = {1000, 780};
+            io.Fonts->Build();
+            const auto draw = [&](uint64_t sequence, devtools::PanelLayout* layout = nullptr)
+            {
+                ImGui::NewFrame();
+                ImGui::SetNextWindowPos({0, 0});
+                ImGui::SetNextWindowSize(io.DisplaySize);
+                ImGui::Begin("Measurement");
+                if (layout)
+                {
+                    const devtools::MeasurementLimits limits{.history = profile.Records(),
+                                                             .maxMembers =
+                                                                 ViewerProfile::kWindowMembers,
+                                                             .gpu = true};
+                    (void)devtools::MeasurementPanel{}.Draw({limits, nullptr, nullptr, 0, 0, {}},
+                                                            layout);
+                }
+                else
+                {
+                    measurement.Draw(profile, sequence);
+                }
+                const float bottom = ImGui::GetCursorPosY();
+                ImGui::End();
+                ImGui::Render();
+                return bottom;
+            };
+            devtools::PanelLayout layout;
+            const float initial = draw(0, &layout);
+            const auto start = std::ranges::find_if(layout, [](const auto& item)
+                                                    { return item.name == "Start measurement"; });
+            Require(start != layout.end(), "Missing measurement control");
+            const auto [x0, y0, x1, y1] = start->rect;
+            const auto request = [&](uint64_t sequence)
+            {
+                // A refusal appears above the controls and moves the button down.
+                const float offset = draw(sequence) - initial;
+                io.AddMousePosEvent((x0 + x1) / 2, (y0 + y1) / 2 + offset);
+                draw(sequence);
+                io.AddMouseButtonEvent(0, true);
+                draw(sequence);
+                io.AddMouseButtonEvent(0, false);
+                draw(sequence);
+                measurement.Prepare(profile, run.queue, conditions, false, false);
+                return offset;
+            };
+            const auto begin = [&](const render::SceneSettlement& pending)
+            {
+                measurement.StartIfRequested(profile, conditions, std::chrono::steady_clock::now(),
+                                             pending.probesPending);
+            };
+            const auto submitted =
+                Take(run.session->SubmitView({.view = view, .probes = probes})).publication;
+            request(submitted.sequence);
+            const auto pending = run.Poll();
+            begin(pending);
+            const bool refused = !measurement.Active() && profile.Version() == version;
+            run.fixture.Complete(submitted.point);
+            const auto delivered = run.session->Poll();
+            Require(run.session->Close().canDestroy, "Probe session did not close");
+            Require(pending.probesPending, "Expected a probe in flight");
+            Require(refused, "Measurement started before the probe settled");
+            Require(!delivered.settlement.probesPending && delivered.probes.size() == probes.size(),
+                    "Rejected measurement lost the existing probe");
+            begin(delivered.settlement);
+            Require(!measurement.Active(), "Rejected Start replayed after probe completion");
+            Require(request(submitted.sequence) > 0, "Probe refusal was not displayed");
+            begin(delivered.settlement);
+            Require(measurement.Active(), "A fresh Start failed after probe completion");
+            measurement.Close(profile);
+        }
+
         void CheckProfileSwitches(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
@@ -1633,10 +3133,30 @@ namespace origo::viewer
         void CheckTerminalObservation(const render::SceneShaderArtifacts& shaders)
         {
             ObservationSequence run(shaders);
+#if ORIGO_VIEWER_CAPTURE
+            WindowCapture recorder(run.queue);
+            run.capture = &recorder;
+            run.history.SetCapture(&recorder);
+            run.output.SetCapture(&recorder);
+#endif
 #if ORIGO_VIEWER_PROFILING
-            run.profile = std::make_unique<ViewerProfile>(run.device, run.scene.GetScene(), "all");
+            run.profile = std::make_unique<ViewerProfile>(
+                run.device, run.scene.GetScene(), "all", ViewerProfile::kWindowMembers,
+                ViewerProfile::kDefaultBudget, ViewerProfile::kHistoryGroups, run.capture);
 #endif
             const auto frame = run.Submit(CourtyardShot::Overview, Status::Submitted);
+#if ORIGO_VIEWER_CAPTURE
+            const auto& history = recorder.History();
+            std::array<capture::IndexedEvidence, 1> rows{};
+            Require(history.Browse({history.Head()}, rows).written == 1, "Missing submission");
+            const auto id = rows.front().submission.primary.id;
+            const auto hold = recorder.Hold(id);
+            const auto early = recorder.Freeze(hold.key);
+            Require(hold && early && early->row.submission.output &&
+                        early->row.submission.work == capture::Delivery::Pending &&
+                        id.point == frame.receipt.point.GetValue(),
+                    "Missing pending Work before device loss");
+#endif
             run.fixture.FailReadback(run.fixture.GetReadbackIds().front(),
                                      rhi::RhiErrorKind::DeviceLost);
             run.fixture.Complete(*frame.output.point);
@@ -1654,6 +3174,33 @@ namespace origo::viewer
                         item.outputGraph.id.point == frame.output.point->GetValue(),
                     "Terminal observation failure revoked a queued submission");
 #endif
+#if ORIGO_VIEWER_CAPTURE
+            const auto late = recorder.Freeze(hold.key);
+            const auto* live = history.Find(id);
+            Require(live && late && early->cutoff < late->cutoff &&
+                        early->row.submission == rows.front().submission &&
+                        late->row.submission == live->submission &&
+                        live->submission.work == capture::Delivery::Failed &&
+                        !live->submission.counts && live->submission.primary.id == id &&
+                        live->submission.output &&
+                        live->submission.output->id == early->row.submission.output->id &&
+                        live->submission.output->id.point == frame.output.point->GetValue(),
+                    "Terminal settlement lost a submission or changed an earlier snapshot");
+            const auto cutoff = history.Head();
+            run.Poll();
+            size_t drained = 0;
+            recorder.Drain(
+                [&](const auto& row)
+                {
+                    Require(!row.Pending() && row == late->row.submission,
+                            "Closing reported an undeliverable observation");
+                    ++drained;
+                },
+                true);
+            Require(drained == 1 && history.Head() == cutoff && !recorder.Rejected() &&
+                        recorder.Release(hold.key),
+                    "Repeated terminal settlement changed the history");
+#endif
             Require(fault.diagnostic &&
                         fault.diagnostic->kind == render::SceneSessionErrorKind::Terminal &&
                         !run.history.PendingCount() && !run.history.GetLatest() &&
@@ -1661,6 +3208,103 @@ namespace origo::viewer
                         !run.fixture.HasBackendViolations(),
                     "Device loss must abort rather than deliver the observation");
         }
+
+#if ORIGO_VIEWER_CAPTURE
+        void CheckTerminalWorkBatch(const render::SceneShaderArtifacts& shaders)
+        {
+            using capture::Decision;
+            using capture::Delivery;
+            ObservationSequence run(shaders, RejectFirst);
+            rendergraph::CapturePool pool(run.device, WindowCapture::kResourceBudget);
+            WindowCapture recorder(run.queue);
+            run.capture = &recorder;
+            run.history.SetCapture(&recorder);
+            run.output.SetCapture(&recorder);
+            auto& gpu = run.fixture;
+            const auto first = run.Submit(CourtyardShot::Overview, Status::Submitted, true);
+            gpu.Complete(first.receipt.point);
+
+            // Leave the first group for the same Poll that loses the device reading the second.
+            render::SceneExecution* execution = nullptr;
+            rendergraph::ExecutionObservation* output = nullptr;
+            recorder.Begin(execution, output);
+            render::GeometryWorkRequest request{};
+            const auto offer =
+                recorder.InspectWork(*run.session, *execution, first.view, request, false);
+            auto& once = recorder.StartWork(offer.target);
+            Require(once.Request({offer.target, 1, offer.bytes, 0, capture::Companion::Required}) ==
+                            Decision::Granted &&
+                        once.Seal(offer, 0, Decision::Granted),
+                    "Missing combined observation");
+            request.inspection = render::GeometryWorkInspection::Detailed;
+            const auto resource =
+                recorder.PrepareResource(render::WorkCaptureTarget::CountsAroundAppend, pool);
+            const auto before = gpu.GetReadbackIds().size();
+            {
+                auto frame = Take(run.session->SubmitView(
+                    {.view = first.view, .geometryWork = request, .workCapture = resource},
+                    execution));
+                recorder.ResolveUpgrade(frame, request);
+                Require(recorder.Submitted(frame, *execution) && once.Bound(),
+                        "Missing submitted Work");
+                recorder.Skipped(frame.publication, rhi::AcquireStatus::NotReady);
+                run.history.Track(frame, first.view, request);
+                // Detailed reads diagnostics first, before validating any of the arrays.
+                constexpr size_t kDiagnostics = 4;
+                Require(gpu.GetReadbackIds().size() > before + kDiagnostics,
+                        "Missing Detailed diagnostics readback");
+                gpu.FailReadback(gpu.GetReadbackIds()[before + kDiagnostics],
+                                 rhi::RhiErrorKind::DeviceLost);
+                gpu.Complete(frame.publication.point);
+            }
+            const auto id = *once.Bound();
+            const auto hold = recorder.Hold(id);
+            const auto early = recorder.Freeze(hold.key);
+            Require(hold && early && early->scene && early->scene->resource == Delivery::Pending,
+                    "Missing pending companion");
+            bool rejected = false;
+            try
+            {
+                run.Poll();
+            }
+            catch (const std::runtime_error& error)
+            {
+                rejected = std::string_view(error.what()) == "Rejected first observation";
+            }
+            const auto closed = run.session->Close();
+            const auto late = recorder.Freeze(hold.key);
+            const auto* scene = recorder.History().Scene(id);
+            Require(rejected && !run.history.PendingCount() && late && late->scene && scene &&
+                        early->scene->resource == Delivery::Pending &&
+                        scene->resource == Delivery::Failed &&
+                        late->scene->resource == Delivery::Failed &&
+                        late->row.submission.work == Delivery::Failed &&
+                        once.State() == capture::BatchState::Isolated &&
+                        !once.Retire({id.point}, false) && !recorder.LastResource() &&
+                        !recorder.CanStartWork() && recorder.Release(hold.key),
+                    "Terminal Work left pending evidence or recycled the companion");
+            size_t drained = 0;
+            recorder.Drain(
+                [&](const auto& row)
+                {
+                    if (row.primary.id.point == first.receipt.point.GetValue())
+                    {
+                        Require(row.work == Delivery::Available &&
+                                    row.counts == capture::WorkCounts{25, 0},
+                                "Terminal settlement lost the delivered prefix");
+                    }
+                    else
+                    {
+                        Require(row == late->row.submission, "Wrong failed observation");
+                    }
+                    ++drained;
+                });
+            Require(drained == 2 && !recorder.Rejected() && closed.canDestroy &&
+                        closed.status == render::SceneCloseStatus::Faulted &&
+                        !gpu.HasBackendViolations(),
+                    "Terminal batch failed to drain");
+        }
+#endif
     }
 
     void CheckWindowSettlement(const render::SceneShaderArtifacts& shaders)
@@ -1920,8 +3564,18 @@ namespace origo::viewer
 #if ORIGO_VIEWER_PROFILING
             profile.Select("all");
             core::Require(inspection.Hold(history.At(0)).Accepted(), "Original graph selection");
+            for (const auto role : {devtools::GraphRole::Scene, devtools::GraphRole::Output})
+            {
+                inspection.RequestGraph(role);
+                core::Require(!BeginProfileGraph(inspection, false) &&
+                                  inspection.Request().stage ==
+                                      devtools::GraphRequest::Stage::Cancelled &&
+                                  !BeginProfileGraph(inspection, true) &&
+                                  inspection.Selected().handle == history.At(0),
+                              "Measurement admitted or deferred a queued graph request");
+            }
             inspection.RequestGraph(devtools::GraphRole::Output);
-            core::Require(inspection.BeginGraph() == devtools::GraphRole::Output,
+            core::Require(BeginProfileGraph(inspection, true) == devtools::GraphRole::Output,
                           "Output request changed graph role");
 #endif
             auto d =
@@ -2010,6 +3664,15 @@ namespace origo::viewer
 int main(int argc, char** argv)
 try
 {
+#ifdef ORIGO_TEST_SNAPSHOT_IO
+    if (argc == 4 && std::string_view(argv[2]) == "--snapshots")
+    {
+        const auto fixtures = origo::viewer::SceneShaders::Load(
+            argv[1], true, origo::render::GeometryWorkInspection::Detailed);
+        origo::viewer::CheckSnapshots(fixtures.GetArtifacts(), argv[3]);
+        return 0;
+    }
+#endif
     origo::core::Require(argc == 2, "expected the scene shader directory");
     if (std::string_view(argv[1]) == "--instance-identity")
     {
@@ -2032,12 +3695,26 @@ try
     origo::viewer::CheckWindowSchedule();
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
+#if ORIGO_VIEWER_CAPTURE
+    origo::viewer::CheckWorkCaptureCancellation(shaders.GetArtifacts());
+    origo::viewer::CheckCommandSelection(shaders.GetArtifacts());
+    using origo::viewer::SharedFault;
+    for (auto fault : {SharedFault::None, SharedFault::TimingRead, SharedFault::UnknownSubmission})
+    {
+        origo::viewer::CheckSharedObservation(shaders.GetArtifacts(), fault);
+    }
+    origo::viewer::CheckOneShot(shaders.GetArtifacts());
+    origo::viewer::CheckSubmissionEvidence(shaders.GetArtifacts());
+    origo::viewer::CheckSnapshots(shaders.GetArtifacts(), nullptr);
+#endif
 #if ORIGO_VIEWER_PROFILING
+    origo::viewer::CheckMeasurementProbe(shaders.GetArtifacts());
     origo::viewer::CheckProfileSwitches(shaders.GetArtifacts());
     origo::viewer::CheckObservationPolicy(shaders.GetArtifacts());
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), false);
     origo::viewer::CheckFailedPresentRetry(shaders.GetArtifacts(), true);
     origo::viewer::CheckProfileBudgets();
+    origo::viewer::CheckMeasurementReaders();
     origo::viewer::CheckHostTiming(shaders.GetArtifacts());
     origo::viewer::CheckReaderIsolation(shaders.GetArtifacts());
     origo::viewer::CheckTimingDelivery(shaders.GetArtifacts());
@@ -2057,6 +3734,9 @@ try
         }
     }
     origo::viewer::CheckTerminalObservation(shaders.GetArtifacts());
+#if ORIGO_VIEWER_CAPTURE
+    origo::viewer::CheckTerminalWorkBatch(shaders.GetArtifacts());
+#endif
     std::cout << "Viewer scene and output submissions settled independently\n";
     return 0;
 }

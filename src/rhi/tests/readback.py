@@ -56,29 +56,39 @@ def launch(args, steps, report, timing):
     return log.read_text(encoding="utf-8", errors="replace")
 
 
-def export_frames(args, steps, report, records):
+def parse_device(records, execution):
     if not records or not records[0].startswith("device "):
         raise ValueError("Missing readback device")
     _, backend, build, uuid, luid, name = records[0].split(" ", 5)
-    if backend != args.backend:
-        raise ValueError("Selected backend differs from the request")
-    device = {"name": name, "backendKind": backend, "executionPath": report["executionPath"],
+    device = {"name": name, "backendKind": backend, "executionPath": execution,
               "uuid": None if uuid == "-" else uuid, "luid": None if luid == "-" else luid,
               "backend": {}, "instanceBackend": {}, "queueIndex": 0}
+    details = {"runtime": "instanceBackend", "detail": "backend", "driver": "driver"}
+    pos = 1
+    while pos < len(records):
+        kind, _, value = records[pos].partition(" ")
+        if kind not in details:
+            break
+        key, _, text = value.partition(" ")
+        device.setdefault(details[kind], {})[key] = text
+        pos += 1
+    return device, build, records[pos:]
+
+
+def export_frames(args, steps, report, records):
+    device, build, records = parse_device(records, report["executionPath"])
+    backend = device["backendKind"]
+    if backend != args.backend:
+        raise ValueError("Selected backend differs from the request")
     report["device"] = device
     report["build"]["configuration"] = build
     recipe.check_adapter(device, report["requestedAdapter"])
-    details = {"runtime": "instanceBackend", "detail": "backend", "driver": "driver"}
     frames = report["frames"]
     triangle = report["recipe"]["fixture"] == recipe.TRIANGLE
     need_path = triangle
     previous = 0
-    for record in records[1:]:
+    for record in records:
         kind, _, value = record.partition(" ")
-        if kind in details and not frames:
-            key, _, text = value.partition(" ")
-            device.setdefault(details[kind], {})[key] = text
-            continue
         if kind == "path" and need_path and value == report["executionPath"]:
             need_path = False
             continue
@@ -155,7 +165,7 @@ def process_run(args, steps, report, text):
     del report["stage"]
 
 
-def capture(args, *, execution=None, timing="off"):
+def capture(args, *, execution=None, timing="off", expected_sha256=None):
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "manifest.json"
     # Claim the directory before launching. A killed process leaves a non-passing manifest.
@@ -167,6 +177,8 @@ def capture(args, *, execution=None, timing="off"):
               if args.strict_validation else recipe.NO_VALIDATION}
     try:
         source, report["recipe"] = recipe.read_recipe(args.recipe)
+        if expected_sha256 and report["recipe"]["sha256"] != expected_sha256:
+            raise ValueError("Readback input differs from the checked recipe")
         expected = recipe.TRIANGLE if execution else recipe.CLEAR
         if source["fixture"] != expected:
             raise ValueError(f"Expected the {expected} recipe")

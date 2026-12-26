@@ -1,3 +1,5 @@
+#include "BindingInputs.h"
+
 #include "../OrbitCamera.h"
 #include "../ViewerDiagnostics.h"
 #include "../SceneShaders.h"
@@ -6,17 +8,23 @@
 #include "../ViewerWork.h"
 
 #include <origo/core/Require.h>
+#include <origo/render/SceneTable.h>
 #include <origo/render/test/WorkBudget.h>
 #include <origo/render/test/FixedWorkFixture.h>
 #include <origo/render/test/FrustumReference.h>
+#include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <format>
 #include <iostream>
 #include <numbers>
+#include <optional>
+#include <string>
 
 namespace
 {
@@ -720,6 +728,520 @@ namespace
         CheckDeliveries(session, queue, rerun, edited, *current);
     }
 
+    void CheckWorkResources(rhi::Device& device, render::SceneSession& session)
+    {
+        namespace rg = rendergraph;
+        using Target = render::WorkCaptureTarget;
+        using Inspection = render::GeometryWorkInspection;
+        using Header = std::array<uint32_t, 4>;
+        const auto view = ShotView(viewer::CourtyardShot::Overview);
+        auto& queue = device.GetGraphicsQueue();
+        rg::CapturePool pool(device, {1, sizeof(Header)});
+        std::optional<rg::CaptureReadback> held;
+        std::optional<Header> original;
+        uint64_t previous = 0;
+        const auto consume = [&](rg::CaptureReadback& ticket, Header expected)
+        {
+            const auto data = rhi::tests::Take(ticket.Read());
+            Require(data.bytes.size() == sizeof(Header) &&
+                        std::memcmp(data.bytes.data(), expected.data(), sizeof(Header)) == 0,
+                    "Finalize bytes disagree with the original Work statistics");
+        };
+        enum class Case
+        {
+            Business,
+            Bucket,
+            Refused,
+            Shared,
+            Counts
+        };
+        for (auto mode : {Case::Business, Case::Bucket, Case::Refused, Case::Shared, Case::Counts})
+        {
+            const bool business = mode == Case::Business;
+            const bool detailed = !business && mode != Case::Refused;
+            const bool counts = mode == Case::Counts;
+            const bool busy = mode == Case::Refused || mode == Case::Shared;
+            std::optional<render::WorkCaptureRequest> copy;
+            if (!business)
+            {
+                copy.emplace(counts ? Target::CountsBeforeFinalize : Target::BucketAfterFinalize,
+                             pool, mode != Case::Shared);
+            }
+            render::GeometryWorkRequest request{.inspection = business ? Inspection::Statistics
+                                                                       : Inspection::Detailed,
+                                                .capacity = kMaps};
+            auto frame = viewer::Take(session.SubmitView({.view = view,
+                                                          .includeGraphDiagnostics = true,
+                                                          .geometryWork = request,
+                                                          .workCapture = copy}));
+            const auto& receipt = frame.publication;
+            const auto& graph = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                receipt.graphDiagnostics);
+            const auto dispatches = std::ranges::count_if(
+                graph.run.commands, [](const auto& command)
+                { return std::holds_alternative<std::array<uint32_t, 3>>(command.arguments); });
+            const auto usage = session.InspectGeometryWork(view, request);
+            const auto copies = !business && !busy ? 1u : 0u;
+            Require(
+                graph.run.captures.size() == copies &&
+                    (!previous || receipt.sequence == previous + 1) &&
+                    frame.raster.draws == kMaps &&
+                    frame.geometryWorkStatus == render::GeometryWorkObservationStatus::Submitted &&
+                    dispatches == (detailed ? 7 : 3) && usage.outstandingGroups == 1 &&
+                    usage.outstandingBytes == (detailed ? 3248 : 48),
+                "conditional capture changed business work or committed a discarded reservation");
+            previous = receipt.sequence;
+            if (busy)
+            {
+                const auto& error = std::get<rg::CaptureDiagnostic>(frame.workCapture);
+                Require(error.code == rg::CaptureErrorCode::BudgetExceeded && error.busy &&
+                            error.pass && error.version,
+                        "expected an occupied capture slot");
+            }
+            if (business || busy)
+            {
+                if (business)
+                {
+                    Require(std::holds_alternative<std::monostate>(frame.workCapture),
+                            "unsolicited copy");
+                }
+                if (detailed)
+                {
+                    render::test::CheckDetailedGraph(frame, kInstances, kMaps, kMaps);
+                }
+                else
+                {
+                    render::test::CheckStatisticsGraph(frame, kInstances, kMaps, kMaps);
+                }
+            }
+            WaitForScene(queue, receipt);
+            const auto poll = session.Poll();
+            request.inspection = detailed ? Inspection::Detailed : Inspection::Statistics;
+            Require(
+                poll.geometryWork.size() == 1 && !poll.settlement.diagnostic &&
+                    viewer::MatchesWork(poll.geometryWork.front(), receipt, view, request, queue) &&
+                    !session.InspectGeometryWork(view, request).outstandingGroups,
+                "lost or repeated the original Work result");
+            const auto& result = poll.geometryWork.front().value;
+            const auto& stats = detailed ? std::get<render::GeometryWorkDetails>(result).statistics
+                                         : std::get<render::GeometryWorkStatistics>(result);
+            const Header bucket{stats.requestedCount, stats.effectiveCount, stats.droppedCount,
+                                stats.overflow};
+            Require(stats.observedSequence == receipt.sequence &&
+                        stats.testedInstances == kInstances && stats.effectiveCount > 0 &&
+                        (!original || bucket == *original),
+                    "capture changed courtyard visibility");
+            std::cout << std::format(
+                "Work resource sequence={} dispatches={} workBytes={} effective={} busy={}\n",
+                receipt.sequence, dispatches, usage.outstandingBytes, stats.effectiveCount, busy);
+            if (business)
+            {
+                original = bucket;
+            }
+            else if (mode == Case::Shared)
+            {
+                consume(*held, *original);
+                held.reset();
+            }
+            else if (!busy)
+            {
+                auto& ticket = std::get<rg::CaptureReadback>(frame.workCapture);
+                const auto& item = ticket.GetCapture();
+                const auto& pass = graph.graph.passes.at(item.pass);
+                const auto& recorded = graph.run.captures.front().capture;
+                Require(recorded.pass == item.pass && recorded.position == item.position &&
+                            recorded.version == item.version && recorded.range == item.range &&
+                            ticket.GetPoint() && queue.Owns(*ticket.GetPoint()) &&
+                            ticket.GetPoint()->GetValue() == receipt.point.GetValue() &&
+                            pass.name == "Finalize work" &&
+                            graph.graph.resources.at(item.version.resource).name ==
+                                (counts ? "Work counts" : "Work bucket") &&
+                            item.position ==
+                                (counts ? rg::PassBoundary::Before : rg::PassBoundary::After) &&
+                            item.range == rg::ResourceRange{rhi::BufferRange{0, sizeof(Header)}} &&
+                            std::ranges::any_of(pass.accesses,
+                                                [&](const auto& access)
+                                                {
+                                                    return counts ? access.input == item.version &&
+                                                                        !access.output
+                                                                  : access.output == item.version;
+                                                }),
+                        "wrong pass, version, range or point for Work capture");
+                if (counts)
+                {
+                    consume(ticket, {stats.testedInstances, stats.passedInstances,
+                                     stats.requestedCount, stats.invalidInputs});
+                }
+                else
+                {
+                    held.emplace(std::move(ticket));
+                }
+            }
+        }
+    }
+
+    DetailedFrame CaptureAppend(rhi::Device& device, render::SceneSession& session)
+    {
+        namespace rg = rendergraph;
+        using Header = std::array<uint32_t, 4>;
+        constexpr Header cleared{};
+        constexpr Header appended{kInstances, kInstances, kMaps, 0};
+        rg::CapturePool pool(device, {2, sizeof(Header) * 2});
+        const auto view = ShotView(viewer::CourtyardShot::Overview);
+        const render::GeometryWorkRequest request{
+            .inspection = render::GeometryWorkInspection::Detailed, .capacity = kMaps};
+        const render::WorkCaptureRequest capture{render::WorkCaptureTarget::CountsAroundAppend,
+                                                 pool, true};
+        auto frame = viewer::Take(session.SubmitView({.view = view,
+                                                      .includeGraphDiagnostics = true,
+                                                      .geometryWork = request,
+                                                      .workCapture = capture}));
+        auto& pair = std::get<render::WorkCapturePair>(frame.workCapture);
+        const auto& receipt = frame.publication;
+        const auto& snapshot = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+            receipt.graphDiagnostics);
+        const auto& run = snapshot.run;
+        const auto& graph = snapshot.graph;
+        const auto& before = pair.before.GetCapture();
+        const auto& after = pair.after.GetCapture();
+        const auto& pass = graph.passes.at(before.pass);
+        const auto command =
+            std::ranges::find(run.commands, before.pass, &rg::RecordedCommand::pass);
+        Require(frame.geometryWorkStatus == render::GeometryWorkObservationStatus::Submitted &&
+                    run.captures.size() == 2 && graph.synchronization.observations.size() == 2 &&
+                    pass.name == "Append work" && before.pass == after.pass &&
+                    command != run.commands.end() && command->name == pass.name &&
+                    std::ranges::count(run.commands, pass.name, &rg::RecordedCommand::name) == 1,
+                "missing the in-place Append dispatch");
+        const auto index = static_cast<size_t>(command - run.commands.begin());
+        const auto inputs =
+            std::ranges::find(run.shaderInputs, index, &rg::RecordedShaderInputs::commandIndex);
+        Require(inputs != run.shaderInputs.end(), "missing recorded Append inputs");
+        const auto counts =
+            std::ranges::find(inputs->fields, "counts", &rg::RecordedPushField::name);
+        Require(counts != inputs->fields.end(), "missing recorded counts binding");
+        const auto& binding = std::get<rg::RecordedView>(counts->value);
+        const auto& access = pass.accesses.at(binding.access);
+        constexpr rhi::BufferRange range{0, sizeof(Header)};
+        Require(std::ranges::find(command->accesses, binding.access) != command->accesses.end() &&
+                    binding.kind == rhi::DescriptorKind::StructuredBufferUav &&
+                    binding.bytes == range && binding.strideBytes == sizeof(Header) &&
+                    access.mode == rg::AccessMode::ReadWrite &&
+                    graph.resources.at(access.input.resource).name == "Work counts" &&
+                    access.input == before.version && access.output == after.version &&
+                    after.version ==
+                        rg::VersionId{before.version.resource, before.version.version + 1},
+                "capture did not follow the actual Append UAV");
+        auto& queue = device.GetGraphicsQueue();
+        WaitForScene(queue, receipt);
+        const auto verify = [&](rg::CaptureReadback& ticket, size_t ordinal,
+                                rg::PassBoundary position, std::string_view producer,
+                                const Header& expected)
+        {
+            const auto& item = ticket.GetCapture();
+            const auto& recorded = run.captures.at(ordinal);
+            Require(ticket.GetPoint() && queue.Owns(*ticket.GetPoint()) &&
+                        ticket.GetPoint()->GetValue() == receipt.point.GetValue() &&
+                        item.position == position && item.range == rg::ResourceRange{range} &&
+                        item.requests.size() == 1 && item.requests.front() == ordinal &&
+                        item.contents.size() == 1 &&
+                        item.contents.front().version == item.version.version &&
+                        graph.passes.at(item.contents.front().producer.value()).name == producer &&
+                        recorded.captureIndex == ordinal && recorded.capture.pass == item.pass &&
+                        recorded.capture.position == position &&
+                        recorded.capture.version == item.version &&
+                        recorded.capture.range == item.range,
+                    "incorrect Append capture source, boundary or submission");
+            const auto data = rhi::tests::Take(ticket.Read());
+            Require(data.bytes.size() == sizeof(Header) &&
+                        std::memcmp(data.bytes.data(), expected.data(), sizeof(Header)) == 0,
+                    "unexpected counts at the Append boundary");
+        };
+        // Reading in reverse order must still preserve the input version.
+        verify(pair.after, 1, rg::PassBoundary::After, "Append work", appended);
+        verify(pair.before, 0, rg::PassBoundary::Before, "Clear compact work", cleared);
+        std::cout << std::format(
+            "Append pair sequence={} point={} pass={} resource={} versions={}/{} bytes={}\n",
+            receipt.sequence, receipt.point.GetValue(), before.pass, before.version.resource,
+            before.version.version, after.version.version, 2 * sizeof(Header));
+        return {receipt, view, request};
+    }
+
+    void CheckAppendControl(rhi::Device& device, render::SceneSession& session,
+                            const render::test::FrustumInputs& frozen,
+                            const render::test::ConsumptionInputs& geometry)
+    {
+        // Keep both normal Work deliveries pending after GPU completion. The next
+        // submission still computes Detailed, without any observation or copy pass.
+        auto& queue = device.GetGraphicsQueue();
+        const std::array frames{SubmitDetailed(session, viewer::CourtyardShot::Overview, kMaps),
+                                CaptureAppend(device, session)};
+        const auto& captured = frames.back();
+        auto control = viewer::Take(session.SubmitView({.view = captured.view,
+                                                        .includeGraphDiagnostics = true,
+                                                        .geometryWork = captured.request}));
+        WaitForScene(queue, control.publication);
+        const auto& snapshot = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+            control.publication.graphDiagnostics);
+        Require(control.publication.revision == captured.receipt.revision &&
+                    control.publication.sequence == captured.receipt.sequence + 1 &&
+                    !control.publication.uploadBytes && !captured.receipt.uploadBytes &&
+                    control.geometryWorkStatus ==
+                        render::GeometryWorkObservationStatus::BudgetFull &&
+                    std::holds_alternative<std::monostate>(control.workCapture) &&
+                    std::ranges::none_of(snapshot.graph.passes, [](const auto& pass)
+                                         { return pass.kind == rendergraph::PassKind::Copy; }),
+                "the control must be a separate recording with no observation copies");
+        std::cout << "Append control sequence=" << control.publication.sequence << " copies=0\n";
+        render::test::CheckDetailedMutations(std::move(control), kInstances, kMaps, kMaps);
+        CheckDeliveries(session, queue, frames, frozen, geometry);
+    }
+
+    // The depth attachment always has one layout barrier. Only the transient buffers
+    // acquire additional dependencies when storage returns from an earlier submission.
+    void TraceSceneBarriers(std::string& trace, uint64_t sequence,
+                            const render::SceneGraphDiagnostics& data)
+    {
+        using rhi::Access;
+        using rhi::PipelineStage;
+        constexpr rhi::AccessScope write{PipelineStage::ComputeShader, Access::ShaderReadWrite};
+        constexpr rhi::AccessScope read{PipelineStage::ComputeShader, Access::ShaderRead};
+        constexpr rhi::AccessScope copy{PipelineStage::Copy, Access::CopyRead};
+        const auto& barriers = data.run.barriers;
+        const auto observations =
+            std::ranges::count_if(barriers, [](const auto& b) { return b.capture.has_value(); });
+        std::array<bool, 2> beforeCopy{}, afterCopy{};
+        trace += std::format("Scene barriers {} {} {}", sequence, barriers.size(), observations);
+        for (const auto& allocation : data.run.allocations)
+        {
+            const auto* buffer = std::get_if<rhi::BufferDesc>(&allocation.spec);
+            if (!buffer)
+            {
+                continue;
+            }
+            const auto resource = allocation.resource;
+            const auto& lifetime = data.graph.lifetimes.at(resource);
+            Require(lifetime && data.graph.resources.at(resource).name == allocation.name,
+                    "invalid scene buffer allocation");
+            const rhi::BufferRange range{0, buffer->sizeBytes};
+            size_t count = 0;
+            std::string sources;
+            for (const auto& recorded : barriers)
+            {
+                const auto& barrier = recorded.barrier;
+                if (barrier.resource != resource)
+                {
+                    continue;
+                }
+                ++count;
+                Require(!barrier.texture &&
+                            std::get<rhi::BufferRange>(barrier.physicalRange) == range,
+                        "partial scene buffer barrier");
+                if (recorded.capture)
+                {
+                    const auto& capture = data.run.captures.at(*recorded.capture).capture;
+                    auto& seen =
+                        (recorded.afterCopy ? afterCopy : beforeCopy).at(*recorded.capture);
+                    Require(!seen && allocation.name == "Work counts" &&
+                                capture.version.resource == resource &&
+                                barrier.source == (recorded.afterCopy ? copy : write) &&
+                                barrier.destination == (recorded.afterCopy ? write : copy),
+                            "wrong observation barrier");
+                    seen = true;
+                }
+                else if (barrier.beforePass == lifetime->first)
+                {
+                    // Each buffer starts with a full compute write. Any sources at this
+                    // boundary must belong to the last use of this physical allocation.
+                    Require(barrier.destination == write, "wrong scene reuse destination");
+                    const auto source = barrier.source;
+                    Require(source == write || source == read || source == copy,
+                            "wrong scene reuse source");
+                    sources += source == write ? 'W' : source == read ? 'R' : 'C';
+                }
+            }
+            trace +=
+                std::format("|{}:{}:{}:{}", allocation.name, allocation.allocation, count, sources);
+        }
+        for (size_t i = 0; i < data.run.captures.size(); ++i)
+        {
+            Require(beforeCopy.at(i) && afterCopy.at(i), "incomplete observation barrier pair");
+        }
+        trace += '\n';
+    }
+
+    // A unit is one scene publication, without a composite or presentation.
+    // Keep Detailed, its six readbacks and the two in-flight slots in every mode.
+    void MeasureScene(rhi::Device& device, render::SceneSession& session, std::wstring_view mode,
+                      bool inspect)
+    {
+        using Clock = std::chrono::steady_clock;
+        using Header = std::array<uint32_t, 4>;
+        constexpr size_t kSlots = 2;
+        constexpr uint32_t kWarmup = 120, kFrames = 900;
+        const bool once = mode == L"once";
+        const bool copy = mode == L"copy" || once;
+        const bool graph = mode == L"graph" || copy;
+        Require(graph || mode == L"base", "expected base, graph, copy or once");
+        auto view = viewer::OrbitCamera::ForCourtyardShot(viewer::CourtyardShot::Overview)
+                        .GetView({1920, 1080});
+        view.directionalLight = viewer::kCourtyardLight;
+        const render::GeometryWorkRequest request{.inspection =
+                                                      render::GeometryWorkInspection::Detailed};
+        rendergraph::CapturePool pool(device, {2 * kSlots, 2 * kSlots * sizeof(Header)});
+        std::optional<render::WorkCaptureRequest> target;
+        if (copy)
+        {
+            target.emplace(render::WorkCaptureTarget::CountsAroundAppend, pool, true);
+        }
+        auto& queue = device.GetGraphicsQueue();
+        struct Pending
+        {
+            render::ScenePublishReceipt receipt;
+            std::optional<render::WorkCapturePair> counts;
+        };
+        std::array<std::optional<Pending>, kSlots> slots;
+        const auto read = [](rendergraph::CaptureReadback& ticket, Header expected)
+        {
+            const auto bytes = rhi::tests::Take(ticket.Read());
+            Require(bytes.bytes.size() == sizeof(Header) &&
+                        std::memcmp(bytes.bytes.data(), expected.data(), sizeof(Header)) == 0,
+                    "wrong counts");
+        };
+        std::string barrierTrace;
+        const auto run = [&](uint32_t offset, uint32_t count)
+        {
+            size_t delivered = 0, barriers = 0, observations = 0, resources = 0, copies = 0,
+                   dispatches = 0;
+            size_t reuseWaits = 0;
+            int64_t submitted = 0, completed = 0;
+            const auto poll = [&]
+            {
+                auto batch = session.Poll();
+                Require(!batch.settlement.diagnostic, "scene collection failed");
+                for (const auto& item : batch.geometryWork)
+                {
+                    auto& pending = slots.at((item.publication.sequence - 1) % kSlots);
+                    Require(pending &&
+                                viewer::MatchesWork(item, pending->receipt, view, request, queue),
+                            "wrong delivery");
+                    const auto& details = std::get<render::GeometryWorkDetails>(item.value);
+                    Require(details.statistics.effectiveCount == kMaps &&
+                                details.statistics.requestedCount == kMaps &&
+                                !details.statistics.invalidWorkItems &&
+                                details.checks.size() == kMaps,
+                            "incomplete Detailed");
+                    if (pending->counts)
+                    {
+                        read(pending->counts->before, {});
+                        read(pending->counts->after, {kInstances, kInstances, kMaps, 0});
+                        copies += 2;
+                    }
+                    pending.reset();
+                    ++delivered;
+                }
+            };
+            const auto start = Clock::now();
+            const auto elapsed = [&]
+            {
+                return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
+                    .count();
+            };
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                auto& slot = slots[(offset + i) % kSlots];
+                if (slot)
+                {
+                    ++reuseWaits;
+                    WaitForScene(queue, slot->receipt);
+                }
+                poll();
+                Require(!slot, "uncollected slot");
+                // A single capture halfway through the measured batch lets
+                // the same submission path exercise recovery on subsequent frames.
+                const bool record = graph && (!once || (offset && i == count / 2));
+                auto frame = viewer::Take(
+                    session.SubmitView({.view = view,
+                                        .includeGraphDiagnostics = record,
+                                        .geometryWork = request,
+                                        .workCapture = record ? target : std::nullopt}));
+                auto& receipt = frame.publication;
+                if (i + 1 == count)
+                {
+                    submitted = elapsed();
+                    WaitForScene(queue, receipt);
+                    completed = elapsed();
+                }
+                Require(receipt.sequence == offset + i + 1 && (!offset || !receipt.uploadBytes) &&
+                            frame.raster.draws == kMaps && frame.raster.triangles == 4250 &&
+                            frame.geometryWorkStatus ==
+                                render::GeometryWorkObservationStatus::Submitted,
+                        "scene coverage changed");
+                Require(
+                    std::holds_alternative<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                        receipt.graphDiagnostics) == record,
+                    "unexpected graph coverage");
+                // Traverse the recording only in the separate validation run.
+                if (inspect && record)
+                {
+                    const auto& data =
+                        *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                            receipt.graphDiagnostics);
+                    Require(data.run.captures.size() == (copy ? 2u : 0u),
+                            "missing or unexpected capture");
+                    resources += data.graph.resources.size();
+                    const auto recorded = std::ranges::count_if(
+                        data.run.commands, [](const auto& cmd)
+                        { return std::holds_alternative<std::array<uint32_t, 3>>(cmd.arguments); });
+                    // The first warmup scene clears geometry storage and clears
+                    // and scatters each of the four nonempty courtyard tables once.
+                    constexpr size_t kDetailedDispatches = 7;
+                    constexpr size_t kInitialDispatches = 1 + 2 * render::kSceneTables.size();
+                    const bool initial = receipt.sequence == 1;
+                    const auto expected = kDetailedDispatches + (initial ? kInitialDispatches : 0);
+                    Require(frame.raster.geometryClearDispatches == (initial ? 1u : 0u) &&
+                                receipt.uploadBytes == (initial ? 2'512u : 0u) &&
+                                static_cast<size_t>(recorded) == expected,
+                            std::format("scene {} recorded {} dispatches, expected {}",
+                                        receipt.sequence, recorded, expected));
+                    dispatches += recorded;
+                    if (!once)
+                    {
+                        TraceSceneBarriers(barrierTrace, receipt.sequence, data);
+                    }
+                    barriers += data.run.barriers.size();
+                    observations += std::ranges::count_if(data.run.barriers, [](const auto& b)
+                                                          { return b.capture.has_value(); });
+                }
+                receipt.graphDiagnostics = {};
+                slot.emplace(std::move(receipt));
+                if (record && copy)
+                {
+                    slot->counts = std::get<render::WorkCapturePair>(std::move(frame.workCapture));
+                }
+            }
+            poll();
+            const auto collected = elapsed();
+            const auto selected = once ? (offset ? 1u : 0u) : count;
+            Require(delivered == count &&
+                        !session.InspectGeometryWork(view, request).outstandingGroups &&
+                        copies == (copy ? 2u * selected : 0u),
+                    "unsettled batch");
+            if (offset)
+            {
+                std::cout << std::format("Scene cost {} {} {} {} {} {} {} {} {} {} {}\n", count,
+                                         submitted, completed, collected, delivered, copies,
+                                         dispatches, barriers, observations, resources, reuseWaits);
+            }
+        };
+        run(0, kWarmup);
+        run(kWarmup, kFrames);
+        if (!barrierTrace.empty())
+        {
+            std::cout << barrierTrace;
+        }
+    }
+
     void CheckPublicDetailed(rhi::Device& device, const std::filesystem::path& shaders)
     {
         using Shot = viewer::CourtyardShot;
@@ -748,6 +1270,8 @@ namespace
                     }
                     if (shot == Shot::Overview)
                     {
+                        CheckWorkResources(device, session);
+                        CheckAppendControl(device, session, frozen, *geometry);
                         const auto frame = viewer::Take(session.SubmitView(
                             {.view = CourtyardView(-0.5f, -10),
                              .includeGraphDiagnostics = true,
@@ -983,18 +1507,78 @@ int wmain(int argc, wchar_t** argv)
 try
 {
     using namespace origo;
-    core::Require(argc == 4, "Expected backend, scene shaders and test shaders");
+    std::optional<rhi::AdapterRequest> requested;
+    if (argc >= 6 && std::wstring_view(argv[argc - 2]) == L"--adapter")
+    {
+        std::string id;
+        for (const auto ch : std::wstring_view(argv[argc - 1]))
+        {
+            core::Require(ch <= 0x7f, "expected an ASCII adapter ID");
+            id.push_back(static_cast<char>(ch));
+        }
+        requested = rhi::ParseAdapterRequest(id);
+        core::Require(requested.has_value(), "expected a UUID or luid:<16 hex digits>");
+        argc -= 2;
+    }
+    core::Require((argc == 4 || argc == 5) && std::wstring_view(argv[argc - 1]) != L"--adapter",
+                  "expected backend and shader paths, optionally followed by --adapter <id>");
+    const std::wstring_view task = argv[3];
+    const bool cost = task == L"--cost" || task == L"--check-cost";
+    core::Require(argc == 4 || task == L"--bindings" || cost,
+                  "Expected backend, scene shaders and test shaders, --bindings or --cost <mode>");
     const std::wstring_view backend = argv[1];
     core::Require(backend == L"vulkan" || backend == L"d3d12", "Unknown backend");
     auto instance = rhi::tests::Take(rhi::Instance::Create(
         {backend == L"vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
     const rhi::BindlessDesc bindless{256, 8};
-    auto selection =
-        rhi::SelectAdapters(rhi::tests::Take(instance.EnumerateAdapters({.bindless = bindless})));
+    auto selection = rhi::SelectAdapters(
+        rhi::tests::Take(instance.EnumerateAdapters({.bindless = bindless})), requested);
+    // The normal preference order can try several devices with a common UUID.
+    // A measurement must identify exactly one physical adapter, even before filtering.
+    if (requested && std::holds_alternative<rhi::AdapterUuid>(*requested))
+    {
+        const auto& uuid = std::get<rhi::AdapterUuid>(*requested);
+        core::Require(std::ranges::count_if(selection.candidates, [&](const auto& candidate)
+                                            { return candidate.adapter.deviceUuid == uuid; }) == 1,
+                      "expected a unique adapter UUID");
+    }
     auto device = rhi::tests::Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
         selection, "courtyard work", [&](const rhi::AdapterId& adapter)
         { return instance.CreateDevice(adapter, {.bindless = bindless}); }));
-    std::cout << device.GetAdapterInfo().name << '\n';
+    if (requested)
+    {
+        viewer::Emit({{"event", "device"},
+                      {"backend", backend == L"vulkan" ? "vulkan" : "d3d12"},
+                      {"adapter", viewer::DescribeAdapter(device.GetAdapterInfo())}});
+    }
+    else
+    {
+        std::cout << device.GetAdapterInfo().name << '\n';
+    }
+    if (cost)
+    {
+        core::Require(argc == 5, "expected scene cost mode");
+        const auto programs =
+            viewer::SceneShaders::Load(argv[2], true, render::GeometryWorkInspection::Detailed);
+        auto scene = viewer::ViewerScene::CreateCourtyardForShot(viewer::CourtyardShot::Overview);
+        const render::GeometryWorkRequest detailed{.inspection =
+                                                       render::GeometryWorkInspection::Detailed};
+        render::test::RunWorkSession(
+            device, scene.GetScene(), programs.GetArtifacts(), kCourtyardStorageBytes,
+            viewer::WorkOptions{detailed}.Budget(), [&](render::SceneSession& session)
+            { MeasureScene(device, session, argv[4], task == L"--check-cost"); });
+        rhi::tests::Check(std::move(device).Shutdown());
+        return 0;
+    }
+    if (std::wstring_view(argv[3]) == L"--bindings")
+    {
+        const auto programs =
+            viewer::SceneShaders::Load(argv[2], true, render::GeometryWorkInspection::Detailed);
+        viewer::test::CheckBindingInputs(device, programs.GetArtifacts(),
+                                         argc == 5 ? argv[4] : L"");
+        rhi::tests::Check(std::move(device).Shutdown());
+        return 0;
+    }
     CheckCourtyard(device, argv[2], argv[3]);
     CheckCulledCourtyard(device, argv[2], argv[3]);
     for (bool consume : {false, true})

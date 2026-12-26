@@ -27,12 +27,13 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<rhi::RhiError>
         Dispatch(rendergraph::ComputeContext& context, rhi::ComputePipelineHandle pipeline,
                  std::array<uint32_t, 3> groups, std::span<const std::byte> push,
-                 std::span<const rendergraph::ViewBinding> pushViews, std::string_view name) const;
+                 std::span<const rendergraph::ViewBinding> pushViews, std::string_view name,
+                 const rendergraph::ShaderInputLayout* layout = nullptr) const;
         [[nodiscard]] std::optional<rhi::RhiError>
         Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
              rhi::GraphicsPipelineHandle pipeline, const rhi::DrawArguments& arguments,
-             std::span<const std::byte> push,
-             std::span<const rendergraph::ViewBinding> pushViews) const;
+             std::span<const std::byte> push, std::span<const rendergraph::ViewBinding> pushViews,
+             const rendergraph::ShaderInputLayout& layout) const;
 
     private:
         friend class SceneRootBinding;
@@ -136,7 +137,8 @@ namespace origo::render::detail
 
         // The caller keeps the frame and its import owners together through recording and settlement.
         [[nodiscard]] std::variant<PreparedSceneFrame, SceneStorageError, SceneError, rhi::RhiError>
-        Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views, uint64_t serial);
+        Prepare(const FrozenSceneUpdate& update, const SceneTableViews& views, uint64_t serial,
+                SceneBindingInputs* binding = nullptr);
 
         // A retry or pending cancellation preserves the prepared data and its import snapshots.
         [[nodiscard]] bool Settle(SceneFrameToken token, SceneSubmitStatus status,

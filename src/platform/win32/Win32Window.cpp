@@ -1,3 +1,5 @@
+#include "EventWait.h"
+
 #include <origo/platform/Win32Window.h>
 
 #define WIN32_LEAN_AND_MEAN
@@ -5,7 +7,6 @@
 #include <windows.h>
 #include <windowsx.h>
 
-#include <algorithm>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -390,24 +391,30 @@ namespace origo::platform
 
     std::optional<WindowError> Win32Window::WaitForEvents(std::optional<uint32_t> timeoutMs)
     {
+        return WaitForEventsWithTimeout(
+            timeoutMs ? std::optional{std::chrono::milliseconds{*timeoutMs}} : std::nullopt);
+    }
+
+    std::optional<WindowError>
+    Win32Window::WaitForEventsWithTimeout(std::optional<std::chrono::nanoseconds> timeout)
+    {
         if (!m_Impl->pending.empty() || m_Impl->eventStorageFailed)
         {
             return {};
         }
-        const DWORD timeout = timeoutMs ? std::min<DWORD>(*timeoutMs, INFINITE - 1) : INFINITE;
+        const auto wait = PlanEventWait(timeout);
         // The message timeout alone can oversleep by a scheduler tick on a quiet desktop.
         // Arm a one-shot relative timer without changing the system timer resolution.
         bool armed = false;
-        if (m_Impl->eventTimer && timeout != 0 && timeout != INFINITE)
+        if (m_Impl->eventTimer && wait.relativeDueTime != 0)
         {
-            constexpr LONGLONG kTicksPerMs = 10'000; // Win32 relative time is in 100 ns ticks.
             LARGE_INTEGER due{};
-            due.QuadPart = -kTicksPerMs * timeout;
+            due.QuadPart = wait.relativeDueTime;
             armed = SetWaitableTimer(m_Impl->eventTimer, &due, 0, nullptr, nullptr, FALSE) != 0;
         }
         const auto result =
             MsgWaitForMultipleObjectsEx(armed ? 1 : 0, armed ? &m_Impl->eventTimer : nullptr,
-                                        timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                                        wait.timeoutMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (result == WAIT_FAILED)
         {
             return LastError("MsgWaitForMultipleObjectsEx");

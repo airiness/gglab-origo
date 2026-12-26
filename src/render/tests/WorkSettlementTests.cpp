@@ -1,11 +1,11 @@
 #include "WorkSettlementTests.h"
 
-#include "SceneCancellation.h"
 #include "WorkReadbackIds.h"
 #include "WorkReadbackScript.h"
 
 #include <origo/core/Bytes.h>
 #include <origo/core/Platform.h>
+#include <origo/render/test/SceneCancellation.h>
 #if ORIGO_PLATFORM(WINDOWS)
 #include <origo/rhi/test/AllocationCounter.h>
 #endif

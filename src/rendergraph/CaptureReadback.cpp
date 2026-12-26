@@ -22,12 +22,13 @@ namespace origo::rendergraph
     {
     }
 
-    std::variant<CapturePool::Slot, std::monostate, rhi::RhiError>
+    std::variant<CapturePool::Slot, CaptureErrorCode, rhi::RhiError>
     CapturePool::Acquire(uint64_t bytes, uint64_t remainingBytes)
+    try
     {
         if (!m_Budget.slots || bytes > m_Budget.bytes)
         {
-            return std::monostate{};
+            return CaptureErrorCode::BudgetExceeded;
         }
         std::vector<size_t> idle;
         uint64_t idleBytes = 0;
@@ -88,12 +89,16 @@ namespace origo::rendergraph
         }
         if (m_Slots.size() == m_Budget.slots || bytes > m_Budget.bytes - m_Bytes)
         {
-            return std::monostate{};
+            return CaptureErrorCode::BudgetExceeded;
         }
 
         auto buffer = m_Device->CreateReadbackBuffer(bytes);
         if (auto* error = std::get_if<rhi::RhiError>(&buffer))
         {
+            if (error->kind == rhi::RhiErrorKind::Backend)
+            {
+                return CaptureErrorCode::AllocationFailed;
+            }
             return std::move(*error);
         }
         auto slot = std::make_shared<detail::CaptureSlot>(
@@ -102,12 +107,16 @@ namespace origo::rendergraph
         m_Bytes += bytes;
         return slot;
     }
+    catch (const std::bad_alloc&)
+    {
+        return CaptureErrorCode::AllocationFailed;
+    }
 
     CaptureReadback::CaptureReadback(rhi::Device& device, PlannedCapture capture,
                                      std::shared_ptr<detail::CaptureSlot> slot,
                                      rhi::BufferImageLayout layout)
-        : m_Device(&device), m_Capture(std::move(capture)), m_Slot(std::move(slot)),
-          m_Layout(layout)
+        : m_Device(&device), m_Capture(std::make_unique<PlannedCapture>(std::move(capture))),
+          m_Slot(std::move(slot)), m_Layout(layout)
     {
     }
 
@@ -141,7 +150,7 @@ namespace origo::rendergraph
         {
             return std::move(*error);
         }
-        CaptureData result{m_Capture, *m_Point, {}, {}};
+        CaptureData result{GetCapture(), *m_Point, {}, {}};
         {
             const auto mapping = std::get<rhi::ReadbackBufferMapping>(std::move(mapped));
             const auto bytes = mapping.GetBytes();

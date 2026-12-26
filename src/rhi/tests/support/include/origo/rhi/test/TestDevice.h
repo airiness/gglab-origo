@@ -50,6 +50,7 @@ namespace origo::rhi::test
         void LimitBufferSize(uint64_t bytes);
         void LimitDispatchGroups(std::array<uint32_t, 3> groups);
         [[nodiscard]] size_t GetBufferCreationAttempts() const;
+        void FailNextBufferCreation(size_t skip = 0, RhiErrorKind kind = RhiErrorKind::Backend);
         void RejectNextSubmit();
         void RejectSubmitAfter(size_t precedingAttempts);
         void RejectNextPresent();
@@ -86,6 +87,7 @@ namespace origo::rhi::test
         [[nodiscard]] size_t GetSubmitAttempts() const;
         [[nodiscard]] size_t GetRecordedBarrierCount() const;
         [[nodiscard]] size_t GetDispatchAttempts() const;
+        [[nodiscard]] uint64_t GetRecordedBufferCopyBytes() const;
         [[nodiscard]] RecordedDispatch GetRecordedDispatch(size_t index) const;
         [[nodiscard]] size_t GetBeginAttempts() const;
         [[nodiscard]] size_t GetWriteAttempts() const;

@@ -3,7 +3,6 @@
 #include "DetailedBudgetTests.h"
 #include "DetailedObservationTests.h"
 #include "GeometryVisibilityTests.h"
-#include "SceneCancellation.h"
 #include "SceneGpu.h"
 #include "SceneObservationTests.h"
 #include "SceneShaderFixture.h"
@@ -12,6 +11,7 @@
 
 #include <origo/core/Bytes.h>
 #include <origo/core/Require.h>
+#include <origo/render/test/SceneCancellation.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/test/TestDevice.h>
@@ -179,14 +179,18 @@ namespace
         const auto geometry =
             Take(scene.CreateGeometry({24, 12, glm::vec3(-1), glm::vec3(1), faces},
                                       {cube.positions, cube.triangleIndices, cube.normals}));
-        static_cast<void>(Take(scene.CreateInstance({geometry})));
+        const auto instance = Take(scene.CreateInstance({geometry}));
         const auto session = Take(SceneSession::Create(device, scene, shaders, 2064));
+        const SceneViewRequest request{.view = {.extent = {16, 16}},
+                                       .bindingInputs = SceneSection{instance, 1}};
         const auto first = Take(session->Publish());
+        core::Require(std::holds_alternative<std::monostate>(first.bindingInputs),
+                      "An ordinary publication must not retain a binding");
         backend.Complete(first.point);
         {
             CancelControl pending;
             backend.RejectNextSubmit();
-            const auto rejected = session->SubmitView({.view = {.extent = {16, 16}}});
+            const auto rejected = session->SubmitView(request);
             const auto* cause = std::get_if<SceneSessionError>(&rejected);
             core::Require(
                 cause && cause->kind == SceneSessionErrorKind::CancellationPending &&
@@ -197,15 +201,35 @@ namespace
                           "Pending geometry initialization did not cancel");
         }
         {
-            const auto frame = Take(session->SubmitView({.view = {.extent = {16, 16}}}));
+            core::Require(!scene.SetMaterialOverride(instance, 1, color),
+                          "Could not change the logical override before retry");
+            const auto frame = Take(session->SubmitView(request));
+            const auto& sample = std::get<std::shared_ptr<const SceneBindingInputs>>(
+                frame.publication.bindingInputs);
             core::Require(frame.raster.geometryClearBytes == 2064 &&
                               frame.raster.geometryClearDispatches == 3 &&
                               frame.raster.geometryUploads == 1 &&
                               frame.raster.geometryDirectoryBytes == 32 &&
                               frame.publication.sequence == first.sequence + 1 &&
-                              frame.publication.revision == first.revision &&
+                              frame.publication.revision == first.revision + 1 && sample &&
+                              sample->revision == frame.publication.revision &&
+                              sample->binding.overrideMaterial == color && !sample->upload &&
                               !frame.publication.uploadBytes,
                           "Confirmed cancellation must restore the full initialization");
+            backend.Complete(frame.publication.point);
+        }
+        for (auto [target, reason] :
+             {std::pair{SceneSection{instance, test::kCubeFaces}, SceneErrorKind::InvalidSection},
+              std::pair{SceneSection{{}, 0}, SceneErrorKind::InvalidId}})
+        {
+            auto invalid = request;
+            invalid.bindingInputs = target;
+            const auto frame = Take(session->SubmitView(invalid));
+            core::Require(std::get<SceneErrorKind>(frame.publication.bindingInputs) == reason &&
+                              !frame.publication.uploadBytes &&
+                              frame.raster.draws == test::kCubeFaces &&
+                              backend.GetReadbackIds().empty(),
+                          "An invalid CPU sample must not cancel the view or reserve GPU copies");
             backend.Complete(frame.publication.point);
         }
         core::Require(session->Close().canDestroy && !backend.HasBackendViolations(),
@@ -1033,30 +1057,6 @@ namespace
                           Take(queue.Query(*first.run.point)) == rhi::CompletionStatus::Completed &&
                           !fixture.device.HasBackendViolations(),
                       "A's value snapshot must survive later submissions and session destruction");
-    }
-}
-
-namespace origo::render::detail
-{
-    std::optional<rhi::RhiError> SceneGpu::Work::CancelBatch()
-    {
-        // A quarantined publication must settle through the real RHI fault path.
-        if (auto* control = test::CancelControl::active;
-            control && !m_Gpu.m_Scene.IsPublicationUnknown())
-        {
-            if (!control->attempts++)
-            {
-                control->original = &*m_Batch;
-            }
-            core::Require(control->original == &*m_Batch && m_Batch->HasPendingList(),
-                          "Cancellation must keep the same batch and list until settlement");
-            if (!control->allow)
-            {
-                return rhi::RhiError{"fake cancel", "retain this batch for the next attempt"};
-            }
-            test::CancelControl::active = nullptr;
-        }
-        return m_Batch->Cancel();
     }
 }
 

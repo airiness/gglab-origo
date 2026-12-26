@@ -75,16 +75,17 @@ namespace origo::render
                        tombstones, [](const Material& value, uint32_t generation)
                        { return SceneMaterialRecord{generation, value.linearRgba}; });
 
-        if (workCounts)
+        auto* counts = GetWorkCounts();
+        if (counts)
         {
-            workCounts->instanceSlots += instances.size();
-            workCounts->dirtyInstances += update.instances.size();
+            counts->instanceSlots += instances.size();
+            counts->dirtyInstances += update.instances.size();
         }
         for (uint32_t index = 0; index < instances.size(); ++index)
         {
-            if (workCounts)
+            if (counts)
             {
-                ++workCounts->mapInstanceSlots;
+                ++counts->mapInstanceSlots;
             }
             const auto& slot = instances[index];
             if (!slot.value)
@@ -103,9 +104,9 @@ namespace origo::render
             for (uint32_t sectionIndex = 0; sectionIndex < range.length; ++sectionIndex)
             {
                 const auto& section = instance.sections[sectionIndex];
-                if (workCounts)
+                if (counts)
                 {
-                    ++workCounts->mapSections;
+                    ++counts->mapSections;
                 }
                 if (section.dirtyRevision != 0)
                 {

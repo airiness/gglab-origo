@@ -77,7 +77,8 @@ if(TARGET origo_render_session)
         CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
-        BufferDependency.cpp BufferDependency.h WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py)
+        BufferDependency.cpp BufferDependency.h WorkGraphChecks.cpp WorkGraphChecks.h
+        WorkBarrierTests.cpp WorkBarrierTests.h support/invalid_work.py)
     target_sources(origo_render_work_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/render/test/WorkBudget.h
               support/include/origo/render/test/FixedWorkFixture.h
@@ -92,7 +93,7 @@ else()
     origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h BufferDependency.cpp BufferDependency.h
-        WorkGraphChecks.cpp WorkGraphChecks.h support/invalid_work.py
+        WorkGraphChecks.cpp WorkGraphChecks.h WorkBarrierTests.cpp WorkBarrierTests.h support/invalid_work.py
         ConsumptionReference.cpp ConsumptionReference.h ConsumptionInspection.cpp ConsumptionInspection.h
         support/include/origo/render/test/FrustumReference.h
         support/include/origo/render/test/WorkBudget.h
@@ -159,16 +160,25 @@ else()
 endif()
 
 if(TARGET origo_render_session AND TARGET origo_rhi_test_support)
+    add_library(origo_render_cancellation_test_support OBJECT SceneCancellation.cpp)
+    target_sources(origo_render_cancellation_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
+        FILES support/include/origo/render/test/SceneCancellation.h)
+    target_include_directories(origo_render_cancellation_test_support PRIVATE ..)
+    target_link_libraries(origo_render_cancellation_test_support PUBLIC origo::render_session PRIVATE origo::shader)
+    origo_set_msvc_options(origo_render_cancellation_test_support)
+    set_property(TARGET origo_render_cancellation_test_support PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(origo_render_cancellation_test_support .)
+
     add_executable(render-scene-session SceneSessionTests.cpp SceneObservationTests.cpp
         SceneObservationTests.h DetailedBudgetTests.cpp DetailedBudgetTests.h
         GeometryVisibilityTests.cpp GeometryVisibilityTests.h
         DetailedObservationTests.cpp DetailedObservationTests.h
-        WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
+        WorkSettlementTests.cpp WorkSettlementTests.h WorkReadbackScript.h
         WorkDispatchChecks.cpp WorkDispatchChecks.h
-        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h consumer/GeometryFixture.h)
+        WorkReadbackIds.h consumer/GeometryFixture.h)
     target_include_directories(render-scene-session PRIVATE ..)
     target_link_libraries(render-scene-session PRIVATE origo_render_work_test_support origo::shader
-        origo_rhi_test_support)
+        origo_rhi_test_support origo_render_cancellation_test_support)
     add_dependencies(render-scene-session origo_render-deploy)
     origo_set_msvc_options(render-scene-session)
     set_property(TARGET render-scene-session PROPERTY FOLDER "Tests/Render")
@@ -202,9 +212,10 @@ else()
         DetailedBudgetTests.cpp DetailedBudgetTests.h
         GeometryVisibilityTests.cpp GeometryVisibilityTests.h
         DetailedObservationTests.cpp DetailedObservationTests.h
-        WorkSettlementTests.cpp WorkSettlementTests.h SceneCancellation.h WorkReadbackScript.h
+        WorkSettlementTests.cpp WorkSettlementTests.h WorkReadbackScript.h
+        SceneCancellation.cpp support/include/origo/render/test/SceneCancellation.h
         WorkDispatchChecks.cpp WorkDispatchChecks.h
-        WorkBarrierTests.cpp WorkBarrierTests.h WorkReadbackIds.h)
+        WorkReadbackIds.h)
 endif()
 
 # Only the scripted adapter requires Vulkan shader containers.
