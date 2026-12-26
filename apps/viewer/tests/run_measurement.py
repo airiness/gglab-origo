@@ -649,7 +649,7 @@ def verify_viewer_counts(work, capacity):
 def verify_native_member(row, header, version):
     definitions = header["definitions"]
     workload = header["workload"]
-    scene, output = row["sceneGraph"], row["outputGraph"]
+    scene, output, work = row["sceneGraph"], row["outputGraph"], row["work"]
     if row["valid"]:
         require(row["scopes"] and definitions[row["scopes"][0]["definition"]]["key"] == "operation"
                 and all(s["parent"] != NO_SCOPE for s in row["scopes"][1:]), "missing operation scope")
@@ -672,7 +672,6 @@ def verify_native_member(row, header, version):
             require(counters["raster.draws"] == row["draws"] and counters["raster.triangles"] == row["triangles"]
                     and counters["publication.uploadBytes"] == row["tableBytes"], "wrong viewer totals")
         if version == 3:
-            work = row["work"]
             require(work["detailed"] == (workload["inspection"] == "Detailed")
                     and work["frustumCulling"] == (workload["inspection"] != "None")
                     and (work["state"] == "not-selected") == (workload["inspection"] == "None"),
@@ -682,6 +681,13 @@ def verify_native_member(row, header, version):
                 require(work["capacity"] == workload["capacity"], "wrong work capacity")
             if work["state"] == "available":
                 verify_viewer_counts(work, workload["capacity"])
+    else:
+        require(not row["valid"] and not number(output["point"]) and row["acquireSkip"] == "none"
+                and all(row[key] == "0" for key in ("scene", "sequence", "revision", "color"))
+                and work["state"] == "not-selected"
+                and (version < 3 or (work["capacity"] is None and not work["detailed"]
+                                     and not work["frustumCulling"])),
+                "viewer operation without a scene submission has publication evidence")
     for graph, channel in ((scene, "graph"), (output, "output")):
         if not number(graph["point"]) or not row["valid"]:
             continue

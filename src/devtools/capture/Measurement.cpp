@@ -743,22 +743,29 @@ namespace origo::capture::detail
                           (window ? member.at("reuseWaitPoint") == "0"
                                   : member.at("configuration") == "1"),
                       "Wrong viewer member source");
-                if (primary)
+                if (!primary)
                 {
-                    const auto& inspection = workload.at("inspection");
-                    Check(member.at("scene") != "0" && member.at("sequence") != "0" &&
-                              member.at("color") != "0" &&
-                              member.at("extent") == workload.at("extent") &&
-                              work.at("detailed") == (inspection == "Detailed") &&
-                              work.at("frustumCulling") == (inspection != "None") &&
-                              (work.at("state") == "not-selected") == (inspection == "None") &&
-                              ((!window && work.at("capacity").is_null()) ||
-                               work.at("capacity") == workload.at("capacity")),
-                          "Wrong viewer publication or work request");
-                    if (work.at("state") == "available")
-                    {
-                        CheckViewerCounts(work, workload.at("capacity"));
-                    }
+                    Check(member.at("valid") == false && !presented && skip == "none" &&
+                              member.at("scene") == "0" && member.at("sequence") == "0" &&
+                              member.at("revision") == "0" && member.at("color") == "0" &&
+                              work.at("state") == "not-selected" && work.at("capacity").is_null() &&
+                              work.at("detailed") == false && work.at("frustumCulling") == false,
+                          "Viewer operation without a scene submission has publication evidence");
+                    return;
+                }
+                const auto& inspection = workload.at("inspection");
+                Check(member.at("scene") != "0" && member.at("sequence") != "0" &&
+                          member.at("color") != "0" &&
+                          member.at("extent") == workload.at("extent") &&
+                          work.at("detailed") == (inspection == "Detailed") &&
+                          work.at("frustumCulling") == (inspection != "None") &&
+                          (work.at("state") == "not-selected") == (inspection == "None") &&
+                          ((!window && work.at("capacity").is_null()) ||
+                           work.at("capacity") == workload.at("capacity")),
+                      "Wrong viewer publication or work request");
+                if (work.at("state") == "available")
+                {
+                    CheckViewerCounts(work, workload.at("capacity"));
                 }
             }
         }

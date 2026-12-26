@@ -161,6 +161,26 @@ class Measurement(unittest.TestCase):
         self.invoke(TOOL, "inspect", self.package)
         self.read()
 
+    def test_window_output_requires_scene(self):
+        report = window_pair()
+        report["header"].update(anchor="operation", requireSceneTime=False)
+        self.pack(json.dumps(report).encode())
+        _, first = report["members"]
+        # Retain the attempted graph IDs so the archive member key remains unchanged.
+        scene = first["sceneGraph"]
+        first["sceneGraph"] = dict(graph=scene["graph"], submission=scene["submission"], device="0",
+                                   queue=0, point="0", attempt="rejected", requested="graph", actual="off",
+                                   issue=0, state="rejected", failure="none", collected="0", collectedNs="0")
+        first.update(valid=False, scene="0", sequence="0", revision="0", color="0", producerColor="0",
+                     producerPoint="0", draws="0", triangles="0", extent=[0, 0])
+        summary = report["summary"]
+        summary.update(success=False, businessValid=False, excluded=1)
+        summary["states"]["scene"] = {"available": 1, "rejected": 1}
+        for metric in ("cpuNs", "sceneNs", "outputNs"):
+            summary[metric].update(count=1, p50Operation="101")
+        self.replace(json.dumps(report).encode())
+        self.reject()
+
     def test_window_work_counts(self):
         self.pack(json.dumps(work_window(4, 4)).encode())
         for capacity, effective in ((4, 4), (0, 0), (5, 5), (8, 5), (None, 5)):
@@ -187,19 +207,42 @@ class Measurement(unittest.TestCase):
         second, first = report["members"]
         # Neither operation warm-up nor a rejected attempt guarantees a scene submission.
         second["sequence"] = "31"
-        unsubmitted = dict(graph="0", submission="0", device="0", queue=0, point="0", attempt="rejected",
-                           requested="off", actual="off", issue=0, state="not-selected", failure="none",
+        unsubmitted = dict(graph="0", submission="0", device="0", queue=0, point="0", attempt="started",
+                           requested="graph", actual="off", issue=0, state="not-selected", failure="none",
                            collected="0", collectedNs="0")
-        first.update(scene="0", sequence="0", color="0", producerColor="0", producerPoint="0",
+        first.update(valid=False, scene="0", sequence="0", revision="0", color="0", producerColor="0",
+                     producerPoint="0", draws="0", triangles="0", extent=[0, 0],
                      presentation="no-output", attempt="rejected", sceneGraph=unsubmitted, outputGraph=unsubmitted)
         summary = report["summary"]
-        summary.update(complete=False, success=False, missingRequired=1)
+        original_cpu = dict(summary["cpuNs"])
+        summary.update(complete=False, success=False, missingRequired=1, excluded=1, businessValid=False)
+        summary["cpuNs"].update(count=1, p50Operation="101")
         for name in ("scene", "output"):
             summary["states"][name] = {"available": 1, "not-selected": 1}
             summary[name + "Ns"].update(count=1, p50Operation="101")
         self.pack(json.dumps(report).encode())
         self.invoke(TOOL, "inspect", self.package)
         self.read(status=3)
+        for change in (dict(valid=True), dict(scene="1"), dict(sequence="31"), dict(revision="22"),
+                       dict(color="35"), dict(acquireSkip="timeout")):
+            with self.subTest(change=change):
+                altered = copy.deepcopy(report)
+                altered["members"][1].update(change)
+                if change.get("valid"):
+                    altered["summary"].update(excluded=0, businessValid=True, cpuNs=original_cpu)
+                self.replace(json.dumps(altered).encode())
+                self.reject()
+        for state in ("available", "budget-full"):
+            with self.subTest(work=state):
+                altered = copy.deepcopy(report)
+                rejected = altered["members"][1]
+                if state == "available":
+                    rejected["work"] = work_window(4, 4)["members"][0]["work"]
+                else:
+                    rejected["work"]["state"] = state
+                altered["summary"]["states"]["work"] = {"not-selected": 1, state: 1}
+                self.replace(json.dumps(altered).encode())
+                self.reject()
         second["sequence"] = "30"
         self.replace(json.dumps(report).encode())
         self.reject()
