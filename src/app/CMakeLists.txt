@@ -1,3 +1,8 @@
+# The external application registers these sources in its own top-level project.
+origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
+    tests/consumer/Profiling.cpp tests/consumer/Capture.cpp tests/consumer/Archive.cpp
+    tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp)
+
 set(graphCaptureHeader include/origo/app/GraphCapture.h)
 if(ORIGO_BUILD_CAPTURE AND TARGET origo_rendergraph AND (ORIGO_BUILD_VIEWER_WINDOW OR origoGraphChecks))
     add_library(origo_graph_capture INTERFACE)
