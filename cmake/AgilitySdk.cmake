@@ -36,25 +36,41 @@ elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
     set(ORIGO_AGILITY_ARCH win32)
 endif()
 
+# The build uses one SDK. Keep its resolved settings independent of the
+# directory that calls the deployment function after add_subdirectory().
+set_property(GLOBAL PROPERTY ORIGO_AGILITY_INCLUDE "${ORIGO_AGILITY_NATIVE}/include")
+set_property(GLOBAL PROPERTY ORIGO_AGILITY_BIN "${ORIGO_AGILITY_NATIVE}/bin/${ORIGO_AGILITY_ARCH}")
+set_property(GLOBAL PROPERTY ORIGO_AGILITY_PACKAGE_VERSION "${ORIGO_AGILITY_PACKAGE_VERSION}")
+set_property(GLOBAL PROPERTY ORIGO_DEPLOY_D3D12_DEBUG_LAYER "${ORIGO_DEPLOY_D3D12_DEBUG_LAYER}")
+
 function(origo_deploy_agility_sdk target)
-    set(sdkBin "${ORIGO_AGILITY_NATIVE}/bin/${ORIGO_AGILITY_ARCH}")
+    get_property(sdkInclude GLOBAL PROPERTY ORIGO_AGILITY_INCLUDE)
+    get_property(sdkBin GLOBAL PROPERTY ORIGO_AGILITY_BIN)
+    get_property(version GLOBAL PROPERTY ORIGO_AGILITY_PACKAGE_VERSION)
+    get_property(debugLayer GLOBAL PROPERTY ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
     set(agilityExportsSource "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/d3d12/AgilityExports.cpp")
-    target_include_directories(${target} SYSTEM BEFORE PRIVATE "${ORIGO_AGILITY_NATIVE}/include")
-    target_compile_definitions(${target} PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
+    target_include_directories(${target} SYSTEM BEFORE PRIVATE "${sdkInclude}")
+    target_compile_definitions(${target} PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${version}")
     target_sources(${target} PRIVATE "${agilityExportsSource}")
     source_group("Agility SDK" FILES "${agilityExportsSource}")
-    # Parallel executable builds share one writer per configuration's runtime directory.
+
+    # Resolve the final directory per executable and configuration. Check it even
+    # when the executable is up to date so a missing DLL needs no relink.
+    set(deploy "${target}-agility-runtime")
+    add_custom_target(${deploy}
+        COMMAND "${CMAKE_COMMAND}" "-DSDK_BIN=${sdkBin}" "-DDEBUG_LAYER=${debugLayer}"
+            "-DDESTINATION=$<TARGET_FILE_DIR:${target}>/D3D12"
+            "-DLOCK_FILE=${CMAKE_BINARY_DIR}/CMakeFiles/origo-agility.lock"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/d3d12/DeployAgility.cmake"
+        VERBATIM)
+    set_property(TARGET ${deploy} PROPERTY FOLDER "Build Infrastructure")
+    add_dependencies(${target} ${deploy})
+
+    # Keep the standalone deployment target in the consuming project, even
+    # when Origo itself was added with EXCLUDE_FROM_ALL.
     if(NOT TARGET origo-agility-runtime)
-        set(dlls "${sdkBin}/D3D12Core.dll")
-        if(ORIGO_DEPLOY_D3D12_DEBUG_LAYER)
-            list(APPEND dlls "${sdkBin}/d3d12SDKLayers.dll")
-        endif()
-        set(destination "$<TARGET_FILE_DIR:${target}>/D3D12")
-        add_custom_target(origo-agility-runtime
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${destination}"
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${dlls} "${destination}"
-            VERBATIM)
+        add_custom_target(origo-agility-runtime)
         set_property(TARGET origo-agility-runtime PROPERTY FOLDER "Build Infrastructure")
     endif()
-    add_dependencies(${target} origo-agility-runtime)
+    add_dependencies(origo-agility-runtime ${deploy})
 endfunction()

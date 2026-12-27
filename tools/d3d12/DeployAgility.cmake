@@ -1,0 +1,20 @@
+# Different output expressions can resolve to the same directory.
+# Serialize the comparison and copy together, keeping the lock out of the payload.
+file(LOCK "${LOCK_FILE}")
+file(MAKE_DIRECTORY "${DESTINATION}")
+file(COPY_FILE "${SDK_BIN}/D3D12Core.dll" "${DESTINATION}/D3D12Core.dll" ONLY_IF_DIFFERENT)
+set(layer "${DESTINATION}/d3d12SDKLayers.dll")
+if(DEBUG_LAYER)
+    file(COPY_FILE "${SDK_BIN}/d3d12SDKLayers.dll" "${layer}" ONLY_IF_DIFFERENT)
+elseif(EXISTS "${layer}")
+    # Clean up our matching DLL on an ON -> OFF switch, leaving foreign files alone.
+    file(SHA256 "${SDK_BIN}/d3d12SDKLayers.dll" sdkHash)
+    file(SHA256 "${layer}" deployedHash)
+    if(NOT deployedHash STREQUAL sdkHash)
+        message(FATAL_ERROR "Refusing to remove an unrecognized Debug Layer: ${layer}")
+    endif()
+    file(REMOVE "${layer}")
+    if(EXISTS "${layer}")
+        message(FATAL_ERROR "Could not remove the disabled Debug Layer: ${layer}")
+    endif()
+endif()
