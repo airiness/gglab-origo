@@ -1,11 +1,13 @@
-# Geometry Foundry CPU replay
+# Geometry Foundry
+
+## CPU replay
 
 The console program advances a fixed number of simulation ticks. Its only Origo
 libraries are the application-local simulation and [procedural geometry](../../src/geometry/README.md).
 The simulation uses Math and Core. The host supplies advancement requests and
 owns any sampling schedule. No window, device, shader compiler or live service is needed.
 
-## Build and verify
+### Build and verify
 
 From the repository root in PowerShell with VS 2026, use a fresh build directory.
 For VS 2022 substitute `Visual Studio 17 2022`.
@@ -47,7 +49,7 @@ CLI with both line endings and checks extra records on both sides. Extended adds
 mixed-emitter runs. Run the program with `BUILD_TESTING=OFF` by building only
 `origo-foundry-replay` in a separate configuration.
 
-## Recording format
+### Recording format
 
 `Recording::Record` accepts resolved semantic events. `Save` and `Load` use
 whitespace-separated fields. The header fixes the simulation, random algorithm,
@@ -97,3 +99,118 @@ indices can change on removal. The tick and per-tick candidate limits are each
 at most 2³²−1, bounding all cumulative counts. Exceeding the declared candidate
 budget fails the step before mutation. Traces grow with the sum of live counts
 and events, so reserve full tracing for bounded runs.
+
+## Windows offscreen replay
+
+The optional console host uses the same recordings and fixed steps. It requires Render,
+RenderGraph, one graphics backend, an offline shader compiler and the App entry component.
+The host owns the device, submissions and graphics queue waits. It has no window, UI,
+Viewer or presentation dependency. Capture adds the graph bridge, execution snapshots
+and Detailed Work inspection. Neither host configuration requires profiling.
+
+Run the following in a PowerShell session with the VS 2026 x64 toolchain. Use a fresh
+build directory per backend and configuration. Use the same backend in both commands
+below. Set the adapter to your Vulkan device UUID or Windows `luid:<16 hex digits>`.
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $api = "vulkan" # or d3d12
+    $b = "build/foundry-$api"
+    cmake -S . -B $b -G "Visual Studio 18 2026" -A x64 -DBUILD_TESTING=ON `
+        "-DORIGO_ENABLE_VULKAN=$($api -eq 'vulkan')" "-DORIGO_ENABLE_D3D12=$($api -eq 'd3d12')" `
+        -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON -DORIGO_BUILD_FOUNDRY=ON -DORIGO_BUILD_VIEWER=OFF `
+        -DORIGO_BUILD_RENDER=ON -DORIGO_BUILD_RENDERGRAPH=ON -DORIGO_BUILD_SHADERC=ON `
+        "-DORIGO_APP_COMPONENTS=app_entry;graph_capture" -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_CAPTURE_IO=ON
+    if ($LASTEXITCODE) { throw "Configure failed" }
+    cmake --build $b --config Release --target origo-foundry-offscreen origo-capture-reader `
+        origo-foundry-submission-tests origo-foundry-replay origo-foundry-tests origo-geometry-tests
+    if ($LASTEXITCODE) { throw "Build failed" }
+    ctest --test-dir $b -C Release --output-on-failure --no-tests=error -R '^origo-(geometry|foundry)'
+    if ($LASTEXITCODE) { throw "Regression failed" }
+}
+```
+
+Use the entire `apps/geometry-foundry/bin/Release` directory from that build, including
+`SceneShaders` and the local Agility SDK for D3D12. Each launch checks the deployed
+programs against the compiled SHA-256 manifest and the selected device profile.
+For a build without Capture, request only `-DORIGO_APP_COMPONENTS=app_entry`, omit both
+Capture options and the reader target, and use `plain`. This deploys only the six
+raster programs. Both variants can use a compatible `ORIGO_SHADERC_EXECUTABLE` instead
+of building shaderc. The seven Work programs are used only for observation.
+Use Khronos synchronization validation or the deployed D3D12 Debug Layer for
+[device acceptance](../../TESTING.md#acceptance). Preserve both native streams.
+
+```powershell
+$api = "vulkan"
+$adapter = "<device UUID>"
+$b = "build/foundry-$api"
+$app = "apps/geometry-foundry"
+$exe = "$b/$app/bin/Release/origo-foundry-offscreen.exe"
+$reader = "$b/capture-reader.pyz"
+$out = "$b/run-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
+foreach ($case in "bindings","odd","even","slot","mapping","expanded") {
+    $recipe = if ($case -in "slot","mapping","expanded") { "last-slot" } else { "one-tick-lifetime" }
+    & $exe $api $adapter $case "$app/recipes/$recipe.txt" "$out/$case" capture
+    if ($LASTEXITCODE) { throw "Replay failed for $case" }
+    python -I -B -S "$app/tools/check_offscreen.py" "$out/$case" $case capture $reader
+    if ($LASTEXITCODE) { throw "Incomplete or invalid evidence for $case" }
+}
+python -I -B -S "$app/tests/check_damage.py" $reader "$out/bindings" "$out/slot" `
+    "$out/odd" "$out/mapping" "$out/expanded" "$out/controls"
+if ($LASTEXITCODE) { throw "Damaged evidence was misclassified" }
+```
+
+Use a new destination on every launch. Replace `capture` with `plain` in both commands
+to disable execution observation, Work and snapshots. The plain checker needs no
+reader. Use `limited` with `bindings` for one outstanding Work group. A refusal
+leaves the view and draw statistics intact. Add `--no-output` to both commands to
+omit the final composite and readback while retaining the same scene plan.
+
+| Plan | Expected handoff |
+|---|---|
+| odd, even | Draw a shared warm-up cube (host ID 0), publish its removal and drain. Sample 119/121/123 or 120/122/124. Only odd creates and removes Q, uploading 304 and 112 table bytes. Output uses the middle sample. |
+| slot | Warm the tables. Complete A at 121. At 122 the last creation hits the instance limit. Publish 1,023 replacements without a view, drain, then add only the missing one. Hold the fallback color and A until the view encounters color pressure. Release the fallback on retry. Output still uses A after slot 0 changes generation. |
+| mapping, expanded | Raise instance capacity to 1,025. With 6,144 mappings recover from mapping exhaustion. With 6,150 mappings replace the whole batch at once. Output uses the final view. |
+| bindings | Pause at 121. Rebind Q from the unit cube to the smaller cube, keeping both materials alive. Repeat the view unchanged. Set the default explicitly, clear it, then set green on the visible −X face. Mapping uploads are 0, 0 and 32 bytes. |
+
+### Reading a run
+
+Copy the entire run after the host exits. Supply the checker, reference recipes and
+trusted reader separately. `recipe.txt` and the named plan replay the simulation and
+submission schedule. `replay.json` records the actual run, scene, capacity, lifetime,
+attempts, edits, successful publications, deliveries and completions. IDs are scoped
+to that run. Use integer-preserving JSON. Object references are scene, slot and
+generation. Each publication covers the accepted edit prefix ending at `throughEdit`.
+Apply new edits in order. A binding remains valid until the publication replacing
+or removing it. The two immutable geometry records retain the exact inputs accepted
+by CreateGeometry, including the local box. Resolve them through the original
+published section. FP32 values use unsigned bit patterns and column-major matrices.
+
+Each target allows four attempts. A refusal can precede recording or carry a
+graph and a queue attempt ID without a business point. Only an observed attempt
+has execution evidence. A pending cancellation needs a completed recovery before
+retry. Read `drained` in order using the attempt count, published sequence,
+completion point and edit prefix. A released color belongs to a particular
+publication and producer point. Content revisions can coincide across leases.
+
+`view-N` is a Capture snapshot for scene sequence N. Larger compact lists continue
+at `view-N-1024`, etc. Keep the original positions. A pure publish has no view.
+`early` freezes the first pending observation. The final snapshot can include
+later results and output while preserving the original inputs and publication.
+The producer confirms one selected section per occupied view,
+including its transform and mapping. Work supplies the actual projection and
+selected consumption. No physical addresses or full command capture are claimed.
+`color.rgba` is 64 × 64 tightly packed opaque RGBA8. The checker ray-tests the
+single-cube frames and checks the empty frame. For the burst it tests an 8 × 8
+grid of rays against the accepted transforms, skips uncertain edges and checks
+complete Work membership when observed. It returns 0 for the requested coverage,
+3 for identified input gaps and 1 for contradictions or failed reads. The damage
+test mutates fresh copies, including rehashed execution payloads.
+
+Review failures in the native logs and any `partial.json`. Output GPU status
+and file delivery are separate. Closing collects outstanding results even when
+recording or saving the image fails. A scene error may
+require cancellation settlement before retry. A terminal fault stops the run.
+An unresolved ownership deadline stops the process without unwinding borrowed
+GPU resources. Neither a missing output nor unavailable Work reverses a publication.

@@ -36,6 +36,8 @@ PRODUCTION_DEPENDENCIES = {
     "math": {"core"},
     "geometry": {"math"},
     "foundry_simulation": {"core", "math"},
+    "foundry_offscreen": {"core", "geometry", "foundry_simulation", "app_entry", "render",
+                          "rhi", "shader", "graph_capture", "capture"},
     "geometry-foundry": {"core", "math", "geometry", "foundry_simulation"},
     "platform": {"core"},
     "shader": {"core"},
@@ -63,6 +65,9 @@ def layer(module, path):
         return "profile_inspection"
     if module.name == "geometry-foundry" and path.stem in {"World", "Replay"}:
         return "foundry_simulation"
+    if module.name == "geometry-foundry" and path.parent == module and path.stem in {
+            "Archive", "Offscreen", "Output", "SceneAdapter", "Submission", "Win32Offscreen"}:
+        return "foundry_offscreen"
     if module.name == "app":
         if path.stem in {"Run", "ExecutionRun"}:
             return "app_entry"

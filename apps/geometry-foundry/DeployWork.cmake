@@ -1,0 +1,11 @@
+file(MAKE_DIRECTORY "${DESTINATION}")
+set(content "#pragma once\nnamespace origo::foundry {\ninline constexpr std::array kWorkPrograms{\n")
+foreach(program IN ITEMS ClearCompactWork AppendWork FinalizeWork ClearFixedWork BuildFixedWork
+        ClearWorkChecks ConsumeWork)
+    set(name "${program}.orsc")
+    file(SHA256 "${SOURCE}/${name}" digest)
+    file(COPY_FILE "${SOURCE}/${name}" "${DESTINATION}/${name}" ONLY_IF_DIFFERENT)
+    string(APPEND content "    render::SceneRasterProgram{\"${name}\", \"${digest}\"},\n")
+endforeach()
+string(APPEND content "};\n}\n")
+file(CONFIGURE OUTPUT "${MANIFEST}" CONTENT "${content}" @ONLY)

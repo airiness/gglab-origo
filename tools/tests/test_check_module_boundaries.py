@@ -83,6 +83,59 @@ class TestHeaderBoundaries(unittest.TestCase):
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn(f"Unexpected dependency of {owner}", result.stderr)
 
+    @unittest.skipUnless(shutil.which("cmake"), "Requires CMake")
+    def test_foundry_links(self):
+        host = "origo-foundry-offscreen"
+        cases = [
+            ("origo-foundry-replay", "origo::render_session", False),
+            ("origo-foundry-replay", host, False),
+            ("origo-foundry-tests", "origo-foundry-simulation", True),
+            ("origo-foundry-tests", "origo::rhi", False),
+            ("origo-foundry-submission-tests", "origo::render_session", True),
+            ("origo-foundry-submission-tests", "origo_rhi_test_support", False),
+            (host, "origo::render_session", True),
+            (host, "origo::app_entry", True),
+            (host, "origo::app", False),
+            (host, "origo-viewer-runtime", False),
+            (host, "origo_app_imgui", False),
+            (host, "origo_rhi_test_support", False),
+        ]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\n"
+                "project(CheckFoundry NONE)\n"
+                "foreach(name IN ITEMS render_session app_entry app rhi graph_capture capture_io)\n"
+                "    add_library(origo_${name} INTERFACE)\n"
+                "    add_library(origo::${name} ALIAS origo_${name})\n"
+                "endforeach()\n"
+                "add_library(${OWNER} INTERFACE)\n"
+                "set_property(TARGET ${OWNER} PROPERTY ${LINK_PROPERTY} ${DEPENDENCY})\n"
+                f'include("{(ROOT / "cmake/ModuleBoundaries.cmake").as_posix()}")\n', encoding="utf-8")
+
+            def configure(owner, dependency, valid, capture=True, io=True, bridge=True, public=False):
+                prop = "INTERFACE_LINK_LIBRARIES" if public else "LINK_LIBRARIES"
+                with self.subTest(owner=owner, dependency=dependency, capture=capture, io=io,
+                                  bridge=bridge, prop=prop):
+                    result = subprocess.run([
+                        "cmake", "-S", root, "-B", root / "build", f"-DOWNER={owner}",
+                        f"-DDEPENDENCY={dependency}", f"-DLINK_PROPERTY={prop}",
+                        f"-DORIGO_BUILD_CAPTURE={capture}", f"-DORIGO_BUILD_CAPTURE_IO={io}",
+                        "-DORIGO_APP_COMPONENTS=" + ("app_entry;graph_capture" if bridge else "app_entry"),
+                    ], capture_output=True, text=True, errors="replace")
+                    self.assertEqual(result.returncode == 0, valid, result.stderr)
+                    if not valid:
+                        self.assertIn(f"Unexpected dependency of {owner}", result.stderr)
+
+            for case in cases:
+                configure(*case)
+            configure(host, "origo::render_session", False, public=True)
+            for link in ("origo::graph_capture", "origo::capture_io"):
+                configure(host, link, True)
+                configure(host, link, False, capture=False)
+                configure(host, link, False, io=False)
+                configure(host, link, False, bridge=False)
+
     def test_public_dependencies(self):
         headers = {
             "profiling": ("Context", "Definition", "Session", "History"),
@@ -90,7 +143,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             "rendergraph": ("Execution",),
             "render": ("RenderScene",),
             "devtools": ("ProfileInspection", "ProfilerPanel"),
-            "app": ("Window",),
+            "app": ("Window", "ExecutionRun", "GraphCapture"),
             "core": ("Require",),
             "geometry": ("ProceduralGeometry",),
             "math": ("Math",),
@@ -99,6 +152,14 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("geometry/Generator.cpp", "origo/math/Math.h", None),
             ("geometry/Generator.cpp", "origo/render/RenderScene.h", "geometry -> render"),
             ("apps/geometry-foundry/Main.cpp", "origo/geometry/ProceduralGeometry.h", None),
+            ("apps/geometry-foundry/Main.cpp", "origo/rhi/Device.h", "geometry-foundry -> rhi"),
+            ("apps/geometry-foundry/Main.cpp", "origo/render/RenderScene.h", "geometry-foundry -> render"),
+            ("apps/geometry-foundry/Offscreen.h", "origo/app/ExecutionRun.h", None),
+            ("apps/geometry-foundry/Offscreen.h", "origo/render/RenderScene.h", None),
+            ("apps/geometry-foundry/Offscreen.h", "origo/rhi/Device.h", None),
+            ("apps/geometry-foundry/Archive.cpp", "origo/app/GraphCapture.h", None),
+            ("apps/geometry-foundry/Offscreen.h", "origo/app/Window.h", "foundry_offscreen -> app"),
+            ("apps/geometry-foundry/Output.cpp", "imgui.h", "foundry_offscreen -> imgui"),
             ("apps/geometry-foundry/World.cpp", "origo/geometry/ProceduralGeometry.h",
              "foundry_simulation -> geometry"),
             ("apps/geometry-foundry/Replay.cpp", "origo/rhi/Device.h", "foundry_simulation -> rhi"),
@@ -189,6 +250,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             self.assertTrue(all("reaches render-session file" in error for error in errors))
 
     def test_test_only_exports(self):
+        foundry = Path("apps/geometry-foundry")
         graph = Path("src/rendergraph")
         render = Path("src/render")
         viewer = Path("apps/viewer")
@@ -199,6 +261,14 @@ class TestHeaderBoundaries(unittest.TestCase):
         private_test = rhi / "tests/bindless/DrawProbeSupport.h"
         public = rhi / "include/origo/rhi/Device.h"
         cases = (
+            (foundry, "Main.cpp", "Offscreen.h", "forbidden dependency geometry-foundry -> foundry_offscreen"),
+            (foundry, "World.h", "Output.h", "forbidden dependency foundry_simulation -> foundry_offscreen"),
+            (foundry, "Replay.cpp", "Submission.h", "forbidden dependency foundry_simulation -> foundry_offscreen"),
+            (foundry, "SceneAdapter.cpp", "World.h", None),
+            (foundry, "Offscreen.cpp", "Output.h", None),
+            (foundry, "Offscreen.cpp", "ExecutionImpl.h", "private"),
+            (foundry, "Offscreen.cpp", "ViewerHost.h", "private"),
+            (foundry, "Offscreen.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
             (viewer, "tests/CourtyardWorkTests.cpp", "origo/render/test/FixedWorkFixture.h", None),
             (viewer, "WindowHost.cpp", "origo/render/test/FixedWorkFixture.h", "test-only"),
             (viewer, "tests/CourtyardWorkTests.cpp", "SceneObservationTests.h", "private"),
@@ -222,6 +292,9 @@ class TestHeaderBoundaries(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             targets = dict.fromkeys((test_device, shader_abi, private_test, public), rhi)
+            targets[viewer / "ViewerHost.h"] = viewer
+            for header in ("World.h", "Offscreen.h", "Output.h", "Submission.h"):
+                targets[foundry / header] = foundry
             targets[graph / "ExecutionImpl.h"] = graph
             targets[render / "tests/support/include/origo/render/test/FixedWorkFixture.h"] = render
             targets[render / "tests/SceneObservationTests.h"] = render
@@ -235,6 +308,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                     header = f"<{include}>" if include.startswith("origo/") else f'"{include}"'
                     (root / source).write_text(f"#include {header}\n", encoding="utf-8")
                     violations = list(check_includes(root, {**targets, source: module}))
+                    (root / source).write_text("", encoding="utf-8")
                     if expected:
                         self.assertEqual(len(violations), 1)
                         self.assertIn(f"reaches {expected} file", violations[0])
