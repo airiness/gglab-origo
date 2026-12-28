@@ -9,6 +9,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -56,12 +62,153 @@ namespace
         }
         return hash;
     }
+
+    void CheckLine(std::istream& input)
+    {
+        input >> std::ws;
+        core::Require(input.eof() && !input.bad(), "Extra command fields");
+    }
+
+    void Record(const char* path, const char* checkpoints)
+    {
+        core::Require(!std::filesystem::exists(path), "Recipe already exists");
+        std::string line;
+        std::string command;
+        std::getline(std::cin, line);
+        std::istringstream header(line);
+        header >> command;
+        core::Require(command == "start", "Expected start tickHz capacity seed candidateBudget");
+        LiveRecording live(ReadStart(header));
+        CheckLine(header);
+        const auto& world = live.GetWorld();
+        std::optional<Intent> draft;
+        std::ofstream trace;
+        if (checkpoints)
+        {
+            core::Require(std::filesystem::weakly_canonical(path) !=
+                              std::filesystem::weakly_canonical(checkpoints),
+                          "Use separate recipe and checkpoint files");
+            core::Require(!std::filesystem::exists(checkpoints), "Checkpoint file already exists");
+            trace.open(checkpoints);
+            WriteCheckpoint(trace, world, {});
+        }
+
+        const auto queue = [&](const Intent& intent)
+        {
+            const auto serial = live.Commit(intent);
+            std::cout << "queued tick " << world.tick + 1 << " event " << serial << '\n';
+        };
+        std::cout << "ready tick 0\n";
+        while (std::getline(std::cin, line))
+        {
+            std::istringstream input(line);
+            if (!(input >> command))
+            {
+                continue;
+            }
+            if (command == "preview" || command == "queue")
+            {
+                const auto intent = ReadIntent(input);
+                CheckLine(input);
+                if (command == "preview")
+                {
+                    draft = intent;
+                    std::cout << "preview ";
+                    WriteIntent(std::cout, *draft);
+                    continue;
+                }
+                queue(intent);
+                continue;
+            }
+            if (command == "advance" || command == "step")
+            {
+                int64_t count = 1;
+                if (command == "advance")
+                {
+                    core::Require(input >> count && count > 0 &&
+                                      static_cast<Tick>(count) <=
+                                          std::numeric_limits<uint32_t>::max() - world.tick,
+                                  "Invalid tick count");
+                }
+                CheckLine(input);
+                for (int64_t i = 0; i < count; ++i)
+                {
+                    const auto changes =
+                        command == "step" ? std::optional{live.Step()} : live.Advance();
+                    if (!changes)
+                    {
+                        break;
+                    }
+                    if (trace.is_open())
+                    {
+                        WriteCheckpoint(trace, world, *changes);
+                    }
+                }
+                std::cout << "tick " << world.tick << " births " << world.births << " rejected "
+                          << world.rejected << " deaths " << world.deaths << " live "
+                          << world.active.size() << '\n';
+                continue;
+            }
+
+            CheckLine(input);
+            if (command == "commit" || command == "cancel")
+            {
+                core::Require(draft.has_value(), "No preview");
+                if (command == "commit")
+                {
+                    queue(*draft);
+                }
+                else
+                {
+                    std::cout << "cancelled preview\n";
+                }
+                draft.reset();
+            }
+            else if (command == "pause" || command == "resume")
+            {
+                live.SetPaused(command == "pause");
+                std::cout << command << " tick " << world.tick << '\n';
+            }
+            else if (command == "stop")
+            {
+                core::Require(!draft, "Commit or cancel the preview first");
+                const auto recording = live.Stop();
+                if (trace.is_open())
+                {
+                    trace.close();
+                    core::Require(trace.good(), "Could not finish checkpoints");
+                }
+                core::Require(!std::filesystem::exists(path), "Recipe already exists");
+                std::ofstream output(path);
+                Save(output, recording);
+                output.close();
+                core::Require(output.good(), "Could not finish recording");
+                std::cout << "saved ticks " << recording.GetEnd() << " events "
+                          << recording.GetEvents().size() << '\n';
+                return;
+            }
+            else
+            {
+                throw std::runtime_error("Unknown recording command");
+            }
+        }
+        throw std::runtime_error("Missing stop command");
+    }
 }
 
 int main(int argc, char** argv)
 {
     try
     {
+        if (argc >= 2 && std::string_view(argv[1]) == "--record")
+        {
+            core::Require(argc == 3 || argc == 4,
+                          "Usage: origo-foundry-replay --record new-recipe [new-checkpoints]");
+            Record(argv[2], argc == 4 ? argv[3] : nullptr);
+            std::cout.flush();
+            core::Require(std::cout.good(), "Could not write recording progress");
+            return 0;
+        }
         core::Require(argc >= 2 && argc <= 4,
                       "Usage: origo-foundry-replay recipe [new-trace [reference-trace]]");
         if (argc == 4)

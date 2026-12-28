@@ -2,7 +2,7 @@
 
 ## CPU replay
 
-The console program advances a fixed number of simulation ticks. Its only Origo
+The console program records emitter commands or replays a fixed number of ticks. Its only Origo
 libraries are the application-local simulation and [procedural geometry](../../src/geometry/README.md).
 The simulation uses Math and Core. The host supplies advancement requests and
 owns any sampling schedule. No window, device, shader compiler or live service is needed.
@@ -48,6 +48,59 @@ changes host cadence and verifies a corrupted trace. The replay file test runs t
 CLI with both line endings and checks extra records on both sides. Extended adds longer
 mixed-emitter runs. Run the program with `BUILD_TESTING=OFF` by building only
 `origo-foundry-replay` in a separate configuration.
+
+### Record a run
+
+Run `& $exe --record "$b/storm.txt" "$b/live.txt"` and enter one command per line.
+The first line sets tick frequency, live capacity, seed and candidate budget.
+Choose when to stop as you go. This example previews a burst, changes it, queues
+it during a pause and lets the rain die out.
+
+```text
+start 60 64 17 100
+queue 1 configure mixed 1 5 0.5 0.25 9.81 0 2 0 0 1 0 1 1 3
+queue 1 rate 1000
+advance 3
+pause
+preview 1 burst 10
+cancel
+preview 1 burst 2
+commit
+step
+queue 1 rate 0
+resume
+advance 5
+stop
+```
+
+- `queue` takes the emitter and action fields below. `preview` replaces a draft.
+  `cancel` drops the draft and `commit` queues it. Only queueing assigns the next
+  open tick and a serial. Neither preview nor cancellation touches candidate keys.
+- `advance N` requests N ticks while running. During a pause it consumes nothing.
+  `step` runs one tick and preserves the pause state. Waiting between commands
+  creates no demand. A real-time host would schedule steps outside the simulation.
+- `stop` ends input and saves the complete prefix from empty tick zero through the
+  last completed tick, including ticks after the last command took effect.
+  Finish at least one step and resolve all drafts and queued events before stopping.
+  Invalid commands, premature EOF and budget errors terminate the session with
+  exit 1. Discard partial files after any failure. Use fresh paths.
+
+The optional second output streams live checkpoints, starting at tick zero.
+Replay the saved recipe and compare every checkpoint in PowerShell.
+
+```powershell
+& $exe "$b/storm.txt" "$b/replayed.txt"
+if ($LASTEXITCODE) { throw "Replay failed" }
+$actual = Get-Content "$b/replayed.txt" | Where-Object { $_.StartsWith("tick ") }
+if (Compare-Object (Get-Content "$b/live.txt") $actual -SyncWindow 0 -CaseSensitive) {
+    throw "Live checkpoints differ from replay"
+}
+```
+
+Keep the whole recipe. A later snapshot omits earlier rate credit, deaths and
+rejections. Removing events and rewriting the count can produce another valid
+recipe. Use the original input and independent checkpoints to verify identity.
+The recorder keeps all committed events in memory and copies them at stop.
 
 ### Recording format
 

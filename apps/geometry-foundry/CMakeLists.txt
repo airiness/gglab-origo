@@ -13,7 +13,7 @@ origo_source_tree(origo-foundry-replay .)
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_executable(origo-foundry-tests tests/SimulationTests.cpp tests/Reference.cpp tests/Reference.h
-        tests/CheckReplayFiles.cmake)
+        tests/CheckReplayFiles.cmake tests/CheckRecording.cmake)
     target_link_libraries(origo-foundry-tests PRIVATE origo-foundry-simulation)
     target_include_directories(origo-foundry-tests PRIVATE .)
     origo_set_msvc_options(origo-foundry-tests)
@@ -31,7 +31,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_test(NAME origo-foundry-replay-files COMMAND "${CMAKE_COMMAND}"
         "-DREPLAY=$<TARGET_FILE:origo-foundry-replay>" "-DTESTS=$<TARGET_FILE:origo-foundry-tests>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckReplayFiles.cmake")
-    set_tests_properties(origo-foundry-replay-files PROPERTIES LABELS core)
+    add_test(NAME origo-foundry-recording COMMAND "${CMAKE_COMMAND}"
+        "-DREPLAY=$<TARGET_FILE:origo-foundry-replay>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CheckRecording.cmake")
+    set_tests_properties(origo-foundry-replay-files origo-foundry-recording PROPERTIES LABELS core)
     set_tests_properties(origo-foundry-replay PROPERTIES LABELS core
         PASS_REGULAR_EXPRESSION "ticks 122 births 1025 rejected 0 deaths 1 live 1024 sections 6144")
 else()

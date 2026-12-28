@@ -61,12 +61,14 @@ namespace origo::foundry
     {
     };
 
+    using EmitterAction = std::variant<Payload, Burst, Rate, Clear>;
+
     struct Event
     {
         Tick tick;
         uint64_t serial;
         uint32_t emitter;
-        std::variant<Payload, Burst, Rate, Clear> action;
+        EmitterAction action;
     };
 
     struct CandidateKey

@@ -39,9 +39,8 @@ namespace origo::foundry
             return {Read<double>(input), Read<double>(input), Read<double>(input)};
         }
 
-        Event ReadEvent(std::istream& input)
+        EmitterAction ReadAction(std::istream& input)
         {
-            Event event{Read<Tick>(input), Read<uint64_t>(input), Read<uint32_t>(input), Clear{}};
             std::string action;
             input >> action;
             if (action == "configure")
@@ -64,21 +63,18 @@ namespace origo::foundry
                 p.spread = Read<double>(input);
                 p.speedSpread = Read<double>(input);
                 p.spin = Read<double>(input);
-                event.action = p;
+                return p;
             }
-            else if (action == "burst")
+            if (action == "burst")
             {
-                event.action = Burst{Read<uint32_t>(input)};
+                return Burst{Read<uint32_t>(input)};
             }
-            else if (action == "rate")
+            if (action == "rate")
             {
-                event.action = Rate{Read<uint32_t>(input)};
+                return Rate{Read<uint32_t>(input)};
             }
-            else
-            {
-                Require(action == "clear", "Unknown event");
-            }
-            return event;
+            Require(action == "clear", "Unknown event");
+            return Clear{};
         }
 
         std::ostream& operator<<(std::ostream& out, const glm::dvec3& v)
@@ -90,31 +86,33 @@ namespace origo::foundry
         {
             return out << key.emitter << '/' << key.emission << '/' << key.ordinal;
         }
+    }
 
-        void WriteEvent(std::ostream& out, const Event& event)
+    void WriteIntent(std::ostream& out, const Intent& intent)
+    {
+        out << std::defaultfloat << std::dec
+            << std::setprecision(std::numeric_limits<double>::max_digits10) << intent.emitter
+            << ' ';
+        if (const auto* p = std::get_if<Payload>(&intent.action))
         {
-            out << event.tick << ' ' << event.serial << ' ' << event.emitter << ' ';
-            if (const auto* p = std::get_if<Payload>(&event.action))
-            {
-                out << "configure " << kShapes.at(static_cast<size_t>(p->shape)) << ' '
-                    << static_cast<int>(p->randomMaterial) << ' ' << p->lifetime << ' ' << p->size
-                    << ' ' << p->radius << ' ' << p->gravity << ' ' << p->origin << ' '
-                    << p->velocity << ' ' << p->spread << ' ' << p->speedSpread << ' ' << p->spin;
-            }
-            else if (const auto* burst = std::get_if<Burst>(&event.action))
-            {
-                out << "burst " << burst->count;
-            }
-            else if (const auto* rate = std::get_if<Rate>(&event.action))
-            {
-                out << "rate " << rate->perSecond;
-            }
-            else
-            {
-                out << "clear";
-            }
-            out << '\n';
+            out << "configure " << kShapes.at(static_cast<size_t>(p->shape)) << ' '
+                << static_cast<int>(p->randomMaterial) << ' ' << p->lifetime << ' ' << p->size
+                << ' ' << p->radius << ' ' << p->gravity << ' ' << p->origin << ' ' << p->velocity
+                << ' ' << p->spread << ' ' << p->speedSpread << ' ' << p->spin;
         }
+        else if (const auto* burst = std::get_if<Burst>(&intent.action))
+        {
+            out << "burst " << burst->count;
+        }
+        else if (const auto* rate = std::get_if<Rate>(&intent.action))
+        {
+            out << "rate " << rate->perSecond;
+        }
+        else
+        {
+            out << "clear";
+        }
+        out << '\n';
     }
 
     Recording::Recording(Start start, Tick end) : m_Start(start), m_End(end)
@@ -136,16 +134,26 @@ namespace origo::foundry
     void Save(std::ostream& output, const Recording& recording)
     {
         const auto start = recording.GetStart();
-        output << std::defaultfloat << std::dec
-               << std::setprecision(std::numeric_limits<double>::max_digits10) << kVersion << ' '
-               << start.tickRate << ' ' << start.capacity << ' ' << start.seed << ' '
-               << start.candidateBudget << ' ' << recording.GetEnd() << ' '
+        output << std::dec << kVersion << ' ' << start.tickRate << ' ' << start.capacity << ' '
+               << start.seed << ' ' << start.candidateBudget << ' ' << recording.GetEnd() << ' '
                << recording.GetEvents().size() << '\n';
         for (const auto& event : recording.GetEvents())
         {
-            WriteEvent(output, event);
+            output << event.tick << ' ' << event.serial << ' ';
+            WriteIntent(output, {event.emitter, event.action});
         }
         Require(output.good(), "Could not write recording");
+    }
+
+    Start ReadStart(std::istream& input)
+    {
+        return {Read<uint32_t>(input), Read<uint32_t>(input), Read<uint64_t>(input),
+                Read<uint32_t>(input)};
+    }
+
+    Intent ReadIntent(std::istream& input)
+    {
+        return {Read<uint32_t>(input), ReadAction(input)};
     }
 
     Recording Load(std::istream& input)
@@ -153,16 +161,58 @@ namespace origo::foundry
         std::string version;
         input >> version;
         Require(version == kVersion, "Unknown recording version");
-        const Start start{Read<uint32_t>(input), Read<uint32_t>(input), Read<uint64_t>(input),
-                          Read<uint32_t>(input)};
+        const auto start = ReadStart(input);
         Recording result(start, Read<Tick>(input));
         const auto count = Read<uint64_t>(input);
         for (uint64_t i = 0; i < count; ++i)
         {
-            result.Record(ReadEvent(input));
+            const auto tick = Read<Tick>(input);
+            const auto serial = Read<uint64_t>(input);
+            const auto intent = ReadIntent(input);
+            result.Record({tick, serial, intent.emitter, intent.action});
         }
         input >> std::ws;
         Require(input.eof() && !input.bad(), "Trailing data or read error");
+        return result;
+    }
+
+    uint64_t LiveRecording::Commit(const Intent& intent)
+    {
+        Require(!m_Stopped, "Recording stopped");
+        Require(m_World.tick < std::numeric_limits<uint32_t>::max(), "Simulation exhausted");
+        const Event event{m_World.tick + 1, m_History.size() + 1, intent.emitter, intent.action};
+        Validate(event);
+        m_History.push_back(event);
+        return event.serial;
+    }
+
+    std::optional<Changes> LiveRecording::Advance()
+    {
+        if (m_Paused || m_Stopped)
+        {
+            return std::nullopt;
+        }
+        return Step();
+    }
+
+    Changes LiveRecording::Step()
+    {
+        Require(!m_Stopped, "Recording stopped");
+        // Live serials are dense. Only a successful step moves the consumed prefix.
+        const auto consumed = static_cast<size_t>(m_World.lastEvent);
+        return m_World.Step(std::span<const Event>(m_History).subspan(consumed));
+    }
+
+    Recording LiveRecording::Stop()
+    {
+        Require(!m_Stopped, "Recording stopped");
+        Require(m_World.lastEvent == m_History.size(), "Unprocessed events on the next tick");
+        Recording result(m_World.start, m_World.tick);
+        for (const auto& event : m_History)
+        {
+            result.Record(event);
+        }
+        m_Stopped = true;
         return result;
     }
 

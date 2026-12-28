@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -139,6 +140,131 @@ namespace
         ExpectError([&] { Compare(original, corrupt); },
                     "tick 2 candidate 1/2/0 config 1 birth 97");
         Require(RunAt(loaded, 60) == expected, "Outcomes must never feed the simulation");
+    }
+
+    void CheckLiveRecording()
+    {
+        LiveRecording live({60, 3, 17, 4});
+        const auto& world = live.GetWorld();
+        std::ostringstream observed;
+        const auto checkpoint = [&](Changes changes)
+        {
+            WriteCheckpoint(observed, world, changes);
+            return changes;
+        };
+        ExpectError([&] { live.Stop(); }, "final tick");
+        ExpectError([&] { live.Commit({7, Burst{0}}); }, "Empty burst");
+        Payload payload;
+        payload.gravity = 0;
+        payload.lifetime = 2;
+        Require(live.Commit({7, payload}) == 1 && live.Commit({7, Rate{90}}) == 2,
+                "First configuration and rate");
+        const auto first = checkpoint(live.Advance().value());
+        Require(first.candidates.size() == 1 && first.candidates[0].key == CandidateKey{7, 1, 0} &&
+                    first.candidates[0].accepted == 1 && world.emitters.at(7).remainder == 30,
+                "First continuous birth");
+
+        live.SetPaused(true);
+        payload.shape = Shape::Sphere;
+        payload.lifetime = 1;
+        live.Commit({7, payload});
+        live.Commit({7, Burst{1}});
+        payload.shape = Shape::Torus;
+        payload.lifetime = 4;
+        live.Commit({7, payload});
+        live.Commit({7, Burst{1}});
+        Require(!live.Advance() && world.tick == 1 && world.lastEvent == 2 &&
+                    world.emitters.at(7).remainder == 30,
+                "Paused commands leaked into the completed prefix");
+        ExpectError([&] { live.Stop(); }, "Unprocessed events");
+        const auto second = checkpoint(live.Step());
+        Require(!live.Advance() && world.tick == 2 && world.lastEvent == 6 && world.Find(1) &&
+                    world.Find(2) && world.Find(3) && world.Find(1)->shape == Shape::Cube &&
+                    world.Find(2)->shape == Shape::Sphere && world.Find(3)->shape == Shape::Torus,
+                "Single step or burst snapshots");
+        const Candidate expected[] = {
+            {{7, 2, 0}, 3, 2}, {{7, 3, 0}, 5, 3}, {{7, 4, 0}, 5, 0}, {{7, 4, 1}, 5, 0}};
+        Require(second.candidates.size() == std::size(expected), "Burst and continuous demand");
+        for (size_t i = 0; i < std::size(expected); ++i)
+        {
+            const auto& actual = second.candidates[i];
+            Require(actual.key == expected[i].key &&
+                        actual.configuration == expected[i].configuration &&
+                        actual.accepted == expected[i].accepted,
+                    "Burst configuration or capacity refusal");
+        }
+        live.SetPaused(false);
+        const auto third = checkpoint(live.Advance().value());
+        Require(third.deaths.size() == 2 && third.deaths[0].id == 1 && third.deaths[1].id == 2 &&
+                    third.deaths[0].reason == DeathReason::Lifetime &&
+                    third.deaths[1].reason == DeathReason::Lifetime &&
+                    third.candidates.at(0).key == CandidateKey{7, 5, 0} &&
+                    third.candidates.at(0).accepted == 4,
+                "Expiry and admission after capacity refusals");
+        live.Commit({7, Rate{0}});
+        Require(checkpoint(live.Step()).candidates.empty() && world.emitters.at(7).remainder == 0,
+                "Stop must discard fractional credit");
+        live.Commit({7, Clear{}});
+        live.Commit({7, Burst{1}});
+        const auto fifth = checkpoint(live.Step());
+        Require(fifth.deaths.size() == 2 && fifth.deaths[0].id == 3 && fifth.deaths[1].id == 4 &&
+                    fifth.deaths[0].reason == DeathReason::Clear &&
+                    fifth.candidates.at(0).accepted == 5 && world.births == 5,
+                "Clear must retain the emitter and object history");
+        while (world.tick < 10)
+        {
+            checkpoint(live.Advance().value());
+        }
+        const auto recording = live.Stop();
+        Require(recording.GetEnd() == 10 && recording.GetEvents().size() == 9 &&
+                    world.active.empty() && world.deaths == 5 && world.rejected == 2 &&
+                    !live.Advance(),
+                "Stopped prefix lost its quiet tail");
+        ExpectError([&] { live.Commit({7, Clear{}}); }, "stopped");
+        ExpectError([&] { live.Step(); }, "stopped");
+        ExpectError([&] { live.Stop(); }, "stopped");
+
+        std::stringstream tape;
+        Save(tape, recording);
+        const auto loaded = Load(tape);
+        test::CheckAgainstReference(loaded);
+        for (const auto hz : {30u, 144u})
+        {
+            std::istringstream reference(observed.str());
+            std::istringstream replay(RunAt(loaded, hz));
+            Compare(reference, replay);
+        }
+
+        // Both edits still describe legal runs. Compare outcomes to the original live prefix.
+        Recording missing(loaded.GetStart(), loaded.GetEnd());
+        Recording reordered(loaded.GetStart(), loaded.GetEnd());
+        const auto events = loaded.GetEvents();
+        for (auto event : events)
+        {
+            if (event.serial != 2)
+            {
+                missing.Record(event);
+            }
+            if (event.serial == 3)
+            {
+                event.action = events[3].action;
+            }
+            else if (event.serial == 4)
+            {
+                event.action = events[2].action;
+            }
+            reordered.Record(event);
+        }
+        const auto compare = [&](const Recording& variant)
+        {
+            std::istringstream reference(observed.str());
+            std::istringstream actual(RunAt(variant, 60));
+            Compare(reference, actual);
+        };
+        ExpectError([&] { compare(missing); }, "actual    tick 1 event 1");
+        ExpectError([&] { compare(reordered); },
+                    "actual    tick 2 candidate 7/2/0 config 1 birth 2");
+        compare(loaded);
     }
 
     void CheckReuse()
@@ -336,6 +462,15 @@ namespace
         Replay replay(input);
         ExpectError([&] { replay.Step(); }, "budget");
         Require(!replay.GetWorld().tick && replay.GetWorld().emitters.empty(), "Partial mutation");
+        LiveRecording live(input.GetStart());
+        live.Commit({1, Rate{60}});
+        live.Commit({1, Burst{1}});
+        ExpectError([&] { live.Step(); }, "budget");
+        ExpectError([&] { live.Stop(); }, "Unprocessed events");
+        Require(live.GetWorld().tick == 0 && live.Commit({1, Rate{0}}) == 3 &&
+                    live.Step().candidates.at(0).accepted == 1,
+                "Failed step must keep all pending requests on the same open tick");
+        test::CheckAgainstReference(live.Stop());
         std::istringstream left("tick 1\ntick 2\n");
         std::istringstream right("tick 1\n");
         ExpectError([&] { Compare(left, right); }, "line 2");
@@ -393,6 +528,7 @@ int main(int argc, char** argv)
         Require(argc == 1, "Expected no arguments, --turnover or --compare reference actual");
         CheckOneTick();
         CheckRateAndReplay();
+        CheckLiveRecording();
         CheckReuse();
         CheckContactAndStop();
         CheckContactBoundaries();
