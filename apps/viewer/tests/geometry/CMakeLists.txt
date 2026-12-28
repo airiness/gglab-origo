@@ -1,0 +1,7 @@
+add_executable(origo-viewer-geometry-tests GeometrySceneTests.cpp)
+target_link_libraries(origo-viewer-geometry-tests PRIVATE origo::geometry origo::render)
+origo_set_msvc_options(origo-viewer-geometry-tests)
+set_property(TARGET origo-viewer-geometry-tests PROPERTY FOLDER "Tests/Viewer")
+origo_source_tree(origo-viewer-geometry-tests .)
+add_test(NAME generate-viewer-geometry COMMAND origo-viewer-geometry-tests)
+set_tests_properties(generate-viewer-geometry PROPERTIES LABELS "core;viewer")

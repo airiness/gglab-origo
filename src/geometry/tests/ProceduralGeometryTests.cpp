@@ -1,7 +1,6 @@
-#include "ProceduralGeometry.h"
+#include <origo/geometry/ProceduralGeometry.h>
 
 #include <origo/core/Require.h>
-#include <origo/render/RenderScene.h>
 
 #include <glm/geometric.hpp>
 
@@ -13,13 +12,14 @@
 #include <map>
 #include <numeric>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace
 {
     using namespace origo;
 
-    void CheckFaces(const viewer::ProceduralGeometry& mesh)
+    void CheckFaces(const geometry::ProceduralGeometry& mesh)
     {
         core::Require(mesh.positions.size() == mesh.normals.size(),
                       "Every vertex must have a normal");
@@ -52,7 +52,7 @@ namespace
         }
     }
 
-    void CheckClosedMesh(const viewer::ProceduralGeometry& mesh,
+    void CheckClosedMesh(const geometry::ProceduralGeometry& mesh,
                          std::span<const uint32_t> welded = {})
     {
         core::Require(mesh.positions.size() == mesh.normals.size() &&
@@ -116,9 +116,9 @@ namespace
             "Open or inconsistent seam on a closed surface");
     }
 
-    viewer::ProceduralGeometry CheckSphere(uint32_t longitude, uint32_t latitude)
+    void CheckSphere(uint32_t longitude, uint32_t latitude)
     {
-        auto mesh = viewer::MakeSphere(2, longitude, latitude);
+        auto mesh = geometry::MakeSphere(2, longitude, latitude);
         const auto ringVertices = longitude * (latitude - 1);
         core::Require(mesh && mesh->positions.size() == ringVertices + 2 &&
                           mesh->triangleIndices.size() == 6 * ringVertices &&
@@ -136,12 +136,11 @@ namespace
             core::Require(glm::length(mesh->positions[i] - 2.0f * mesh->normals[i]) < 1e-6f,
                           "Sphere normals must point radially outward");
         }
-        return std::move(*mesh);
     }
 
-    viewer::ProceduralGeometry CheckCylinder(uint32_t segments)
+    void CheckCylinder(uint32_t segments)
     {
-        auto mesh = viewer::MakeCylinder(2, 6, segments);
+        auto mesh = geometry::MakeCylinder(2, 6, segments);
         core::Require(mesh && mesh->positions.size() == 4 * segments + 2 &&
                           mesh->triangleIndices.size() == 12 * segments &&
                           mesh->sections.size() == 3 && mesh->boundsMin == glm::vec3(-2, -3, -2) &&
@@ -180,12 +179,11 @@ namespace
                                               [&](uint32_t index) { return index < 2 * segments; }),
                       "Cylinder side section must not use cap vertices");
         CheckClosedMesh(*mesh, welded);
-        return std::move(*mesh);
     }
 
-    viewer::ProceduralGeometry CheckTorus(uint32_t major, uint32_t tube)
+    void CheckTorus(uint32_t major, uint32_t tube)
     {
-        auto mesh = viewer::MakeTorus(2, 0.5f, major, tube);
+        auto mesh = geometry::MakeTorus(2, 0.5f, major, tube);
         core::Require(mesh && mesh->positions.size() == major * tube &&
                           mesh->triangleIndices.size() == 6 * major * tube &&
                           mesh->sections.size() == 1 &&
@@ -200,44 +198,68 @@ namespace
             core::Require(glm::length((p - center) - 0.5f * mesh->normals[i]) < 1e-6f,
                           "Torus normal must bend with the tube, including the inner surface");
         }
-        return std::move(*mesh);
     }
 
-    void AddToScene(render::RenderScene& scene, const viewer::ProceduralGeometry& mesh,
-                    render::MaterialId material)
-    {
-        std::vector<render::GeometrySection> sections;
-        for (const auto& range : mesh.sections)
-        {
-            sections.push_back({range.firstTriangle, range.triangleCount, material});
-        }
-        const render::GeometryDesc desc{static_cast<uint32_t>(mesh.positions.size()),
-                                        static_cast<uint32_t>(mesh.triangleIndices.size() / 3),
-                                        mesh.boundsMin, mesh.boundsMax, sections};
-        const auto geometry =
-            scene.CreateGeometry(desc, {mesh.positions, mesh.triangleIndices, mesh.normals});
-        core::Require(std::holds_alternative<render::GeometryId>(geometry),
-                      "Generated geometry must pass RenderScene validation");
-        const auto instance = scene.CreateInstance({std::get<render::GeometryId>(geometry)});
-        core::Require(std::holds_alternative<render::InstanceId>(instance),
-                      "Generated geometry must be usable by a RenderScene instance");
-    }
-}
-
-int main()
-{
-    try
+    void CheckLimits()
     {
         for (const float invalid :
              {0.0f, -1.0f, std::numeric_limits<float>::denorm_min(),
               std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
         {
             core::Require(
-                !viewer::MakePlane(invalid, 2) && !viewer::MakePlane(2, invalid) &&
-                    !viewer::MakeCube(invalid),
+                !geometry::MakePlane(invalid, 2) && !geometry::MakePlane(2, invalid) &&
+                    !geometry::MakeCube(invalid),
                 "A dimension must be positive, finite, and have a representable half extent");
         }
-        const auto plane = viewer::MakePlane(4, 6);
+        for (const float invalid : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
+                                    std::numeric_limits<float>::quiet_NaN()})
+        {
+            core::Require(!geometry::MakeSphere(invalid, 3, 2) &&
+                              !geometry::MakeCylinder(invalid, 1, 3) &&
+                              !geometry::MakeCylinder(1, invalid, 3) &&
+                              !geometry::MakeTorus(invalid, 1, 3, 3) &&
+                              !geometry::MakeTorus(2, invalid, 3, 3),
+                          "Curved primitive dimensions must be positive and finite");
+        }
+        core::Require(!geometry::MakeSphere(1, 2, 4) && !geometry::MakeSphere(1, 4, 1) &&
+                          !geometry::MakeCylinder(1, 1, 2) && !geometry::MakeTorus(2, 1, 2, 3) &&
+                          !geometry::MakeTorus(2, 1, 3, 2),
+                      "Degenerate subdivisions must be rejected");
+        const float smallest = std::numeric_limits<float>::denorm_min();
+        core::Require(!geometry::MakeSphere(smallest, 16, 12) &&
+                          !geometry::MakeCylinder(smallest, 1, 16),
+                      "Roundoff must not introduce collapsed triangles");
+        constexpr auto kMax = std::numeric_limits<uint32_t>::max();
+        core::Require(
+            !geometry::MakeSphere(1, kMax, kMax) && !geometry::MakeSphere(1, 12000, 12000) &&
+                !geometry::MakeCylinder(1, 1, kMax) && !geometry::MakeCylinder(1, 1, 100000000) &&
+                !geometry::MakeTorus(2, 1, kMax, kMax) && !geometry::MakeTorus(2, 1, 12000, 12000),
+            "Overflowing draw or GPU byte counts must fail before allocation");
+        const float maxRadius = std::numeric_limits<float>::max();
+        core::Require(!geometry::MakeTorus(1, 1, 3, 3) && !geometry::MakeTorus(1, 2, 3, 3) &&
+                          !geometry::MakeTorus(maxRadius, maxRadius * 0.5f, 3, 3) &&
+                          !geometry::MakeTorus(1, std::numeric_limits<float>::epsilon() / 4, 3, 3),
+                      "Torus must have a representable tube thickness and a nonzero hole");
+
+        CheckSphere(257, 2);
+        CheckSphere(3, 257);
+        CheckCylinder(257);
+        CheckTorus(3, 257);
+        CheckTorus(257, 3);
+    }
+}
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        if (argc == 2 && std::string_view(argv[1]) == "--limits")
+        {
+            CheckLimits();
+            return 0;
+        }
+        core::Require(argc == 1, "Expected no arguments or --limits");
+        const auto plane = geometry::MakePlane(4, 6);
         core::Require(plane && plane->positions.size() == 4 && plane->triangleIndices.size() == 6 &&
                           plane->sections.size() == 1 && plane->boundsMin == glm::vec3(-2, 0, -3) &&
                           plane->boundsMax == glm::vec3(2, 0, 3),
@@ -251,7 +273,7 @@ int main()
                           "Plane must lie on XZ and face +Y");
         }
 
-        const auto cube = viewer::MakeCube(4);
+        const auto cube = geometry::MakeCube(4);
         core::Require(cube && cube->positions.size() == 24 && cube->triangleIndices.size() == 36 &&
                           cube->sections.size() == 6 && cube->boundsMin == glm::vec3(-2) &&
                           cube->boundsMax == glm::vec3(2),
@@ -273,54 +295,13 @@ int main()
                           "Cube must contain all six face normals");
         }
 
-        for (const float invalid : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
-                                    std::numeric_limits<float>::quiet_NaN()})
-        {
-            core::Require(
-                !viewer::MakeSphere(invalid, 3, 2) && !viewer::MakeCylinder(invalid, 1, 3) &&
-                    !viewer::MakeCylinder(1, invalid, 3) && !viewer::MakeTorus(invalid, 1, 3, 3) &&
-                    !viewer::MakeTorus(2, invalid, 3, 3),
-                "Curved primitive dimensions must be positive and finite");
-        }
-        core::Require(!viewer::MakeSphere(1, 2, 4) && !viewer::MakeSphere(1, 4, 1) &&
-                          !viewer::MakeCylinder(1, 1, 2) && !viewer::MakeTorus(2, 1, 2, 3) &&
-                          !viewer::MakeTorus(2, 1, 3, 2),
-                      "Degenerate subdivisions must be rejected");
-        const float smallest = std::numeric_limits<float>::denorm_min();
-        core::Require(!viewer::MakeSphere(smallest, 16, 12) &&
-                          !viewer::MakeCylinder(smallest, 1, 16),
-                      "Roundoff must not introduce collapsed triangles");
-        constexpr auto kMax = std::numeric_limits<uint32_t>::max();
-        core::Require(
-            !viewer::MakeSphere(1, kMax, kMax) && !viewer::MakeSphere(1, 12000, 12000) &&
-                !viewer::MakeCylinder(1, 1, kMax) && !viewer::MakeCylinder(1, 1, 100000000) &&
-                !viewer::MakeTorus(2, 1, kMax, kMax) && !viewer::MakeTorus(2, 1, 12000, 12000),
-            "Overflowing draw or GPU byte counts must fail before allocation");
-        const float maxRadius = std::numeric_limits<float>::max();
-        core::Require(!viewer::MakeTorus(1, 1, 3, 3) && !viewer::MakeTorus(1, 2, 3, 3) &&
-                          !viewer::MakeTorus(maxRadius, maxRadius * 0.5f, 3, 3) &&
-                          !viewer::MakeTorus(1, std::numeric_limits<float>::epsilon() / 4, 3, 3),
-                      "Torus must have a representable tube thickness and a nonzero hole");
-
-        const auto sphere = CheckSphere(11, 7);
-        const auto cylinder = CheckCylinder(11);
-        const auto torus = CheckTorus(13, 9);
+        CheckSphere(11, 7);
+        CheckCylinder(11);
+        CheckTorus(13, 9);
         CheckSphere(3, 2);
         CheckCylinder(3);
         CheckTorus(3, 3);
 
-        auto result = render::RenderScene::Create({5, 5, 1, 12});
-        core::Require(std::holds_alternative<render::RenderScene>(result),
-                      "Could not create scene");
-        auto scene = std::get<render::RenderScene>(std::move(result));
-        const auto material = scene.CreateMaterial({{1, 1, 1, 1}});
-        core::Require(std::holds_alternative<render::MaterialId>(material),
-                      "Could not create material");
-        AddToScene(scene, *plane, std::get<render::MaterialId>(material));
-        AddToScene(scene, *cube, std::get<render::MaterialId>(material));
-        AddToScene(scene, sphere, std::get<render::MaterialId>(material));
-        AddToScene(scene, cylinder, std::get<render::MaterialId>(material));
-        AddToScene(scene, torus, std::get<render::MaterialId>(material));
         return 0;
     }
     catch (const std::exception& error)

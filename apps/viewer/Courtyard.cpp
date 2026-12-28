@@ -2,9 +2,9 @@
 
 #include "CourtyardShot.h"
 #include "ViewerError.h"
-#include "geometry/ProceduralGeometry.h"
 
 #include <origo/core/Require.h>
+#include <origo/geometry/ProceduralGeometry.h>
 
 #include <glm/ext/matrix_transform.hpp>
 
@@ -21,7 +21,7 @@ namespace origo::viewer
             size_t sectionCount;
         };
 
-        Mesh AddMesh(render::RenderScene& scene, std::optional<ProceduralGeometry> mesh,
+        Mesh AddMesh(render::RenderScene& scene, std::optional<geometry::ProceduralGeometry> mesh,
                      std::initializer_list<render::MaterialId> materials)
         {
             core::Require(mesh.has_value(), "Could not generate courtyard mesh");
@@ -93,11 +93,13 @@ namespace origo::viewer
         const auto porcelain = addMaterial("Porcelain", {0.32f, 0.48f, 0.66f});
         const auto clay = addMaterial("Clay", {0.45f, 0.18f, 0.13f});
 
-        const auto ground = AddMesh(scene, MakePlane(14, 10), {paving});
-        const auto plinth = AddMesh(scene, MakeCylinder(1, 1, 32), {stone, stone, limestone});
-        const auto ring = AddMesh(scene, MakeTorus(1.18f, 0.22f, 48, 20), {glass});
-        const auto block = AddMesh(scene, MakeCube(1.4f), {sand, gold, gold, clay, sand, gold});
-        const auto orb = AddMesh(scene, MakeSphere(0.84f, 32, 16), {porcelain});
+        const auto ground = AddMesh(scene, geometry::MakePlane(14, 10), {paving});
+        const auto plinth =
+            AddMesh(scene, geometry::MakeCylinder(1, 1, 32), {stone, stone, limestone});
+        const auto ring = AddMesh(scene, geometry::MakeTorus(1.18f, 0.22f, 48, 20), {glass});
+        const auto block =
+            AddMesh(scene, geometry::MakeCube(1.4f), {sand, gold, gold, clay, sand, gold});
+        const auto orb = AddMesh(scene, geometry::MakeSphere(0.84f, 32, 16), {porcelain});
         std::vector<SceneInstance> instances;
         instances.reserve(kCourtyardInstances);
         const auto place = [&](Mesh mesh, std::string_view name, const char* label,

@@ -1,4 +1,4 @@
-#include "ProceduralGeometry.h"
+#include <origo/geometry/ProceduralGeometry.h>
 
 #include <array>
 #include <cmath>
@@ -6,7 +6,7 @@
 #include <numbers>
 #include <utility>
 
-namespace origo::viewer
+namespace origo::geometry
 {
     namespace
     {

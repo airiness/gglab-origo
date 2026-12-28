@@ -12,10 +12,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = tuple(Path(path) for path in (
     "src/devtools/capture",
-    "src/app", "src/core", "src/devtools", "src/math", "src/platform", "src/profiling",
+    "src/app", "src/core", "src/devtools", "src/geometry", "src/math", "src/platform", "src/profiling",
     "src/render", "src/rendergraph", "src/rhi", "src/shader",
     "tools/shaderc",
-    "apps/hub", "apps/viewer",
+    "apps/geometry-foundry", "apps/hub", "apps/viewer",
 ))
 SHARED_TEST_ROOTS = (
     Path("src/render/tests/support/include/origo/render/test"),
@@ -34,6 +34,9 @@ PRODUCTION_DEPENDENCIES = {
     "core": set(),
     "capture": {"core"},
     "math": {"core"},
+    "geometry": {"math"},
+    "foundry_simulation": {"core", "math"},
+    "geometry-foundry": {"core", "math", "geometry", "foundry_simulation"},
     "platform": {"core"},
     "shader": {"core"},
     "profiling_api": {"core"},
@@ -57,6 +60,8 @@ def layer(module, path):
         return "profiling_api"
     if module.name == "devtools" and path.stem == "ProfileInspection":
         return "profile_inspection"
+    if module.name == "geometry-foundry" and path.stem in {"World", "Replay"}:
+        return "foundry_simulation"
     if module.name == "app":
         if path.stem == "FramePacer":
             return "app_pacing"

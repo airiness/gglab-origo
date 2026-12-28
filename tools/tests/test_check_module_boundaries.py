@@ -11,6 +11,12 @@ class TestHeaderBoundaries(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cmake"), "Requires CMake")
     def test_configured_links(self):
         cases = (
+            ("origo_geometry", "origo::math", True),
+            ("origo_geometry", "origo::render", False),
+            ("origo-foundry-simulation", "origo::math", True),
+            ("origo-foundry-simulation", "origo::geometry", False),
+            ("origo-foundry-replay", "$<LINK_ONLY:origo::geometry>", True),
+            ("origo-foundry-replay", "$<LINK_ONLY:origo::rhi>", False),
             ("origo_capture", "origo::rhi", False),
             ("origo_capture", "origo::profiling", False),
             ("origo_graph_capture", "origo::capture", True),
@@ -49,10 +55,12 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "cmake_minimum_required(VERSION 3.24)\n"
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
-                "foreach(target IN ITEMS render rendergraph rhi profiling_api profiling app_pacing capture capture_io graph_capture profile_projection)\n"
+                "foreach(target IN ITEMS geometry math render rendergraph rhi profiling_api profiling app_pacing capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
+                "add_library(origo-foundry-simulation INTERFACE)\n"
+                "add_library(origo-foundry-replay INTERFACE)\n"
                 "add_library(origo-viewer-runtime INTERFACE)\n"
                 "add_library(origo-hub-launch INTERFACE)\n"
                 "add_library(origo-hub INTERFACE)\n"
@@ -79,8 +87,16 @@ class TestHeaderBoundaries(unittest.TestCase):
             "devtools": ("ProfileInspection", "ProfilerPanel"),
             "app": ("Window",),
             "core": ("Require",),
+            "geometry": ("ProceduralGeometry",),
+            "math": ("Math",),
         }
         cases = (
+            ("geometry/Generator.cpp", "origo/math/Math.h", None),
+            ("geometry/Generator.cpp", "origo/render/RenderScene.h", "geometry -> render"),
+            ("apps/geometry-foundry/Main.cpp", "origo/geometry/ProceduralGeometry.h", None),
+            ("apps/geometry-foundry/World.cpp", "origo/geometry/ProceduralGeometry.h",
+             "foundry_simulation -> geometry"),
+            ("apps/geometry-foundry/Replay.cpp", "origo/rhi/Device.h", "foundry_simulation -> rhi"),
             ("rhi/Device.cpp", "origo/profiling/Context.h", "rhi -> profiling_api"),
             ("rhi/include/origo/rhi/Device.h", "origo/profiling/History.h", "rhi -> profiling"),
             ("rendergraph/Execution.cpp", "origo/profiling/Context.h", None),
@@ -132,7 +148,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "FILES include/origo/render/RenderScene.h)\n", encoding="utf-8")
             for relative, include, expected in cases:
                 with self.subTest(source=relative, include=include):
-                    source = Path("src") / relative
+                    source = Path(relative) if relative.startswith("apps/") else Path("src") / relative
                     module = next(base for base in MODULES if base in source.parents)
                     (root / source).parent.mkdir(parents=True, exist_ok=True)
                     (root / source).write_text(f'#include "{include}"\n', encoding="utf-8")

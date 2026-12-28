@@ -34,6 +34,10 @@ origo_check_links(origo_capture_io PUBLIC origo_core
     PRIVATE nlohmann_json nlohmann_json::nlohmann_json bcrypt OpenSSL::Crypto)
 origo_check_links(origo-capture PRIVATE origo_capture_io)
 origo_check_links(origo_math PUBLIC origo_core)
+origo_check_links(origo_geometry PUBLIC origo_math)
+origo_check_links(origo-geometry-tests PRIVATE origo_geometry)
+origo_check_links(origo-foundry-simulation PUBLIC origo_math)
+origo_check_links(origo-foundry-replay PRIVATE origo-foundry-simulation origo_geometry)
 origo_check_links(origo_shader PRIVATE origo_core)
 origo_check_links(origo_profiling_api PUBLIC origo_core)
 origo_check_links(origo_profiling PUBLIC origo_profiling_api PRIVATE origo_core)
@@ -76,7 +80,7 @@ if(ORIGO_BUILD_VIEWER_WINDOW)
     endif()
 endif()
 origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_render_session
-    origo_platform_process origo_viewer_geometry nlohmann_json nlohmann_json::nlohmann_json
+    origo_platform_process origo_geometry nlohmann_json nlohmann_json::nlohmann_json
     ${viewerOptionalLinks})
 origo_check_links(origo-hub-launch PUBLIC origo_app_entry origo_rhi
     PRIVATE origo_platform origo-viewer-runtime nlohmann_json nlohmann_json::nlohmann_json)

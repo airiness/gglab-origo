@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-namespace origo::viewer
+namespace origo::geometry
 {
     struct TriangleRange
     {
