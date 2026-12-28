@@ -7,7 +7,7 @@
 
 #include <origo/core/Require.h>
 #include <origo/platform/Win32Window.h>
-#include <origo/rhi/Surface.h>
+#include <origo/rhi/win32/Surface.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 
 #include <chrono>
@@ -276,7 +276,7 @@ namespace origo::rhi::tests
                                                       true}));
         const auto handle = window->GetNativeHandle();
         auto instance = Take(Instance::Create({backend, true}));
-        auto surface = Take(Surface::Create(instance, {handle.hwnd, handle.hinstance}));
+        auto surface = Take(win32::CreateSurface(instance, {handle.hwnd, handle.hinstance}));
         auto selection =
             SelectAdapters(Take(instance.EnumerateAdapters({&surface, bindings})), request);
         core::Require(!HasAmbiguousUuid(selection), "Requested adapter UUID is ambiguous");

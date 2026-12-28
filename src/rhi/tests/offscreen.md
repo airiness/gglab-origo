@@ -11,8 +11,9 @@ Set `ORIGO_RHI_WINDOW` before adding Origo. The default is `WIN32` on Windows an
 probes from both backends. It still allows adapter selection, including DXGI.
 A windowed Viewer or the Windows bindless ABI probe requires `WIN32`.
 Use the same build of `origo::rhi` for all consumers. It propagates the
-`ORIGO_RHI_HAS_WIN32_SURFACE` definition. The public surface type remains available,
-but only a Win32 build declares the window handle and `Surface::Create`.
+`ORIGO_RHI_HAS_WIN32_SURFACE` definition. Both builds provide the same
+`<origo/rhi/Surface.h>`. Only Win32 exports the additional include directory for
+[window creation](presentation.md#win32-lifecycle-and-settlement).
 
 For the [standalone clear](#standalone-gpu-consumer), add
 `-DORIGO_RHI_WINDOW=NONE` to each single-backend configure command. For a combined
@@ -29,8 +30,11 @@ An explicit presentation request must return a backend error before native insta
 or factory creation. A window-capable build can also run offscreen. In that build,
 trying to create a surface on an offscreen instance is a usage error.
 
-For delivery, compare the two builds using a separate consumer translation unit
-that calls `Surface::Create(instance, {})`. Only the window build should compile.
+For delivery, use the compiler flags of an external target linked to `origo::rhi`.
+In both builds the common header alone must expose neither `Win32WindowHandle`
+nor `win32::CreateSurface`, and the old `Surface::Create(instance, {})` must fail.
+In a `NONE` build, verify that including `<origo/rhi/win32/Surface.h>` fails
+with a missing header diagnostic.
 Inspect compiler dependencies, library members, link maps and direct imports
 (`dumpbin /imports` on Windows). Default linker inputs and modules loaded indirectly
 do not prove API use. Trace the host and RHI from startup to exit. Check Vulkan

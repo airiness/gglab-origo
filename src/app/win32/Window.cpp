@@ -1,5 +1,6 @@
 #include <origo/app/Window.h>
 #include <origo/platform/Win32Window.h>
+#include <origo/rhi/win32/Surface.h>
 
 #include <format>
 #include <stdexcept>
@@ -50,7 +51,7 @@ namespace origo::app
     std::variant<rhi::Surface, rhi::RhiError> Window::CreateSurface(rhi::Instance& instance) const
     {
         const auto handle = m_Impl->window->GetNativeHandle();
-        return rhi::Surface::Create(instance, {handle.hwnd, handle.hinstance});
+        return rhi::win32::CreateSurface(instance, {handle.hwnd, handle.hinstance});
     }
 
     void Window::RestorePlacement(const platform::WindowPlacement& placement)

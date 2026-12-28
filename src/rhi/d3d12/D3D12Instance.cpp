@@ -3,6 +3,9 @@
 #include "D3D12Bindless.h"
 #include "D3D12Device.h"
 #include "D3D12Results.h"
+#if ORIGO_RHI_HAS_WIN32_SURFACE
+#include "win32/WindowBorrow.h"
+#endif
 
 #include <origo/platform/Win32FileVersion.h>
 
@@ -275,7 +278,7 @@ namespace origo::rhi
 
 #if ORIGO_RHI_HAS_WIN32_SURFACE
     std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-    d3d12::Instance::CreateSurface(Win32WindowHandle window)
+    d3d12::Instance::CreateSurface(const detail::WindowBorrow& window)
     {
         if (!presentation)
         {

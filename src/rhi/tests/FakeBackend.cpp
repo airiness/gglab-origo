@@ -1289,9 +1289,9 @@ namespace origo::rhi::fake
                 return std::make_unique<Surface>(gpu, retainNative);
             }
 
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
             std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-            CreateSurface(Win32WindowHandle) override
+            CreateSurface(const detail::WindowBorrow&) override
             {
                 return MakeSurface();
             }

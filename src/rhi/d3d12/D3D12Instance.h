@@ -31,7 +31,7 @@ namespace origo::rhi::d3d12
                              const BindlessDesc& request) override;
 #if ORIGO_RHI_HAS_WIN32_SURFACE
         std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-        CreateSurface(Win32WindowHandle window) override;
+        CreateSurface(const detail::WindowBorrow& window) override;
 #endif
         void RetainNativeUntilExit() override { retainUntilExit = true; }
 

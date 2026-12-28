@@ -126,10 +126,14 @@ def check_includes(root, files):
     shared_test_files = {path for path in test_files
                          if any(directory in path.parents for directory in SHARED_TEST_ROOTS)}
     public_files = set()
+    platform_headers = set()
     public_names = {}
     private_names = defaultdict(list)
     for path, module in files.items():
         relative = path.relative_to(module)
+        if module == Path("src/rhi") and relative.parts[:5] == ("win32", "include", "origo", "rhi", "win32"):
+            platform_headers.add(path)
+            relative = relative.relative_to("win32")
         if relative.parts[:3] == ("include", "origo", module.name):
             public_files.add(path)
             public_names[relative.relative_to("include").as_posix().casefold()] = path
@@ -169,6 +173,8 @@ def check_includes(root, files):
             for target in candidates:
                 if target in test_files and source not in test_files:
                     visibility = "test-only"
+                elif target in platform_headers and source in public_files and source not in platform_headers:
+                    visibility = "platform-specific"
                 elif source in render and target in session:
                     visibility = "render-session"
                 elif ((files[target] != module or source in public_files) and target not in public_files

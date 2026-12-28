@@ -27,7 +27,7 @@ namespace origo::rhi::vulkan
         CreateTexture(const TextureDesc& desc) override;
         std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
         CreateBuffer(const BufferDesc& desc) override;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
         CreateSwapchain(detail::SurfaceBackend& surface, const SwapchainDesc& desc) override;
 #endif
@@ -45,7 +45,7 @@ namespace origo::rhi::vulkan
         uint32_t maxPerStageUpdateAfterBindResources = 0;
         detail::ComputeLimits computeLimits{};
         bool retainNative = false;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         const char* presentFenceExtension = nullptr;
 #endif
         GraphicsQueue graphics{*this};

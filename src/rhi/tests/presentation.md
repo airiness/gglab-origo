@@ -36,6 +36,17 @@ ctest @tests -R '^origo-rhi-(contract-window-|window-logs$|(vulkan|d3d12)-presen
 
 ## Win32 lifecycle and settlement
 
+On Windows, link `origo::rhi` and include `<origo/rhi/win32/Surface.h>` for
+`origo::rhi::win32::CreateSurface(instance, {hwnd, hinstance})`. Keep the
+window and the presentation-enabled instance alive until the surface is
+destroyed. App hosts can continue to use `window.CreateSurface(instance)`.
+
+Build `origo_rhi_public_headers` and check that each `Surface.h` has its own
+translation unit. Compile a consumer using a named `origo::rhi::Win32WindowHandle`
+and another using braces. The old creation member and an unrelated window
+type must both fail to compile even with the platform header included.
+Check that including `<origo/app/Window.h>` does not pull in that header.
+
 Run `ctest @tests -R '^origo-rhi-surface-creation$'` for the Win32 creation contract.
 It uses a valid hidden window, checks the by-value signature and rejects instances
 without presentation. Test-local Vulkan functions check required extension names,

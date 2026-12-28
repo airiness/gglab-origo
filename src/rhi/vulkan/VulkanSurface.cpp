@@ -20,7 +20,7 @@ namespace origo::rhi
     }
 
     std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-    vulkan::Instance::CreateSurface(Win32WindowHandle window)
+    vulkan::Instance::CreateSurface(const detail::WindowBorrow& window)
     {
         const std::string_view platformExtension = vulkan::GetPlatformSurfaceExtension();
         const bool presents =

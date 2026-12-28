@@ -4,7 +4,7 @@
 #include "VulkanDevice.h"
 #include "VulkanResources.h"
 #include "VulkanResults.h"
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
 #include "VulkanSurfaceSupport.h"
 #endif
 
@@ -74,7 +74,7 @@ namespace origo::rhi
                                      detail.key == "swapchainRetirement";
                           });
             vulkan::AddQueueFamilyDetail(adapter, queueFamilyIndex, presents);
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
             if (presents)
             {
                 vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
@@ -169,7 +169,7 @@ namespace origo::rhi
                             "Vulkan 1.4 required, found " + vulkan::FormatVersion(version),
                             std::nullopt};
         }
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         if (desc.presentation)
         {
             auto extensions =
@@ -187,7 +187,7 @@ namespace origo::rhi
         app.apiVersion = VK_API_VERSION_1_4;
         VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         createInfo.pApplicationInfo = &app;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         createInfo.enabledExtensionCount = static_cast<uint32_t>(state->extensions.size());
         createInfo.ppEnabledExtensionNames = state->extensions.data();
 #endif
@@ -221,7 +221,7 @@ namespace origo::rhi
     vulkan::Instance::EnumerateAdapters([[maybe_unused]] const detail::SurfaceBackend* target,
                                         const BindlessDesc* request)
     {
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         const auto surface =
             target ? static_cast<const vulkan::Surface*>(target)->surface : VK_NULL_HANDLE;
 #endif
@@ -254,7 +254,7 @@ namespace origo::rhi
                 }
             }
             bool presents = false;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
             const char* presentFenceExtension = nullptr;
             if (reasons.empty() && surface)
             {
@@ -273,7 +273,7 @@ namespace origo::rhi
             }
 #endif
             vulkan::AddQueueFamilyDetail(gpu.info, graphicsFamily, presents);
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
             if (presents)
             {
                 vulkan::AddSwapchainRetirementDetail(gpu.info, presentFenceExtension);
@@ -331,7 +331,7 @@ namespace origo::rhi
         }
         std::vector<const char*> deviceExtensions;
         void* additionalFeatures = nullptr;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         const char* presentFenceExtension = nullptr;
         VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
@@ -386,7 +386,7 @@ namespace origo::rhi
         state->device = std::get<VkDevice>(created);
         auto adapter = gpu.info;
         state->adapterName = adapter.name;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         state->presentFenceExtension = presentFenceExtension;
         SetQueueDetails(adapter, queue.familyIndex, surface != nullptr, presentFenceExtension);
 #else

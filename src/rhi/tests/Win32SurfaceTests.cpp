@@ -1,5 +1,5 @@
 #include <origo/core/Require.h>
-#include <origo/rhi/Surface.h>
+#include <origo/rhi/win32/Surface.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 
 #define WIN32_LEAN_AND_MEAN
@@ -22,8 +22,12 @@ namespace
     using namespace origo::rhi;
     using origo::core::Require;
     using tests::Take;
+    template <typename T>
+    concept HasCreationMember = requires(Instance& instance) { T::Create(instance, {}); };
+
+    static_assert(!HasCreationMember<Surface>);
     using Create = std::variant<Surface, RhiError> (*)(Instance&, Win32WindowHandle);
-    static_assert(std::is_same_v<decltype(&Surface::Create), Create>);
+    static_assert(std::is_same_v<decltype(&win32::CreateSurface), Create>);
 
     struct Window
     {
@@ -36,7 +40,7 @@ namespace
     void CheckDisabled(BackendKind backend, const Window& window)
     {
         auto instance = Take(Instance::Create({backend, false}));
-        auto result = Surface::Create(instance, {window.handle, window.module});
+        auto result = win32::CreateSurface(instance, {window.handle, window.module});
         const auto& error = std::get<RhiError>(result);
         Require(error.kind == RhiErrorKind::InvalidUsage && !error.backendCode &&
                     error.operation == "surface creation" &&
@@ -119,13 +123,13 @@ namespace
                 auto instance = Take(Instance::Create({BackendKind::Vulkan, true}));
                 const Win32WindowHandle handle{window.handle, window.module};
                 calls.surface = VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
-                CheckFailure(std::get<RhiError>(Surface::Create(instance, handle)),
+                CheckFailure(std::get<RhiError>(win32::CreateSurface(instance, handle)),
                              "vkCreateWin32SurfaceKHR", calls.surface);
                 Require(calls.order == "create surface ", "destroyed a failed surface");
                 calls.surface = VK_SUCCESS;
                 calls.adapters = result;
                 {
-                    auto surface = Take(Surface::Create(instance, handle));
+                    auto surface = Take(win32::CreateSurface(instance, handle));
                     auto queried = instance.EnumerateAdapters({&surface});
                     if (result == VK_SUCCESS)
                     {
@@ -231,7 +235,7 @@ int main()
         auto instance = Take(Instance::Create({BackendKind::D3D12, true}));
         {
             [[maybe_unused]] auto surface =
-                Take(Surface::Create(instance, {window.handle, window.module}));
+                Take(win32::CreateSurface(instance, {window.handle, window.module}));
         }
         Require(IsWindow(window.handle), "DXGI took ownership of the window");
 #endif

@@ -1,5 +1,6 @@
 #include "VulkanInstance.h"
 #include "VulkanResults.h"
+#include "win32/WindowBorrow.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -14,7 +15,7 @@ namespace origo::rhi::vulkan
     }
 
     std::variant<VkSurfaceKHR, RhiError> CreatePlatformSurface(VkInstance instance,
-                                                               Win32WindowHandle window)
+                                                               const detail::WindowBorrow& window)
     {
         VkWin32SurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         info.hwnd = static_cast<HWND>(window.hwnd);

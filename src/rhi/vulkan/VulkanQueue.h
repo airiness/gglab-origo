@@ -8,7 +8,7 @@ namespace origo::rhi::vulkan
 {
     struct Device;
 
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
     // A submission that renders to a swapchain image waits for its acquisition and signals that
     // the image is ready to present.
     struct SwapchainSync final : detail::SubmissionSync

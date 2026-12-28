@@ -32,9 +32,12 @@ origo_set_msvc_options(origo_rhi)
 origo_include_rhi_internals(origo_rhi)
 target_compile_features(origo_rhi PUBLIC cxx_std_20)
 # Backend object libraries do not inherit usage requirements from the library consuming them.
-set(origo_window_definition ORIGO_RHI_HAS_WIN32_SURFACE=$<BOOL:${origoWin32Surface}>)
+set(origo_window_definitions
+    ORIGO_RHI_HAS_WIN32_SURFACE=$<BOOL:${origoWin32Surface}>
+    ORIGO_RHI_HAS_PRESENTATION=$<NOT:$<STREQUAL:${ORIGO_RHI_WINDOW},NONE>>
+)
 target_compile_definitions(origo_rhi PUBLIC
-    ${origo_window_definition}
+    ${origo_window_definitions}
     ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
     ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
 )
@@ -60,6 +63,13 @@ target_sources(origo_rhi PUBLIC
         include/origo/rhi/Texture.h
         include/origo/rhi/Timestamp.h
 )
+if(origoWin32Surface)
+    target_sources(origo_rhi PRIVATE win32/CreateSurface.cpp win32/WindowBorrow.h)
+    target_sources(origo_rhi PUBLIC
+        FILE_SET HEADERS BASE_DIRS win32/include FILES win32/include/origo/rhi/win32/Surface.h)
+else()
+    origo_exclude_sources(win32/CreateSurface.cpp win32/WindowBorrow.h win32/include/origo/rhi/win32/Surface.h)
+endif()
 origo_source_tree(origo_rhi .)
 
 include("${PROJECT_SOURCE_DIR}/cmake/AllocatorDependencies.cmake")
@@ -87,7 +97,6 @@ set(origo_vulkan_sources
 )
 set(origo_vulkan_window_sources
     vulkan/VulkanSurface.cpp
-    vulkan/VulkanWin32Surface.cpp
     vulkan/VulkanSurfaceSupport.cpp
     vulkan/VulkanSurfaceSupport.h
     vulkan/VulkanSwapchain.cpp
@@ -95,15 +104,20 @@ set(origo_vulkan_window_sources
     vulkan/VulkanSwapchainGeneration.cpp
     vulkan/VulkanSwapchainGeneration.h
 )
-if(origoWin32Surface)
+if(NOT ORIGO_RHI_WINDOW STREQUAL "NONE")
     list(APPEND origo_vulkan_sources ${origo_vulkan_window_sources})
 else()
     origo_exclude_sources(${origo_vulkan_window_sources})
 endif()
+if(origoWin32Surface)
+    list(APPEND origo_vulkan_sources vulkan/VulkanWin32Surface.cpp)
+else()
+    origo_exclude_sources(vulkan/VulkanWin32Surface.cpp)
+endif()
 if(ORIGO_ENABLE_VULKAN)
     include("${PROJECT_SOURCE_DIR}/cmake/VulkanDependencies.cmake")
     add_library(origo_rhi_vulkan OBJECT ${origo_vulkan_sources})
-    target_compile_definitions(origo_rhi_vulkan PRIVATE ${origo_window_definition})
+    target_compile_definitions(origo_rhi_vulkan PRIVATE ${origo_window_definitions})
     origo_set_msvc_options(origo_rhi_vulkan)
     target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
     origo_include_rhi_internals(origo_rhi_vulkan)
@@ -159,7 +173,7 @@ if(ORIGO_ENABLE_D3D12)
     endif()
 
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
-    target_compile_definitions(origo_rhi_d3d12 PRIVATE ${origo_window_definition})
+    target_compile_definitions(origo_rhi_d3d12 PRIVATE ${origo_window_definitions})
     origo_set_msvc_options(origo_rhi_d3d12)
     target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
     origo_include_rhi_internals(origo_rhi_d3d12)
@@ -182,15 +196,23 @@ endif()
 # Compile each public RHI header in its own translation unit with an RHI consumer's dependencies.
 if(PROJECT_IS_TOP_LEVEL)
     get_target_property(origo_rhi_public_headers origo_rhi HEADER_SET)
+    get_target_property(origo_rhi_header_dirs origo_rhi HEADER_DIRS)
     set(origo_rhi_header_checks)
     foreach(header IN LISTS origo_rhi_public_headers)
         cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
                    OUTPUT_VARIABLE headerPath)
-        cmake_path(GET headerPath STEM name)
-        set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${name}.cpp")
-        cmake_path(RELATIVE_PATH headerPath
-                   BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include"
-                   OUTPUT_VARIABLE include)
+        foreach(directory IN LISTS origo_rhi_header_dirs)
+            cmake_path(IS_PREFIX directory "${headerPath}" NORMALIZE containsHeader)
+            if(containsHeader)
+                cmake_path(RELATIVE_PATH headerPath BASE_DIRECTORY "${directory}" OUTPUT_VARIABLE include)
+                break()
+            endif()
+        endforeach()
+        if(NOT containsHeader)
+            message(FATAL_ERROR "No RHI public include directory for ${headerPath}")
+        endif()
+        # The common and platform Surface headers share a filename.
+        set(check "${CMAKE_CURRENT_BINARY_DIR}/rhi_public_headers/${include}.cpp")
         file(CONFIGURE OUTPUT "${check}" CONTENT "#include <${include}>\n")
         list(APPEND origo_rhi_header_checks "${check}")
     endforeach()

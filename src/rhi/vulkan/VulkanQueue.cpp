@@ -48,7 +48,7 @@ namespace origo::rhi::vulkan
         submit.pCommandBufferInfos = &command;
         submit.signalSemaphoreInfoCount = 1;
         submit.pSignalSemaphoreInfos = signals;
-#if ORIGO_RHI_HAS_WIN32_SURFACE
+#if ORIGO_RHI_HAS_PRESENTATION
         VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         if (const auto* present = static_cast<const SwapchainSync*>(sync))
         {

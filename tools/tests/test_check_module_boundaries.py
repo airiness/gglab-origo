@@ -237,6 +237,41 @@ class TestHeaderBoundaries(unittest.TestCase):
                     else:
                         self.assertEqual(errors, [])
 
+    def test_platform_surface_headers(self):
+        rhi = Path("src/rhi")
+        app = Path("src/app")
+        platform = rhi / "win32/include/origo/rhi/win32/Surface.h"
+        common = rhi / "include/origo/rhi/Surface.h"
+        window = app / "include/origo/app/Window.h"
+        borrow = rhi / "win32/WindowBorrow.h"
+        files = {platform: rhi, common: rhi, window: app, borrow: rhi,
+                 app / "win32/Window.cpp": app, rhi / "win32/CreateSurface.cpp": rhi}
+        cases = (
+            (app / "win32/Window.cpp", "origo/rhi/win32/Surface.h", None),
+            (rhi / "win32/CreateSurface.cpp", "WindowBorrow.h", None),
+            (platform, "origo/rhi/Surface.h", None),
+            (window, "origo/rhi/Surface.h", None),
+            (window, "ORIGO/RHI/Win32/Surface.h", "platform-specific"),
+            (common, "origo/rhi/win32/Surface.h", "platform-specific"),
+            (platform, "win32/WindowBorrow.h", "private"),
+            (app / "win32/Window.cpp", "win32/WindowBorrow.h", "private"),
+        )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in files:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).touch()
+            for source, include, expected in cases:
+                with self.subTest(source=source, include=include):
+                    (root / source).write_text(f'#include "{include}"\n', encoding="utf-8")
+                    errors = list(check_includes(root, files))
+                    (root / source).write_text("", encoding="utf-8")
+                    if expected:
+                        self.assertEqual(len(errors), 1)
+                        self.assertIn(f"reaches {expected} file", errors[0])
+                    else:
+                        self.assertEqual(errors, [])
+
     def test_render_target_direction(self):
         module = Path("src/render")
         base = module / "Base.cpp"

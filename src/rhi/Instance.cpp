@@ -41,7 +41,7 @@ namespace origo::rhi
         std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
         CreateBackend(const InstanceDesc& desc)
         {
-#if !ORIGO_RHI_HAS_WIN32_SURFACE
+#if !ORIGO_RHI_HAS_PRESENTATION
             if (desc.presentation &&
                 ((desc.backend == BackendKind::Vulkan && ORIGO_RHI_HAS_VULKAN) ||
                  (desc.backend == BackendKind::D3D12 && ORIGO_RHI_HAS_D3D12)))
