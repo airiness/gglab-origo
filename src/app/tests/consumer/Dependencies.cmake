@@ -4,7 +4,7 @@ file(WRITE "${report}" "request=${REQUEST}\nprovider=origo::${component}\n")
 get_property(modules DIRECTORY "${ORIGO_SOURCE_DIR}" PROPERTY SUBDIRECTORIES)
 file(APPEND "${report}" "modules=${modules}\n")
 foreach(option IN ITEMS BUILD_TESTING ORIGO_BUILD_HUB ORIGO_BUILD_VIEWER ORIGO_BUILD_VIEWER_WINDOW
-        ORIGO_ENABLE_VULKAN ORIGO_ENABLE_D3D12 ORIGO_BUILD_APP_PACING ORIGO_APP_COMPONENTS ORIGO_BUILD_PROFILING
+        ORIGO_ENABLE_VULKAN ORIGO_ENABLE_D3D12 ORIGO_RHI_WINDOW ORIGO_BUILD_APP_PACING ORIGO_APP_COMPONENTS ORIGO_BUILD_PROFILING
         ORIGO_ENABLE_PROFILING ORIGO_BUILD_CAPTURE ORIGO_BUILD_CAPTURE_IO ORIGO_BUILD_RENDER
         ORIGO_BUILD_RENDERGRAPH ORIGO_BUILD_SHADERC ORIGO_SHADERC_EXECUTABLE
         ORIGO_BUILD_MATH ORIGO_BUILD_PROFILING_API ORIGO_BUILD_COMPOSITION_TESTS)
@@ -21,7 +21,7 @@ if(COMMAND FetchContent_GetProperties)
 endif()
 
 set(components core shader math rhi rendergraph render render_session profiling_api profiling
-        platform platform_process platform_file_version app_pacing app app_imgui app_input app_entry
+        platform platform_process platform_file_version app_pacing app window_submission app_imgui app_input app_entry
         graph_profile measurement_report capture capture_io graph_capture profile_projection
         imgui_renderer viewer "${component}")
 list(REMOVE_DUPLICATES components)

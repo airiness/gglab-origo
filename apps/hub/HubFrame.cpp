@@ -1,11 +1,57 @@
 #include "HubFrame.h"
 
+#include <origo/core/Require.h>
+
 #include <cmath>
 #include <format>
 #include <stdexcept>
 
 namespace origo::hub
 {
+    void HubOutput::ReleaseSettledVertices() noexcept
+    {
+        if (!m_Submission.HasPendingBatch())
+        {
+            m_Vertices.reset();
+        }
+    }
+
+    rhi::SyncPoint HubOutput::Submit(HubFrame& frame)
+    {
+        core::Require(!m_Submission.HasPendingBatch(),
+                      "Previous Hub batch still needs cancellation");
+        if (frame.overlay)
+        {
+            m_Vertices.emplace(std::move(frame.overlay->vertices));
+        }
+        try
+        {
+            const auto point = m_Submission.Submit(frame.plan, frame.imports, frame.callbacks);
+            m_Vertices.reset();
+            return point;
+        }
+        catch (...)
+        {
+            ReleaseSettledVertices();
+            throw;
+        }
+    }
+
+    std::optional<rhi::PresentStatus> HubOutput::Settle()
+    {
+        try
+        {
+            const auto status = m_Submission.Settle();
+            ReleaseSettledVertices();
+            return status;
+        }
+        catch (...)
+        {
+            ReleaseSettledVertices();
+            throw;
+        }
+    }
+
     HubFrame BuildFrame(const rhi::SwapchainInfo& target, devtools::ImGuiRenderer& renderer,
                         const ImDrawData& draws)
     {

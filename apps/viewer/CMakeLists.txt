@@ -37,7 +37,7 @@ set(windowProfileSources DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasu
     ViewerMeasurement.h WindowProfile.cpp WindowProfile.h WindowProfileUi.cpp)
 if(ORIGO_BUILD_VIEWER_WINDOW)
     target_sources(origo-viewer-runtime PRIVATE ${windowSources})
-    target_link_libraries(origo-viewer-runtime PRIVATE origo::app_imgui origo::graph_inspector)
+    target_link_libraries(origo-viewer-runtime PRIVATE origo::window_submission origo::app_imgui origo::graph_inspector)
 else()
     origo_exclude_sources(${windowSources})
 endif()
@@ -313,7 +313,7 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARG
     endif()
     target_compile_definitions(origo-viewer-window-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer origo::render_session
-        origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
+        origo::window_submission origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
         target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py
             tests/capture_pairs.py tests/check_measurement_lock.py tests/run_capture_costs.py)

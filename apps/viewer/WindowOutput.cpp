@@ -93,22 +93,25 @@ namespace origo::viewer
 #endif
             return;
         }
+        // The batch can outlive this call if recording or submission fails.
+        m_Color.emplace(std::move(view.color));
+        if (overlay)
+        {
+            m_Vertices.emplace(std::move(overlay->vertices));
+        }
         try
         {
             pending->point = m_Submission.Submit(
-                plan, imports, callbacks, std::move(overlay), &pending->run,
+                plan, imports, callbacks, &pending->run,
                 pending->graph ? &pending->graph->synchronization : nullptr, execution, timing);
         }
         catch (...)
         {
-            // Recording can still borrow the scene until cancellation completes.
-            if (IsPending())
-            {
-                m_Color.emplace(std::move(view.color));
-            }
+            ReleaseSettledInputs();
             throw;
         }
         m_Last = std::move(pending);
+        ReleaseSettledInputs();
         if (work)
         {
             work->point = m_Last->point;
@@ -190,6 +193,15 @@ namespace origo::viewer
     }
 #endif
 
+    void WindowOutput::ReleaseSettledInputs() noexcept
+    {
+        if (!m_Submission.HasPendingBatch())
+        {
+            m_Color.reset();
+            m_Vertices.reset();
+        }
+    }
+
     void WindowOutput::Settle()
     {
         std::optional<rhi::PresentStatus> status;
@@ -199,9 +211,9 @@ namespace origo::viewer
         }
         catch (...)
         {
+            ReleaseSettledInputs();
             if (!IsPending())
             {
-                m_Color.reset();
                 // Failure while returning a cancelled image does not belong to m_Last.
                 if (m_Last && !m_SceneSequenceWithoutOutput)
                 {
@@ -220,10 +232,7 @@ namespace origo::viewer
             }
             throw;
         }
-        if (!IsPending())
-        {
-            m_Color.reset();
-        }
+        ReleaseSettledInputs();
         if (status)
         {
             m_Last->presentation = status;

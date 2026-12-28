@@ -60,6 +60,7 @@ origo_check_links(origo_profiler_panel PUBLIC origo_profile_inspection origo_img
     PRIVATE origo_graph_inspector)
 origo_check_links(origo_app_pacing)
 origo_check_links(origo_app_entry PUBLIC origo_core)
+origo_check_links(origo_window_submission PUBLIC origo_rendergraph origo_rhi PRIVATE origo_core)
 origo_check_links(origo_app PUBLIC origo_platform origo_rhi origo_app_pacing)
 origo_check_links(origo_graph_profile PUBLIC origo_profiling origo_rendergraph PRIVATE origo_core)
 origo_check_links(origo_measurement_report PUBLIC origo_profiling nlohmann_json
@@ -78,7 +79,7 @@ if(ORIGO_ENABLE_PROFILING AND TARGET origo_profiling)
     endif()
 endif()
 if(ORIGO_BUILD_VIEWER_WINDOW)
-    list(APPEND viewerOptionalLinks origo_app_imgui origo_graph_inspector)
+    list(APPEND viewerOptionalLinks origo_window_submission origo_app_imgui origo_graph_inspector)
     if(TARGET origo_graph_capture)
         list(APPEND viewerOptionalLinks origo_graph_capture)
         if(WIN32 AND ORIGO_BUILD_CAPTURE)
@@ -94,4 +95,4 @@ origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_rend
     ${viewerOptionalLinks})
 origo_check_links(origo-hub-launch PUBLIC origo_app_entry origo_rhi
     PRIVATE origo_platform origo-viewer-runtime nlohmann_json nlohmann_json::nlohmann_json)
-origo_check_links(origo-hub PRIVATE origo_app_imgui origo_platform_process origo-hub-launch)
+origo_check_links(origo-hub PRIVATE origo_window_submission origo_app_imgui origo_platform_process origo-hub-launch)

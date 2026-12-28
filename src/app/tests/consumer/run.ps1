@@ -53,6 +53,16 @@ function Test-ConsumerInputs {
     if ($link.Line -match 'origo[-_][\w-]*(test|viewer|hub|imgui)[\w-]*\.lib') {
         throw 'Unexpected app, UI or test link. See link.txt'
     }
+    if ($request -eq 'window_submission') {
+        foreach ($library in 'window_submission', 'rendergraph', 'rhi') {
+            if ($link.Line -notmatch "origo_$library\.lib") {
+                throw "Missing $library in link.txt"
+            }
+        }
+        if ($link.Line -match 'origo_(app\w*|platform\w*|render|render_session)\.lib') {
+            throw 'Unexpected host or scene dependency in link.txt'
+        }
+    }
     $result.lastSuccess = 'dependencies'
 }
 

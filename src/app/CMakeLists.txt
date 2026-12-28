@@ -3,14 +3,14 @@ origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
     tests/consumer/Profiling.cpp tests/consumer/Capture.cpp tests/consumer/Archive.cpp
     tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp
     tests/consumer/Device.h tests/consumer/Device.cpp tests/consumer/Readback.cpp
-    tests/consumer/GraphExecution.cpp tests/consumer/Offscreen.cpp
+    tests/consumer/GraphExecution.cpp tests/consumer/Offscreen.cpp tests/consumer/WindowClear.h
     tests/consumer/Observations.h tests/consumer/Observations.cpp)
 
 foreach(component IN LISTS origoAppComponents)
-    if(NOT component MATCHES "^(app_entry|graph_capture|graph_profile|measurement_report|profile_projection)$")
+    if(NOT component MATCHES "^(app_entry|window_submission|graph_capture|graph_profile|measurement_report|profile_projection)$")
         message(FATAL_ERROR "Unknown ORIGO_APP_COMPONENTS entry '${component}'")
     endif()
-    if(component MATCHES "^graph_" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
+    if(component MATCHES "^(graph_|window_submission$)" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
         message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_RENDERGRAPH and an RHI backend")
     endif()
     if(component MATCHES "^(graph_capture|profile_projection)$" AND NOT ORIGO_BUILD_CAPTURE)
@@ -104,8 +104,22 @@ else()
     origo_exclude_sources(ProfileProjection.cpp ${projectionHeader})
 endif()
 
-set(appUiHeaders include/origo/app/ImGuiSession.h include/origo/app/WindowSubmission.h)
-set(appUiSources ImGuiSession.cpp WindowSubmission.cpp)
+set(submissionHeader include/origo/app/WindowSubmission.h)
+if("window_submission" IN_LIST origoAppComponents)
+    add_library(origo_window_submission STATIC WindowSubmission.cpp)
+    add_library(origo::window_submission ALIAS origo_window_submission)
+    target_link_libraries(origo_window_submission PUBLIC origo::rendergraph origo::rhi PRIVATE origo::core)
+    target_sources(origo_window_submission PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${submissionHeader})
+    origo_set_msvc_options(origo_window_submission)
+    set_property(TARGET origo_window_submission PROPERTY FOLDER "Engine/App")
+    origo_source_tree(origo_window_submission .)
+    origo_verify_interface_headers(origo_window_submission)
+else()
+    origo_exclude_sources(WindowSubmission.cpp ${submissionHeader})
+endif()
+
+set(appUiHeaders include/origo/app/ImGuiSession.h)
+set(appUiSources ImGuiSession.cpp)
 if(NOT ORIGO_BUILD_VIEWER_WINDOW)
     origo_exclude_sources(ImGuiInput.cpp include/origo/app/ImGuiInput.h)
     origo_exclude_sources(include/origo/app/Window.h win32/Window.cpp ${appUiHeaders} ${appUiSources})

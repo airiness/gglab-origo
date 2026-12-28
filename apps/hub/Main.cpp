@@ -6,7 +6,6 @@
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/app/Window.h>
-#include <origo/app/WindowSubmission.h>
 #include <origo/core/Require.h>
 #include <origo/platform/ExecutableDirectory.h>
 #include <origo/rhi/AdapterSelection.h>
@@ -108,7 +107,7 @@ namespace origo::hub
             }
         }
 
-        void Drain(app::WindowSubmission& submission, std::exception_ptr& failure)
+        void Drain(HubOutput& submission, std::exception_ptr& failure)
         {
             const auto deadline = Clock::now() + kDrainTimeout;
             while (submission.IsPending())
@@ -156,7 +155,7 @@ namespace origo::hub
             std::cout << "Origo Hub | " << BackendName(options.backend) << " | " << adapter
                       << std::endl;
             stage = "first frame";
-            app::WindowSubmission submission(device, swapchain, "Hub");
+            HubOutput submission(device, swapchain);
             std::optional<rhi::SyncPoint> previous;
             HubSchedule schedule;
             bool minimized = false;
@@ -195,8 +194,7 @@ namespace origo::hub
                     schedule.RetryFrame(Clock::now());
                     return;
                 }
-                previous = submission.Submit(frame.plan, frame.imports, frame.callbacks,
-                                             std::move(frame.overlay));
+                previous = submission.Submit(frame);
                 submission.Settle();
                 if (submission.IsPending())
                 {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/app/WindowSubmission.h>
+#include <origo/devtools/ImGuiRenderer.h>
 #include <origo/render/SceneSession.h>
 #ifndef ORIGO_VIEWER_PROFILING
 #error "Use the Viewer runtime profiling definitions when including private Viewer headers."
@@ -82,13 +83,16 @@ namespace origo::viewer
         [[nodiscard]] const auto& GetAcquireStatus() const { return m_AcquireStatus; }
 
     private:
+        void ReleaseSettledInputs() noexcept;
+
         rhi::Swapchain& m_Swapchain;
+        std::optional<render::SceneColor> m_Color;
+        std::optional<devtools::ImGuiBufferLease> m_Vertices;
         app::WindowSubmission m_Submission;
         Report m_Report;
 #if ORIGO_VIEWER_CAPTURE
         WindowCapture* m_Capture = nullptr;
 #endif
-        std::optional<render::SceneColor> m_Color;
         std::shared_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;
         std::optional<rhi::AcquireStatus> m_AcquireStatus;

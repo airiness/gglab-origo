@@ -6,12 +6,19 @@ int main()
     return origo::app::Window::ConsumeThreadQuit() ? 1 : 0;
 }
 #elif defined(ORIGO_CONSUMER_WINDOW_SUBMISSION)
-#include <origo/app/WindowSubmission.h>
+#include "WindowClear.h"
 
 int main()
 {
     auto volatile acquire = &origo::app::WindowSubmission::Acquire;
-    return acquire ? 0 : 1;
+    auto volatile submit = &origo::app::WindowSubmission::Submit;
+    auto volatile settle = &origo::app::WindowSubmission::Settle;
+    const auto clear = consumer::WindowClear(
+        {.extent = {64, 64}, .format = origo::rhi::TextureFormat::Rgba8Unorm}, {0, 0, 1, 1});
+    return acquire && submit && settle && clear.first.GetPasses().size() == 1 &&
+                   clear.first.GetExports().size() == 1
+               ? 0
+               : 1;
 }
 #elif defined(ORIGO_CONSUMER_APP_ENTRY)
 #include <origo/app/ExecutionRun.h>

@@ -23,10 +23,10 @@
 #include "../WindowProfile.h"
 #include "../WindowTiming.h"
 #include <origo/app/GraphProfile.h>
-#include <imgui.h>
 #include <nlohmann/json.hpp>
 #endif
 
+#include <origo/app/ImGuiSession.h>
 #include <origo/core/Bytes.h>
 #include <origo/core/Platform.h>
 #include <origo/core/Require.h>
@@ -34,10 +34,12 @@
 #include <origo/rhi/test/TestDevice.h>
 
 #include <glm/geometric.hpp>
+#include <imgui.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -3307,6 +3309,134 @@ namespace origo::viewer
 #endif
     }
 
+    void CheckOverlaySettlement(const render::SceneShaderArtifacts& shaders,
+                                const std::vector<std::byte>& imgui)
+    {
+        namespace rg = rendergraph;
+        constexpr rhi::Extent2D kExtent{64, 64};
+        rhi::test::TestDevice gpu(rhi::BindlessDesc{256, 8}, true, kViewerGeometryStorageBytes);
+        auto& device = gpu.GetDevice();
+        auto chain = gpu.MakeSwapchain(kExtent);
+        app::ImGuiSession ui(device, imgui);
+        ui.UploadFont();
+        auto scene = ViewerScene::CreateRasterFixture();
+        auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
+                                                         kViewerGeometryStorageBytes, {96, 2}));
+        const render::SceneViewDesc view{.extent = kExtent};
+        const auto draw = [&]
+        {
+            ui.BeginFrame(kExtent);
+            ImGui::GetForegroundDrawList()->AddRectFilled({1, 1}, {20, 20}, IM_COL32_WHITE);
+            ImGui::Render();
+            return ImGui::GetDrawData();
+        };
+        // One page with just the graph begin and end markers.
+        rg::GpuTimings pool(device, {1, 2, 2 * sizeof(uint64_t), 1});
+        rg::TimingRequest timing{pool, rg::TimingMode::Graph};
+        rg::ExecutionIds ids{1};
+        rg::ExecutionObservation trace{ids, ids.Next()};
+        size_t reports = 0;
+        WindowOutput output(device, chain, [&](const auto&) { ++reports; });
+        try
+        {
+            // Occupy the other color slot. Both producers complete before the rejection.
+            const auto held = Take(session->SubmitView({.view = view}));
+            auto frame = Take(session->SubmitView({.view = view}));
+            const auto producer = frame.publication.point;
+            gpu.Complete(producer);
+            Require(Take(device.GetGraphicsQueue().Query(producer)) ==
+                        rhi::CompletionStatus::Completed,
+                    "Producer still pending");
+            const auto buffers = gpu.GetObservationCounts().liveBuffers;
+            const auto writes = gpu.GetWriteAttempts();
+            const auto draws = gpu.GetRecordedDraws().size();
+            const auto submits = gpu.GetSubmitAttempts();
+            gpu.RejectNextSubmit();
+            try
+            {
+                output.Render(*session, std::move(frame), false, &ui.GetRenderer(), draw(), nullptr,
+                              &trace, &timing);
+            }
+            catch (const std::runtime_error& e)
+            {
+                Require(std::string_view(e.what()).starts_with("submit output submission"),
+                        "Expected a rejected output");
+            }
+            Require(trace.result.status == rg::ExecutionStatus::NotEnqueued &&
+                        !trace.result.point && pool.Pending() == 1 && output.IsPending() &&
+                        gpu.GetObservationCounts().liveBuffers == buffers + 1,
+                    "Rejected output lost the UI lease or timing page");
+            gpu.RejectNextSubmit();
+            output.Settle();
+            Require(gpu.GetWriteAttempts() == writes + 1 &&
+                        gpu.GetRecordedDraws().size() == draws + 2 &&
+                        gpu.GetSubmitAttempts() == submits + 2 && !gpu.GetPresentAttempts(),
+                    "Unconfirmed return retried a draw or presented an image");
+            // The scene can write its own buffers before discovering the occupied color slots.
+            const auto blocked = session->SubmitView({.view = view});
+            const auto resumeWrites = gpu.GetWriteAttempts();
+            const auto* retry = std::get_if<render::SceneSessionError>(&blocked);
+            Require(retry && retry->kind == render::SceneSessionErrorKind::Retry &&
+                        std::get<render::SceneError>(retry->cause).field == "colorSlots" &&
+                        output.IsPending() && pool.Pending() == 1 &&
+                        gpu.GetObservationCounts().liveBuffers == buffers + 1 &&
+                        gpu.GetLastSubmittedValue() == producer.GetValue(),
+                    "Unconfirmed return released a recording input");
+            gpu.RejectNextPresent();
+            output.Settle();
+            Require(output.IsPending() && !pool.Pending() && !pool.Poll() &&
+                        gpu.GetObservationCounts().liveBuffers == buffers &&
+                        gpu.GetLastSubmittedValue() == producer.GetValue() + 1,
+                    "Confirmed cancellation did not release the batch");
+            output.Settle();
+            Require(!output.IsPending() && !output.GetLastSubmission() && !reports &&
+                        gpu.GetSubmitAttempts() == submits + 3 && gpu.GetPresentAttempts() == 2 &&
+                        gpu.GetWriteAttempts() == resumeWrites &&
+                        gpu.GetRecordedDraws().size() == draws + 2,
+                    "Return retried a draw or published an output");
+
+            auto next = Take(session->SubmitView({.view = view}));
+            const auto scenePoint = next.publication.point;
+            gpu.Complete(scenePoint);
+            Require(Take(device.GetGraphicsQueue().Query(scenePoint)) ==
+                        rhi::CompletionStatus::Completed,
+                    "Next producer still pending");
+            const auto beforeBuffers = gpu.GetObservationCounts().liveBuffers;
+            const auto before = gpu.GetWriteAttempts();
+            const auto beforeDraws = gpu.GetRecordedDraws().size();
+            gpu.RejectNextPresent();
+            output.Render(*session, std::move(next), false, &ui.GetRenderer(), draw());
+            const auto* last = output.GetLastSubmission();
+            Require(last && last->point.GetValue() == scenePoint.GetValue() + 1 &&
+                        output.IsPending() && !last->presentation && !reports &&
+                        last->drawCount == 1,
+                    "Present retry lost the submitted overlay");
+            const auto pending = gpu.GetObservationCounts().liveBuffers;
+            Require(pending == beforeBuffers + 1,
+                    "Submitted output lost its in-flight vertex buffer");
+            output.Settle();
+            Require(!output.IsPending() && last == output.GetLastSubmission() &&
+                        last->presentation == rhi::PresentStatus::Presented && reports == 1 &&
+                        gpu.GetWriteAttempts() == before + 1 &&
+                        gpu.GetRecordedDraws().size() == beforeDraws + 2 &&
+                        gpu.GetLastSubmittedValue() == last->point.GetValue() &&
+                        gpu.GetObservationCounts().liveBuffers == pending,
+                    "Present retried the output or freed in-flight vertices");
+            gpu.Complete(last->point);
+            Require(Take(device.GetGraphicsQueue().Query(last->point)) ==
+                            rhi::CompletionStatus::Completed &&
+                        gpu.GetObservationCounts().liveBuffers + 1 == pending,
+                    "Completed output retained its vertex buffer");
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << error.what() << std::endl;
+            std::_Exit(EXIT_FAILURE);
+        }
+        Require(session->Close().canDestroy && !gpu.HasBackendViolations(),
+                "Overlay output did not retire safely");
+    }
+
     void CheckWindowSettlement(const render::SceneShaderArtifacts& shaders)
     {
         rhi::test::TestDevice fixture(rhi::BindlessDesc{256, 8}, true, kViewerGeometryStorageBytes);
@@ -3694,6 +3824,10 @@ try
     origo::viewer::CheckWindowConditions();
     origo::viewer::CheckWindowSchedule();
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
+    origo::viewer::CheckOverlaySettlement(
+        shaders.GetArtifacts(),
+        origo::app::ReadImGuiShader(
+            std::filesystem::path(argv[1]).parent_path() / "DevtoolsOverlay/ImGui.orsc", "Viewer"));
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_CAPTURE
     origo::viewer::CheckWorkCaptureCancellation(shaders.GetArtifacts());

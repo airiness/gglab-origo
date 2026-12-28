@@ -39,6 +39,12 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_app_pacing", "origo::rhi", False),
             ("origo_app_entry", "origo::core", True),
             ("origo_app_entry", "origo::rendergraph", False),
+            ("origo_window_submission", "origo::rendergraph", True),
+            ("origo_window_submission", "origo::rhi", True),
+            ("origo_window_submission", "origo_app", False),
+            ("origo_window_submission", "$<LINK_ONLY:origo_app_imgui>", False),
+            ("origo_window_submission", "origo_imgui_renderer", False),
+            ("origo_window_submission", "origo_rhi_test_support", False),
             ("origo_graph_profile", "origo::capture", False),
             ("origo_measurement_report", "origo::rendergraph", False),
             ("origo_app_pacing", "$<LINK_ONLY:origo::profiling>", False),
@@ -60,7 +66,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
                 "foreach(target IN ITEMS core geometry math render rendergraph rhi profiling_api profiling app_pacing "
-                "app_entry graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
+                "app_entry window_submission graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
@@ -142,7 +148,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             "rhi": ("Device",),
             "rendergraph": ("Execution",),
             "render": ("RenderScene",),
-            "devtools": ("ProfileInspection", "ProfilerPanel"),
+            "devtools": ("ProfileInspection", "ProfilerPanel", "ImGuiRenderer"),
             "app": ("Window", "ExecutionRun", "GraphCapture"),
             "core": ("Require",),
             "geometry": ("ProceduralGeometry",),
@@ -193,6 +199,9 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),
             ("app/include/origo/app/Run.h", "origo/app/Window.h", "app_entry -> app"),
             ("app/include/origo/app/ExecutionRun.h", "origo/core/Require.h", None),
+            ("app/include/origo/app/WindowSubmission.h", "origo/devtools/ImGuiRenderer.h",
+             "window_submission -> devtools"),
+            ("app/WindowSubmission.cpp", "origo/app/Window.h", "window_submission -> app"),
             ("app/FramePacer.cpp", "origo/app/Window.h", "app_pacing -> app"),
             ("app/include/origo/app/FramePacer.h", "origo/profiling/History.h", "app_pacing -> profiling"),
             ("app/Window.cpp", "origo/devtools/ProfilerPanel.h", None),

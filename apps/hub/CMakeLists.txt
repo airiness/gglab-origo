@@ -10,7 +10,7 @@ origo_source_tree(origo-hub-launch .)
 
 add_executable(origo-hub Main.cpp Dispatch.cpp Dispatch.h HubFrame.cpp HubFrame.h
     HubSchedule.h HubUi.cpp HubUi.h)
-target_link_libraries(origo-hub PRIVATE origo::app_imgui origo::platform_process
+target_link_libraries(origo-hub PRIVATE origo::window_submission origo::app_imgui origo::platform_process
     origo-hub-launch)
 origo_set_msvc_options(origo-hub)
 set_property(TARGET origo-hub PROPERTY FOLDER "Apps/Hub")
@@ -25,7 +25,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-hub-frame-tests tests/HubFrameTests.cpp HubFrame.cpp HubFrame.h HubSchedule.h
         HubUi.cpp HubUi.h)
-    target_link_libraries(origo-hub-frame-tests PRIVATE origo-hub-launch origo::app_imgui origo_rhi_test_support)
+    target_link_libraries(origo-hub-frame-tests PRIVATE origo-hub-launch origo::window_submission
+        origo::app_imgui origo_rhi_test_support)
     origo_set_msvc_options(origo-hub-frame-tests)
     set_property(TARGET origo-hub-frame-tests PROPERTY FOLDER "Tests/Hub")
     origo_source_tree(origo-hub-frame-tests .)

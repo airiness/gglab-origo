@@ -52,7 +52,7 @@ let the same request reach its executable. Use `-Requests app_pacing,app` for a 
 |---|---|
 | `app_pacing` | No backend. Check fixed 50 Hz plans, retry, maintenance and an invalid rate. |
 | `app` | Windows, Vulkan and pacing. Resolve the window API without showing a window. |
-| `window_submission` | Vulkan and RenderGraph. Check the current header owner `origo::app_imgui` and resolve acquisition. Set `-DOUTPUT_PROVIDER=<name>` without the namespace when ownership changes. UI links fail the dependency check. |
+| `window_submission` | Vulkan and RenderGraph. Link `origo::window_submission`, resolve Acquire, Submit and Settle, and compile a clear graph. See [window graph submission](#window-graph-submission). |
 | `app_entry` | Check Run and ExecutionRun separately and issue distinct run IDs. |
 | `profiling`, `graph_profile`, `measurement_report` | Enable the recorder. Register a definition, map graph timing (Vulkan and RenderGraph) or check the CPU report mode. |
 | `capture`, `capture_io` | Bind a matching output after rejecting a stale color, or publish and read a new snapshot with IO alone. |
@@ -91,6 +91,34 @@ interfaces. Compare `build/includes-Release.txt`, `build.log`, `link.txt`, `impo
 and `deployment.csv` for generated includes, actual compiler and linker inputs, DLL imports
 and installed bytes. The runner starts the installed EXE in its own directory with only
 Windows system directories on PATH. Use a fresh directory for every run, including snapshot IO.
+
+## Window graph submission
+
+Enable `ORIGO_BUILD_RENDERGRAPH` and an RHI backend. Add `window_submission` to
+`ORIGO_APP_COMPONENTS` before adding Origo and link `origo::window_submission`.
+The host supplies the device and swapchain. It can use [a clear pass](consumer/WindowClear.h)
+without a UI, scene, shader compiler or observation service.
+
+Run the external matrix with `-Requests window_submission`. With `ORIGO_RHI_WINDOW=NONE`
+in the initial cache this still checks the header, real link inputs and a compiled present
+export. The client never opens a window. In fresh directories, configure the same request
+with `-DOUTPUT_PROVIDER=app_imgui` to reproduce the missing provider or
+`-DEXTRA_HEADER=app/ImGuiSession.h` to reject a header owned by another component.
+
+After a successful acquisition, call `Submit` or return the image through `Settle`.
+Keep recording inputs alive while `HasPendingBatch()` holds, including after a throw.
+Continue settling while `IsPending()` holds. A returned image may need a Present retry
+after cancellation. Only a submitted frame can report a presentation status. Track the
+submission point independently and retire storage after its last use completes on every
+queue. Quarantine indeterminate work on device failure.
+
+For execution on Windows, use a top-level engine build with testing enabled,
+`ORIGO_RHI_WINDOW=WIN32` and the same component and backend options. The
+`origo-window-submission-tests` target uses the RHI test window. Run
+`ctest @tests -R '^origo-window-submission-(vulkan|d3d12)$' --no-tests=error -V`
+on a desktop. Check for both raw and recorded cancellation, then completed blue and
+red submissions. A skip gives no device evidence. Use the composition checks below
+for pixel readback and the Viewer and Hub tests for injected retry sequences.
 
 ## Standalone offscreen applications
 
