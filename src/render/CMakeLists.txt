@@ -84,6 +84,32 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
             include/origo/render/SceneView.h)
         origo_set_msvc_options(origo_render_session)
         origo_source_tree(origo_render_session .)
+
+        # SceneShaderArtifacts order for direct rasterization without Work inspection.
+        set_property(TARGET origo_render_session PROPERTY ORIGO_SCENE_RASTER_PROGRAMS
+            ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry)
+        function(origo_deploy_scene_raster target)
+            get_property(profiles TARGET origo::shader PROPERTY ORIGO_SHADER_PROFILES)
+            get_property(programs TARGET origo::render_session PROPERTY ORIGO_SCENE_RASTER_PROGRAMS)
+            get_property(root TARGET origo::render PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
+            if((TARGET origo_rhi_vulkan AND NOT "spirv_1_6" IN_LIST profiles) OR
+               (TARGET origo_rhi_d3d12 AND NOT "sm_6_6" IN_LIST profiles))
+                message(FATAL_ERROR "${target}: scene raster needs spirv_1_6 for Vulkan and sm_6_6 for D3D12")
+            endif()
+            set(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/DeploySceneRaster.cmake")
+            set(directory "${CMAKE_CURRENT_BINARY_DIR}/${target}-raster/$<CONFIG>")
+            set(manifest "${directory}/SceneRasterPrograms.h")
+            target_include_directories(${target} PRIVATE "${directory}")
+            add_custom_target(${target}-scene-raster
+                COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${root}/SceneShaders" "-DPROGRAMS=${programs}"
+                    "-DDESTINATION=$<TARGET_FILE_DIR:${target}>/SceneShaders"
+                    "-DMANIFEST=${manifest}" -P "${script}"
+                BYPRODUCTS "${manifest}"
+                SOURCES "${script}"
+                VERBATIM)
+            add_dependencies(${target}-scene-raster origo_render-bytecode)
+            add_dependencies(${target} ${target}-scene-raster)
+        endfunction()
     endif()
 else()
     origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh

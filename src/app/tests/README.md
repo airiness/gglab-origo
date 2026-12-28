@@ -92,6 +92,116 @@ and `deployment.csv` for generated includes, actual compiler and linker inputs, 
 and installed bytes. The runner starts the installed EXE in its own directory with only
 Windows system directories on PATH. Use a fresh directory for every run, including snapshot IO.
 
+## Standalone offscreen applications
+
+Use `ORIGO_APP_COMPONENTS` before the single `add_subdirectory` call. List target names
+without `origo::`, then link the selected public targets. Repeating a name or enabling
+a built-in user of the same component shares the target.
+
+| Component | Required options |
+|---|---|
+| `app_entry` | None |
+| `graph_profile` | RenderGraph, an RHI backend and profiling |
+| `measurement_report` | Profiling |
+| `graph_capture` | RenderGraph, an RHI backend and `ORIGO_BUILD_CAPTURE` |
+| `profile_projection` | Profiling and `ORIGO_BUILD_CAPTURE`. The History and EvidenceIndex bridge also works without a GPU. |
+
+Profiling here requires `ORIGO_BUILD_PROFILING` and `ORIGO_ENABLE_PROFILING`.
+The latter defaults to the former on a fresh build. Missing requirements fail at configure
+time. `ORIGO_BUILD_CAPTURE_IO` remains separate. See [the consumer project](consumer/CMakeLists.txt)
+for the four combinations. With both options off the host passes no execution observations.
+
+For a direct raster session, enable `ORIGO_BUILD_RENDER`, `ORIGO_BUILD_RENDERGRAPH`,
+a matching backend and a shader compiler. Link `origo::render_session` and call
+`origo_deploy_scene_raster(my_exe)` on the launch target. Use a dedicated output directory
+per configuration. The function supplies the generated `<SceneRasterPrograms.h>`
+manifest and copies the six containers beside the executable under `SceneShaders/`.
+`origo::render_session` lists them in `ORIGO_SCENE_RASTER_PROGRAMS` in
+`SceneShaderArtifacts` order. The [host](consumer/Offscreen.cpp) checks each file against
+its compiled digest and device strategy before handing the bytes to the session for
+exact program, layout, variant and stage checks. The Render build still compiles its
+complete manifest. This deployment omits Work and UI. For D3D12 call
+[`origo_deploy_agility_sdk(my_exe)`](../../../tools/d3d12/README.md) as well.
+
+### Device checks
+
+Use the copied client, `$engine` and `$task` from [External application](#external-application)
+in an x64 MSVC developer shell. The device cases take an explicit
+[adapter](../../rhi/tests/README.md#select-an-adapter). Use the LUID of the same single-node
+adapter for both backends. This example uses the native compiler. To reuse a compatible
+host tool, add `"-DORIGO_SHADERC_EXECUTABLE=$shaderc"` to the scene configuration.
+Each attempt keeps fresh logs and run directories alongside the reusable build and
+installation. Run the whole block so a failure stops the sequence before the next step.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $adapter = Read-Host 'luid: followed by sixteen hex digits'
+    foreach ($backend in 'vulkan','d3d12') {
+        foreach ($mode in 'graph','none','measure','capture','both') {
+            $b = "$task/$backend-$mode"
+            $logs = (New-Item -ItemType Directory "$b/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
+            $argsList = @("-DBACKEND=$backend", "-DORIGO_SOURCE_DIR=$engine")
+            if ($backend -eq 'd3d12') { $argsList += '-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON' }
+            if ($mode -eq 'graph') {
+                $argsList += '-DREQUEST=graph_execution'
+            } else {
+                $argsList += @('-DREQUEST=offscreen', "-DMEASURE=$($mode -in 'measure','both')",
+                               "-DCAPTURE=$($mode -in 'capture','both')")
+            }
+            cmake -S "$task/client" -B "$b/build" -G Ninja -DCMAKE_BUILD_TYPE=Release @argsList
+            if ($LASTEXITCODE) { throw 'Configuration failed' }
+            cmake --build "$b/build" --target consumer --verbose *> "$logs/build.log"
+            if ($LASTEXITCODE) { throw "Build failed. See $logs/build.log" }
+            cmake --install "$b/build" --prefix "$b/deploy"
+            if ($LASTEXITCODE) { throw 'Installation failed' }
+            dumpbin /dependents "$b/deploy/consumer.exe" > "$logs/imports.log"
+            if ($LASTEXITCODE) { throw "Import check failed. See $logs/imports.log" }
+            foreach ($run in 'normal','pressure') {
+                $flags = @()
+                if ($run -eq 'pressure') {
+                    if ($mode -in 'graph','none') { continue }
+                    $flags += '--pressure'
+                }
+                $cwd = New-Item -ItemType Directory "$logs/$run"
+                $previous = $PWD.Path
+                try {
+                    Set-Location -LiteralPath $cwd.FullName
+                    & "$b/deploy/consumer.exe" $adapter @flags *> native.log
+                    if ($LASTEXITCODE) { throw "Consumer failed. See $cwd/native.log" }
+                } finally {
+                    Set-Location -LiteralPath $previous
+                }
+            }
+        }
+    }
+}
+```
+
+For device acceptance also apply [native validation](../../rhi/tests/README.md#validation-evidence).
+Compare `dependencies.txt`, `includes-Release.txt`, the executable link command and imports.
+No test library, window host, UI, archive reader or Viewer belongs to these applications.
+
+- `graph_execution` requires only graph execution and RHI. It cancels a recorded batch
+  before submission, checks the untouched texture, retries a clear and load/store pair,
+  then reads the exported blue texture on the next submission. State advances from 0
+  to 1 to 2. Content stays at 1 across the read. Use `rendergraph` for the no-backend
+  compiler check including an undefined read.
+- `offscreen` submits a square and composites its color into the host texture.
+  The business copy in the output graph always writes a tightly packed 64×64
+  `output.rgba` with opaque red in [16, 48) on both axes and opaque blue elsewhere.
+  Both graphics points must complete. Compare the full files across modes and backends.
+- Measurement writes `measurement.json` with one host scope and both GPU intervals.
+  Capture checks a separate pixel copy and indexes both submissions. Only the combined
+  case links the profile and delivers decoded timings to Capture. Under `--pressure`
+  the one timing page remains assigned to the scene and the capture copy has no slot.
+  Expect a valid partial measurement or a rejected copy for each selected observer.
+  The test returns zero only if the expected verdict and business output agree.
+- Rebuild without edits. Then remove `Geometry.orsc` from the installed copy or replace
+  it with the other backend's file. Expect exit 1 before publication. Reinstall to a
+  fresh directory and repeat the positive case. To verify repair without relinking,
+  remove the build output copy from `bin/Release/SceneShaders` and rebuild `consumer`.
+
 ## Independent graphs
 
 For a standalone build, enable `BUILD_TESTING` and `ORIGO_BUILD_RENDERGRAPH`

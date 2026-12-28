@@ -1,10 +1,29 @@
 # The external application registers these sources in its own top-level project.
 origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
     tests/consumer/Profiling.cpp tests/consumer/Capture.cpp tests/consumer/Archive.cpp
-    tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp)
+    tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp
+    tests/consumer/Device.h tests/consumer/Device.cpp tests/consumer/Readback.cpp
+    tests/consumer/GraphExecution.cpp tests/consumer/Offscreen.cpp
+    tests/consumer/Observations.h tests/consumer/Observations.cpp)
+
+foreach(component IN LISTS origoAppComponents)
+    if(NOT component MATCHES "^(app_entry|graph_capture|graph_profile|measurement_report|profile_projection)$")
+        message(FATAL_ERROR "Unknown ORIGO_APP_COMPONENTS entry '${component}'")
+    endif()
+    if(component MATCHES "^graph_" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
+        message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_RENDERGRAPH and an RHI backend")
+    endif()
+    if(component MATCHES "^(graph_capture|profile_projection)$" AND NOT ORIGO_BUILD_CAPTURE)
+        message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_CAPTURE")
+    endif()
+    if(component MATCHES "^(graph_profile|measurement_report|profile_projection)$" AND
+       (NOT TARGET origo_profiling OR NOT ORIGO_ENABLE_PROFILING))
+        message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_PROFILING and ORIGO_ENABLE_PROFILING")
+    endif()
+endforeach()
 
 set(graphCaptureHeader include/origo/app/GraphCapture.h)
-if(ORIGO_BUILD_CAPTURE AND TARGET origo_rendergraph AND (ORIGO_BUILD_VIEWER_WINDOW OR origoGraphChecks))
+if("graph_capture" IN_LIST origoAppComponents)
     add_library(origo_graph_capture INTERFACE)
     add_library(origo::graph_capture ALIAS origo_graph_capture)
     target_link_libraries(origo_graph_capture INTERFACE origo::capture origo::rendergraph)
@@ -30,19 +49,20 @@ else()
 endif()
 
 set(entryHeaders include/origo/app/Run.h include/origo/app/ExecutionRun.h)
-if(ORIGO_BUILD_VIEWER OR origoGraphChecks)
+if("app_entry" IN_LIST origoAppComponents)
     add_library(origo_app_entry INTERFACE)
     add_library(origo::app_entry ALIAS origo_app_entry)
     target_link_libraries(origo_app_entry INTERFACE origo::core)
     target_sources(origo_app_entry INTERFACE FILE_SET HEADERS BASE_DIRS include FILES ${entryHeaders})
     origo_source_tree(origo_app_entry .)
+    origo_verify_interface_headers(origo_app_entry)
 else()
     origo_exclude_sources(${entryHeaders})
 endif()
 
 set(reportHeader include/origo/app/MeasurementReport.h)
 set(graphProfileHeader include/origo/app/GraphProfile.h)
-if(ORIGO_BUILD_VIEWER AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+if("measurement_report" IN_LIST origoAppComponents)
     include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
     add_library(origo_measurement_report STATIC MeasurementReport.cpp)
     add_library(origo::measurement_report ALIAS origo_measurement_report)
@@ -57,7 +77,7 @@ else()
     origo_exclude_sources(MeasurementReport.cpp ${reportHeader})
 endif()
 
-if(TARGET origo_app_entry AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+if("graph_profile" IN_LIST origoAppComponents)
     add_library(origo_graph_profile STATIC GraphProfile.cpp)
     add_library(origo::graph_profile ALIAS origo_graph_profile)
     target_sources(origo_graph_profile PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${graphProfileHeader})
@@ -71,7 +91,7 @@ else()
 endif()
 
 set(projectionHeader include/origo/app/ProfileProjection.h)
-if(TARGET origo_graph_capture AND TARGET origo_graph_profile)
+if("profile_projection" IN_LIST origoAppComponents)
     add_library(origo_profile_projection STATIC ProfileProjection.cpp)
     add_library(origo::profile_projection ALIAS origo_profile_projection)
     target_sources(origo_profile_projection PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${projectionHeader})

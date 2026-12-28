@@ -46,6 +46,7 @@ PRODUCTION_DEPENDENCIES = {
     "render": {"core", "math", "shader", "rhi", "rendergraph", "profiling_api"},
     "profile_inspection": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "app_pacing": set(),
+    "app_entry": {"core"},
     "graph_profile": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "profile_projection": {"capture", "profiling"},
     "graph_capture": {"capture", "rendergraph", "rhi"},
@@ -63,6 +64,8 @@ def layer(module, path):
     if module.name == "geometry-foundry" and path.stem in {"World", "Replay"}:
         return "foundry_simulation"
     if module.name == "app":
+        if path.stem in {"Run", "ExecutionRun"}:
+            return "app_entry"
         if path.stem == "FramePacer":
             return "app_pacing"
         if path.stem == "GraphProfile":

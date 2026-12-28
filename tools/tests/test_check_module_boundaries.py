@@ -37,6 +37,10 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_render", "origo_rendergraph", False),
             ("origo_render", "$<LINK_ONLY:origo_rendergraph>", True),
             ("origo_app_pacing", "origo::rhi", False),
+            ("origo_app_entry", "origo::core", True),
+            ("origo_app_entry", "origo::rendergraph", False),
+            ("origo_graph_profile", "origo::capture", False),
+            ("origo_measurement_report", "origo::rendergraph", False),
             ("origo_app_pacing", "$<LINK_ONLY:origo::profiling>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_capture_io>", False),
@@ -55,7 +59,8 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "cmake_minimum_required(VERSION 3.24)\n"
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
-                "foreach(target IN ITEMS geometry math render rendergraph rhi profiling_api profiling app_pacing capture capture_io graph_capture profile_projection)\n"
+                "foreach(target IN ITEMS core geometry math render rendergraph rhi profiling_api profiling app_pacing "
+                "app_entry graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
@@ -125,6 +130,8 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("app/GraphCapture.cpp", "origo/profiling/Session.h", "graph_capture -> profiling"),
             ("app/GraphCapture.cpp", "origo/rendergraph/Execution.h", None),
             ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),
+            ("app/include/origo/app/Run.h", "origo/app/Window.h", "app_entry -> app"),
+            ("app/include/origo/app/ExecutionRun.h", "origo/core/Require.h", None),
             ("app/FramePacer.cpp", "origo/app/Window.h", "app_pacing -> app"),
             ("app/include/origo/app/FramePacer.h", "origo/profiling/History.h", "app_pacing -> profiling"),
             ("app/Window.cpp", "origo/devtools/ProfilerPanel.h", None),
