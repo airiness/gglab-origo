@@ -4,6 +4,41 @@ Use the [test build](README.md#build-and-run) for CTest and
 [select an adapter](README.md#select-an-adapter) for native captures.
 For an existing archive, skip to [offline verification](#verify-saved-runs).
 
+## Offscreen-only builds
+
+Set `ORIGO_RHI_WINDOW` before adding Origo. The default is `WIN32` on Windows and
+`NONE` elsewhere. `NONE` excludes native window surfaces, swapchains and presentation
+probes from both backends. It still allows adapter selection, including DXGI.
+A windowed Viewer or the Windows bindless ABI probe requires `WIN32`.
+Use the same build of `origo::rhi` for all consumers. It propagates the
+`ORIGO_RHI_HAS_WIN32_SURFACE` definition. The public surface type remains available,
+but only a Win32 build declares the window handle and `Surface::Create`.
+
+For the [standalone clear](#standalone-gpu-consumer), add
+`-DORIGO_RHI_WINDOW=NONE` to each single-backend configure command. For a combined
+engine build, add it to the [Develop setup](../../../TESTING.md#core) with both
+backends, tests and RenderGraph enabled, and disable windowed applications and the
+bindless ABI probe. Build the default targets, including `origo_rhi_public_headers`.
+Run the in-memory window contracts, graph settlement and rejection test.
+
+```powershell
+ctest @tests -R '^origo-(rhi-(offscreen-instance$|contract-window-)|rendergraph-execution$)'
+```
+
+An explicit presentation request must return a backend error before native instance
+or factory creation. A window-capable build can also run offscreen. In that build,
+trying to create a surface on an offscreen instance is a usage error.
+
+For delivery, compare the two builds using a separate consumer translation unit
+that calls `Surface::Create(instance, {})`. Only the window build should compile.
+Inspect compiler dependencies, library members, link maps and direct imports
+(`dumpbin /imports` on Windows). Default linker inputs and modules loaded indirectly
+do not prove API use. Trace the host and RHI from startup to exit. Check Vulkan
+instance and device extensions and feature chains in a separate API dump. Check DXGI
+enumeration and exclude window creation, validation, association, surface operations,
+swapchain creation, acquisition and presentation. Calibrate the traces with a real
+window and repeat the known-pixel clear with observers disabled.
+
 ## Standalone GPU consumer
 
 Copy [consumer](consumer) anywhere. On Windows x64, build one request per fresh

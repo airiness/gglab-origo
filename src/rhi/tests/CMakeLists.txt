@@ -57,10 +57,6 @@ if(WIN32)
     target_sources(origo_rhi_test_support PRIVATE support/win32/AllocationCounter.cpp)
     target_sources(origo_rhi_test_support PUBLIC FILE_SET HEADERS
         FILES support/include/origo/rhi/test/AllocationCounter.h)
-else()
-    # The fake backend presents to an in-memory surface even on offscreen-only platforms.
-    # Link the shared wrapper privately here, without exporting a native window API.
-    target_sources(origo_rhi_test_support PRIVATE ../Surface.cpp)
 endif()
 target_link_libraries(origo_rhi_test_support PUBLIC origo::rhi)
 origo_include_rhi_internals(origo_rhi_test_support)
@@ -78,9 +74,7 @@ add_executable(origo-rhi-contract-tests EXCLUDE_FROM_ALL
     ResourceContractTests.cpp
     RhiTestAccess.h
 )
-if(WIN32)
-    target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
-endif()
+target_sources(origo-rhi-contract-tests PRIVATE WindowContractTests.cpp)
 origo_set_msvc_options(origo-rhi-contract-tests)
 origo_include_rhi_internals(origo-rhi-contract-tests)
 target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_test_support origo_rhi_result_test_support)
@@ -122,7 +116,7 @@ if(BUILD_TESTING)
     set_tests_properties(origo-rhi-timestamp-failures origo-rhi-timestamp-terminal PROPERTIES LABELS extended)
 endif()
 
-if(WIN32)
+if(origoWin32Surface)
     add_executable(origo-rhi-surface-tests EXCLUDE_FROM_ALL Win32SurfaceTests.cpp)
     origo_set_msvc_options(origo-rhi-surface-tests)
     target_link_libraries(origo-rhi-surface-tests PRIVATE origo_rhi_result_test_support user32)
@@ -139,9 +133,22 @@ if(WIN32)
         add_test(NAME origo-rhi-surface-creation COMMAND origo-rhi-surface-tests)
         set_tests_properties(origo-rhi-surface-creation PROPERTIES LABELS extended)
     endif()
+    origo_exclude_sources(OffscreenInstanceTests.cpp)
+else()
+    origo_exclude_sources(Win32SurfaceTests.cpp)
+    add_executable(origo-rhi-offscreen-instance-tests EXCLUDE_FROM_ALL OffscreenInstanceTests.cpp)
+    origo_set_msvc_options(origo-rhi-offscreen-instance-tests)
+    target_link_libraries(origo-rhi-offscreen-instance-tests PRIVATE origo::rhi)
+    set_property(TARGET origo-rhi-offscreen-instance-tests PROPERTY FOLDER "Tests/RHI")
+    origo_source_tree(origo-rhi-offscreen-instance-tests .)
+    if(BUILD_TESTING)
+        set_property(TARGET origo-rhi-offscreen-instance-tests PROPERTY EXCLUDE_FROM_ALL OFF)
+        add_test(NAME origo-rhi-offscreen-instance COMMAND origo-rhi-offscreen-instance-tests)
+        set_tests_properties(origo-rhi-offscreen-instance PROPERTIES LABELS core)
+    endif()
 endif()
 
-if(WIN32 AND ORIGO_ENABLE_VULKAN)
+if(origoWin32Surface AND ORIGO_ENABLE_VULKAN)
     add_executable(origo-rhi-vulkan-presentation-tests EXCLUDE_FROM_ALL VulkanPresentationTests.cpp)
     origo_set_msvc_options(origo-rhi-vulkan-presentation-tests)
     origo_include_rhi_internals(origo-rhi-vulkan-presentation-tests)
@@ -260,18 +267,16 @@ if(BUILD_TESTING)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
         set_tests_properties(origo-rhi-contract-${scenario} PROPERTIES LABELS core)
     endforeach()
-    if(WIN32)
-        foreach(scenario IN ITEMS
-                present-modes host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
-                present-not-enqueued cleanup-present-not-enqueued present-error-returned
-                present-execution-unknown wait-timeout wait-exhausted
-                shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
-                rebuild-collect-error rebuild-device-lost expired-acquisition adapter-capacity bindless-return)
-            add_test(NAME origo-rhi-contract-window-${scenario}
-                     COMMAND origo-rhi-contract-tests window-${scenario})
-            set_tests_properties(origo-rhi-contract-window-${scenario} PROPERTIES LABELS core)
-        endforeach()
-    endif()
+    foreach(scenario IN ITEMS
+            present-modes host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
+            present-not-enqueued cleanup-present-not-enqueued present-error-returned
+            present-execution-unknown wait-timeout wait-exhausted
+            shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
+            rebuild-collect-error rebuild-device-lost expired-acquisition adapter-capacity bindless-return)
+        add_test(NAME origo-rhi-contract-window-${scenario}
+                 COMMAND origo-rhi-contract-tests window-${scenario})
+        set_tests_properties(origo-rhi-contract-window-${scenario} PROPERTIES LABELS core)
+    endforeach()
 endif()
 set(origo_dynamic_buffer_tests DynamicBufferTests.cpp DynamicBufferTests.h)
 set(origo_rhi_test_access "${CMAKE_CURRENT_SOURCE_DIR}/RhiTestAccess.h")
@@ -361,34 +366,37 @@ else()
     origo_exclude_sources(${origo_backend_test})
 endif()
 
-if(WIN32)
-    # Reject undefined names in the backend preprocessor checks.
+# Shared settlement tests exercise the same code with in-memory images and no native window.
+add_library(origo_rhi_frame_test_support STATIC EXCLUDE_FROM_ALL
+    SwapchainTestSupport.cpp
+    SwapchainTestSupport.h
+    WindowFrame.cpp
+    WindowFrame.h
+)
+origo_set_msvc_options(origo_rhi_frame_test_support)
+target_compile_definitions(origo_rhi_frame_test_support PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
+target_link_libraries(origo_rhi_frame_test_support PUBLIC origo_rhi_result_test_support)
+set_property(TARGET origo_rhi_frame_test_support PROPERTY FOLDER "Tests/RHI")
+origo_source_tree(origo_rhi_frame_test_support .)
+target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_frame_test_support)
+
+set(origo_vulkan_swapchain_test_sources
+    VulkanPresentProbe.cpp VulkanPresentProbe.h VulkanWaitFaults.cpp VulkanWaitFaults.h)
+set(origo_dxgi_swapchain_test_sources
+    D3D12PresentationTests.cpp D3D12PresentProbe.cpp D3D12PresentProbe.h)
+if(origoWin32Surface)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         set_property(SOURCE SwapchainTests.cpp APPEND PROPERTY COMPILE_OPTIONS /we4668)
     endif()
-    set(origo_vulkan_swapchain_test_sources
-        VulkanPresentProbe.cpp
-        VulkanPresentProbe.h
-        VulkanWaitFaults.cpp
-        VulkanWaitFaults.h
-    )
-    add_library(origo_rhi_window_test_support STATIC EXCLUDE_FROM_ALL
-        SwapchainTestSupport.cpp
-        SwapchainTestSupport.h
-        WindowFrame.cpp
-        WindowFrame.h
-        WindowLifecycle.cpp
-        WindowLifecycle.h
-    )
+    add_library(origo_rhi_window_test_support STATIC EXCLUDE_FROM_ALL WindowLifecycle.cpp WindowLifecycle.h)
     target_sources(origo_rhi_window_test_support PUBLIC FILE_SET HEADERS BASE_DIRS support/include
         FILES support/include/origo/rhi/test/TestWindow.h)
     origo_set_msvc_options(origo_rhi_window_test_support)
     target_compile_definitions(origo_rhi_window_test_support PRIVATE ORIGO_BUILD_CONFIGURATION="$<CONFIG>")
-    target_link_libraries(origo_rhi_window_test_support PUBLIC origo_rhi_result_test_support origo::platform
+    target_link_libraries(origo_rhi_window_test_support PUBLIC origo_rhi_frame_test_support origo::platform
         PRIVATE origo_rhi_readback_support)
     set_property(TARGET origo_rhi_window_test_support PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo_rhi_window_test_support .)
-    target_link_libraries(origo-rhi-contract-tests PRIVATE origo_rhi_window_test_support)
     add_executable(origo-rhi-swapchain-tests EXCLUDE_FROM_ALL
         SwapchainCancelTests.cpp
         SwapchainCancelTests.h
@@ -404,11 +412,6 @@ if(WIN32)
     else()
         origo_exclude_sources(${origo_vulkan_swapchain_test_sources})
     endif()
-    set(origo_dxgi_swapchain_test_sources
-        D3D12PresentationTests.cpp
-        D3D12PresentProbe.cpp
-        D3D12PresentProbe.h
-    )
     if(ORIGO_ENABLE_D3D12)
         target_sources(origo-rhi-swapchain-tests PRIVATE ${origo_dxgi_swapchain_test_sources})
         origo_include_rhi_internals(origo-rhi-swapchain-tests)
@@ -480,6 +483,10 @@ if(WIN32)
             endforeach()
         endif()
     endif()
+else()
+    origo_exclude_sources(WindowLifecycle.cpp WindowLifecycle.h support/include/origo/rhi/test/TestWindow.h
+        SwapchainCancelTests.cpp SwapchainCancelTests.h SwapchainTests.cpp
+        ${origo_vulkan_swapchain_test_sources} ${origo_dxgi_swapchain_test_sources})
 endif()
 
 add_subdirectory(bindless)

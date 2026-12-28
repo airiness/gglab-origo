@@ -71,10 +71,12 @@ namespace origo::rhi
     }
 
     std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
-    detail::CreateD3D12Instance(const InstanceDesc& desc)
+    detail::CreateD3D12Instance([[maybe_unused]] const InstanceDesc& desc)
     {
         auto state = std::make_unique<d3d12::Instance>();
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         state->presentation = desc.presentation;
+#endif
         state->details.push_back(
             {"agilityPackage", "Agility SDK package", ORIGO_AGILITY_PACKAGE_VERSION});
         const auto requested = ReadRequestedSdkVersion();
@@ -171,7 +173,8 @@ namespace origo::rhi
     }
 
     std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
-    d3d12::Instance::CreateDevice(uint32_t index, const detail::SurfaceBackend* surface,
+    d3d12::Instance::CreateDevice(uint32_t index,
+                                  [[maybe_unused]] const detail::SurfaceBackend* surface,
                                   const BindlessDesc* request)
     {
         const auto& adapter = adapters[index];
@@ -217,6 +220,7 @@ namespace origo::rhi
                 return rejection;
             }
         }
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         if (surface)
         {
             D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R8G8B8A8_UNORM};
@@ -232,6 +236,7 @@ namespace origo::rhi
                 return AdapterRejection{{"RGBA8_UNORM presentation unavailable"}};
             }
         }
+#endif
         if (auto error = state->InitializeAllocator(*adapter.adapter.Get()))
         {
             return std::move(*error);
@@ -268,6 +273,7 @@ namespace origo::rhi
         return detail::CreatedDevice{std::move(state), adapter.info, std::move(bindless)};
     }
 
+#if ORIGO_RHI_HAS_WIN32_SURFACE
     std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
     d3d12::Instance::CreateSurface(Win32WindowHandle window)
     {
@@ -283,4 +289,5 @@ namespace origo::rhi
         }
         return std::make_unique<Surface>(hwnd);
     }
+#endif
 }

@@ -10,8 +10,7 @@ namespace origo::rhi::test
         explicit Impl(std::optional<BindlessDesc> bindless, bool presentation,
                       uint64_t maxStorageRangeBytes)
             : gpu{.maxStorageRangeBytes = maxStorageRangeBytes},
-              surface(presentation ? std::optional{tests::Take(Surface::Create(instance, {}))}
-                                   : std::nullopt),
+              surface(presentation ? std::optional{fake::CreateSurface(instance)} : std::nullopt),
               device(tests::CreateDevice(instance, surface ? &*surface : nullptr, bindless))
         {
         }

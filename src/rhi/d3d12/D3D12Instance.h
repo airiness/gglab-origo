@@ -6,11 +6,13 @@
 
 namespace origo::rhi::d3d12
 {
+#if ORIGO_RHI_HAS_WIN32_SURFACE
     struct Surface final : detail::SurfaceBackend
     {
         explicit Surface(HWND window) : window(window) {}
         HWND window;
     };
+#endif
 
     struct Instance final : detail::InstanceBackend
     {
@@ -27,8 +29,10 @@ namespace origo::rhi::d3d12
         std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
         CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
                              const BindlessDesc& request) override;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) override;
+#endif
         void RetainNativeUntilExit() override { retainUntilExit = true; }
 
         // This instance's own device factory. It does not store devices as the adapter's
@@ -39,7 +43,9 @@ namespace origo::rhi::d3d12
         ComPtr<IDXGIFactory6> factory;
         std::vector<BackendDetail> details;
         std::vector<Adapter> adapters;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         bool presentation = false;
+#endif
         bool retainUntilExit = false;
 
     private:

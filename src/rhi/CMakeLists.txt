@@ -23,6 +23,7 @@ add_library(origo_rhi STATIC
     Resources.cpp
     RhiError.cpp
     RhiImpl.h
+    Surface.cpp
     Swapchain.cpp
     Timestamp.cpp
 )
@@ -30,7 +31,10 @@ add_library(origo::rhi ALIAS origo_rhi)
 origo_set_msvc_options(origo_rhi)
 origo_include_rhi_internals(origo_rhi)
 target_compile_features(origo_rhi PUBLIC cxx_std_20)
+# Backend object libraries do not inherit usage requirements from the library consuming them.
+set(origo_window_definition ORIGO_RHI_HAS_WIN32_SURFACE=$<BOOL:${origoWin32Surface}>)
 target_compile_definitions(origo_rhi PUBLIC
+    ${origo_window_definition}
     ORIGO_RHI_HAS_VULKAN=$<BOOL:${ORIGO_ENABLE_VULKAN}>
     ORIGO_RHI_HAS_D3D12=$<BOOL:${ORIGO_ENABLE_D3D12}>
 )
@@ -51,17 +55,11 @@ target_sources(origo_rhi PUBLIC
         include/origo/rhi/Queue.h
         include/origo/rhi/ResourceHandle.h
         include/origo/rhi/RhiError.h
+        include/origo/rhi/Surface.h
         include/origo/rhi/Swapchain.h
         include/origo/rhi/Texture.h
         include/origo/rhi/Timestamp.h
 )
-if(WIN32)
-    target_sources(origo_rhi PRIVATE Surface.cpp)
-    target_sources(origo_rhi PUBLIC
-        FILE_SET HEADERS FILES
-            include/origo/rhi/Surface.h
-    )
-endif()
 origo_source_tree(origo_rhi .)
 
 include("${PROJECT_SOURCE_DIR}/cmake/AllocatorDependencies.cmake")
@@ -86,6 +84,10 @@ set(origo_vulkan_sources
     vulkan/VulkanResources.h
     vulkan/VulkanResults.cpp
     vulkan/VulkanResults.h
+)
+set(origo_vulkan_window_sources
+    vulkan/VulkanSurface.cpp
+    vulkan/VulkanWin32Surface.cpp
     vulkan/VulkanSurfaceSupport.cpp
     vulkan/VulkanSurfaceSupport.h
     vulkan/VulkanSwapchain.cpp
@@ -93,12 +95,15 @@ set(origo_vulkan_sources
     vulkan/VulkanSwapchainGeneration.cpp
     vulkan/VulkanSwapchainGeneration.h
 )
-if(WIN32)
-    list(APPEND origo_vulkan_sources vulkan/VulkanSurface.cpp vulkan/VulkanWin32Surface.cpp)
+if(origoWin32Surface)
+    list(APPEND origo_vulkan_sources ${origo_vulkan_window_sources})
+else()
+    origo_exclude_sources(${origo_vulkan_window_sources})
 endif()
 if(ORIGO_ENABLE_VULKAN)
     include("${PROJECT_SOURCE_DIR}/cmake/VulkanDependencies.cmake")
     add_library(origo_rhi_vulkan OBJECT ${origo_vulkan_sources})
+    target_compile_definitions(origo_rhi_vulkan PRIVATE ${origo_window_definition})
     origo_set_msvc_options(origo_rhi_vulkan)
     target_compile_features(origo_rhi_vulkan PRIVATE cxx_std_20)
     origo_include_rhi_internals(origo_rhi_vulkan)
@@ -135,8 +140,12 @@ set(origo_d3d12_sources
     d3d12/D3D12Resources.h
     d3d12/D3D12Results.cpp
     d3d12/D3D12Results.h
-    d3d12/D3D12Swapchain.cpp
 )
+if(origoWin32Surface)
+    list(APPEND origo_d3d12_sources d3d12/D3D12Swapchain.cpp)
+else()
+    origo_exclude_sources(d3d12/D3D12Swapchain.cpp)
+endif()
 if(ORIGO_ENABLE_D3D12)
     add_library(origo_d3d12ma OBJECT "${origo_d3d12ma_SOURCE_DIR}/src/D3D12MemAlloc.cpp")
     target_compile_features(origo_d3d12ma PRIVATE cxx_std_20)
@@ -150,6 +159,7 @@ if(ORIGO_ENABLE_D3D12)
     endif()
 
     add_library(origo_rhi_d3d12 OBJECT ${origo_d3d12_sources})
+    target_compile_definitions(origo_rhi_d3d12 PRIVATE ${origo_window_definition})
     origo_set_msvc_options(origo_rhi_d3d12)
     target_compile_features(origo_rhi_d3d12 PRIVATE cxx_std_20)
     origo_include_rhi_internals(origo_rhi_d3d12)
@@ -159,7 +169,10 @@ if(ORIGO_ENABLE_D3D12)
     target_compile_definitions(origo_rhi_d3d12 PRIVATE ORIGO_AGILITY_PACKAGE_VERSION="${ORIGO_AGILITY_PACKAGE_VERSION}")
     origo_enable_platform_file_version()
     target_link_libraries(origo_rhi_d3d12 PRIVATE
-        origo::core origo::platform_file_version d3d12 dxcore dxgi dxguid user32)
+        origo::core origo::platform_file_version d3d12 dxcore dxgi dxguid)
+    if(origoWin32Surface)
+        target_link_libraries(origo_rhi_d3d12 PRIVATE user32)
+    endif()
     target_link_libraries(origo_rhi PRIVATE origo_rhi_d3d12)
     origo_source_tree(origo_rhi_d3d12 .)
 else()

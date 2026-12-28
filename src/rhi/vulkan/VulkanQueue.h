@@ -8,6 +8,7 @@ namespace origo::rhi::vulkan
 {
     struct Device;
 
+#if ORIGO_RHI_HAS_WIN32_SURFACE
     // A submission that renders to a swapchain image waits for its acquisition and signals that
     // the image is ready to present.
     struct SwapchainSync final : detail::SubmissionSync
@@ -15,6 +16,7 @@ namespace origo::rhi::vulkan
         VkSemaphore acquired = VK_NULL_HANDLE;
         VkSemaphore ready = VK_NULL_HANDLE;
     };
+#endif
 
     struct GraphicsQueue final : detail::QueueBackend
     {

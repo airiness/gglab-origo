@@ -322,8 +322,16 @@ namespace origo::rhi::detail
         CreateTexture(const TextureDesc& desc) = 0;
         virtual std::variant<std::unique_ptr<BufferBackend>, RhiError>
         CreateBuffer(const BufferDesc& desc) = 0;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
         CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
+#else
+        virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
+        CreateSwapchain(SurfaceBackend&, const SwapchainDesc&)
+        {
+            return UsageError("create swapchain", "presentation is unavailable in this build");
+        }
+#endif
         virtual void RetainNativeUntilExit() = 0;
     };
 
@@ -349,8 +357,10 @@ namespace origo::rhi::detail
         virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
         CreateBindlessDevice(uint32_t index, const SurfaceBackend* surface,
                              const BindlessDesc& request);
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         virtual std::variant<std::unique_ptr<SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) = 0;
+#endif
         virtual void RetainNativeUntilExit() = 0;
     };
 
@@ -369,5 +379,8 @@ namespace origo::rhi
     {
         [[nodiscard]] static Instance Assemble(BackendKind kind,
                                                std::unique_ptr<detail::InstanceBackend> backend);
+        [[nodiscard]] static detail::InstanceBackend& GetBackend(Instance& instance);
+        [[nodiscard]] static Surface
+        AssembleSurface(Instance& instance, std::unique_ptr<detail::SurfaceBackend> backend);
     };
 }

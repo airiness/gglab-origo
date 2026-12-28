@@ -33,12 +33,11 @@ namespace origo::rhi::vulkan
     }
 
     void GraphicsQueue::Submit(detail::CommandStorage& storage, uint64_t value,
-                               const detail::SubmissionSync* sync, const char* context,
-                               detail::NativeSubmission& submission)
+                               [[maybe_unused]] const detail::SubmissionSync* sync,
+                               const char* context, detail::NativeSubmission& submission)
     {
         VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         command.commandBuffer = static_cast<GraphicsCommands&>(storage).commands;
-        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         VkSemaphoreSubmitInfo signals[] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
                                            {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
         signals[0].semaphore = timeline;
@@ -49,6 +48,8 @@ namespace origo::rhi::vulkan
         submit.pCommandBufferInfos = &command;
         submit.signalSemaphoreInfoCount = 1;
         submit.pSignalSemaphoreInfos = signals;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
+        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         if (const auto* present = static_cast<const SwapchainSync*>(sync))
         {
             wait.semaphore = present->acquired;
@@ -59,6 +60,7 @@ namespace origo::rhi::vulkan
             signals[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             submit.signalSemaphoreInfoCount = 2;
         }
+#endif
         ClassifySubmit(vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE), context, submission);
     }
 }

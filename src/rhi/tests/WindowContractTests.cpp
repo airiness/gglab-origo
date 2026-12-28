@@ -23,8 +23,7 @@ namespace origo::rhi::tests
         struct Window
         {
             explicit Window(fake::Gpu& gpu, std::optional<rhi::BindlessDesc> bindless = {})
-                : instance(fake::CreateInstance(gpu)),
-                  surface(Take(rhi::Surface::Create(instance, {}))),
+                : instance(fake::CreateInstance(gpu)), surface(fake::CreateSurface(instance)),
                   device(CreateDevice(instance, &surface, bindless)),
                   queue(device.GetGraphicsQueue()),
                   swapchain(Take(rhi::Swapchain::Create(device, queue, surface, {kExtent})))
@@ -185,7 +184,7 @@ namespace origo::rhi::tests
             fake::Gpu gpu;
             {
                 auto instance = fake::CreateInstance(gpu);
-                auto surface = Take(Surface::Create(instance, {}));
+                auto surface = fake::CreateSurface(instance);
                 auto device = CreateDevice(instance, &surface);
                 auto& queue = device.GetGraphicsQueue();
                 for (const int value : {-1, 99})

@@ -1284,11 +1284,18 @@ namespace origo::rhi::fake
                 return result;
             }
 
-            std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-            CreateSurface(Win32WindowHandle) override
+            std::unique_ptr<detail::SurfaceBackend> MakeSurface()
             {
                 return std::make_unique<Surface>(gpu, retainNative);
             }
+
+#if ORIGO_RHI_HAS_WIN32_SURFACE
+            std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+            CreateSurface(Win32WindowHandle) override
+            {
+                return MakeSurface();
+            }
+#endif
 
             void RetainNativeUntilExit() override { retainNative = true; }
 
@@ -1363,5 +1370,11 @@ namespace origo::rhi::fake
     rhi::Instance CreateInstance(Gpu& gpu)
     {
         return InstanceAssembly::Assemble(BackendKind::Vulkan, std::make_unique<Instance>(gpu));
+    }
+
+    rhi::Surface CreateSurface(rhi::Instance& instance)
+    {
+        auto& backend = static_cast<Instance&>(InstanceAssembly::GetBackend(instance));
+        return InstanceAssembly::AssembleSurface(instance, backend.MakeSurface());
     }
 }

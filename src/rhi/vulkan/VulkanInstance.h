@@ -20,13 +20,17 @@ namespace origo::rhi::vulkan
         std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
         CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
                              const BindlessDesc& request) override;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
         CreateSurface(Win32WindowHandle window) override;
+#endif
         void RetainNativeUntilExit() override { retainUntilExit = true; }
 
         UniqueInstance instance;
         std::vector<BackendDetail> details;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         std::vector<const char*> extensions;
+#endif
         std::vector<PhysicalAdapter> adapters;
         bool retainUntilExit = false;
 
@@ -38,6 +42,7 @@ namespace origo::rhi::vulkan
                      const BindlessDesc* request);
     };
 
+#if ORIGO_RHI_HAS_WIN32_SURFACE
     struct Surface final : detail::SurfaceBackend
     {
         explicit Surface(Instance& owner) : owner(owner) {}
@@ -51,4 +56,5 @@ namespace origo::rhi::vulkan
     [[nodiscard]] const char* GetPlatformSurfaceExtension();
     [[nodiscard]] std::variant<VkSurfaceKHR, RhiError>
     CreatePlatformSurface(VkInstance instance, Win32WindowHandle window);
+#endif
 }

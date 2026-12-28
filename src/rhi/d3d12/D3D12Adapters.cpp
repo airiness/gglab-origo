@@ -180,7 +180,7 @@ namespace origo::rhi
     }
 
     std::optional<RhiError> d3d12::ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
-                                                bool presentation,
+                                                [[maybe_unused]] bool presentation,
                                                 std::vector<std::string>& reasons, bool debugLayer,
                                                 const BindlessDesc* request)
     {
@@ -249,6 +249,7 @@ namespace origo::rhi
             }
         }
 
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         if (presentation)
         {
             D3D12_COMMAND_QUEUE_DESC queueDesc{.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
@@ -276,6 +277,7 @@ namespace origo::rhi
                 reasons.emplace_back("RGBA8_UNORM presentation unavailable");
             }
         }
+#endif
         return {};
     }
 }

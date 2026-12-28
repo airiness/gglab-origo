@@ -87,7 +87,7 @@ target_link_libraries(origo-devtools-composition-tests PRIVATE origo::imgui_rend
 add_dependencies(origo-devtools-composition-tests origo_imgui_renderer-deploy)
 get_target_property(imguiRoot origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(fontShader "${imguiRoot}/DevtoolsOverlay/ImGui.orsc")
-if(WIN32)
+if(origoWin32Surface)
     target_sources(origo-devtools-composition-tests PRIVATE
         CompositionWindow.cpp run_composition.py test_run_composition.py)
     target_link_libraries(origo-devtools-composition-tests PRIVATE origo_rhi_window_test_support)

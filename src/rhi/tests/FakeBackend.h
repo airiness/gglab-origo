@@ -244,4 +244,5 @@ namespace origo::rhi::fake
     // An instance whose single adapter is the GPU. The instance reports the Vulkan backend kind,
     // which only labels it.
     [[nodiscard]] rhi::Instance CreateInstance(Gpu& gpu);
+    [[nodiscard]] rhi::Surface CreateSurface(rhi::Instance& instance);
 }

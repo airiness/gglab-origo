@@ -38,7 +38,9 @@ namespace origo::rhi::d3d12
     ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter, bool presentation,
                  std::vector<std::string>& reasons, bool debugLayer, const BindlessDesc* request);
 
+#if ORIGO_RHI_HAS_WIN32_SURFACE
     constexpr D3D12_FORMAT_SUPPORT1 kPresentationColorSupport =
         D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_RENDER_TARGET |
         D3D12_FORMAT_SUPPORT1_DISPLAY;
+#endif
 }
