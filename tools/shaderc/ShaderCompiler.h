@@ -35,9 +35,11 @@ namespace origo::shaderc
         Slang::ComPtr<slang::IBlob> code;
         std::uint32_t passSizeBytes = 0;
         std::uint32_t pushSizeBytes = 0;
+        std::uint32_t maxOutputVertices = 0;
+        std::uint32_t maxOutputPrimitives = 0;
 
         // The view borrows the name and bytecode from this entry.
-        [[nodiscard]] shader::ShaderEntry View() const;
+        [[nodiscard]] shader::ShaderEntry View(bool meshProgram) const;
     };
 
     class CompiledProgram

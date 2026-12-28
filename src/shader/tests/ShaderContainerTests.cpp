@@ -110,7 +110,9 @@ namespace
         const auto name = wire::Read<std::uint64_t>(record, wire::kNameOffset);
         const auto code = wire::Read<std::uint64_t>(record, wire::kBytecodeOffset);
         bad(wire::kMagicOffset, std::uint32_t{0}, ContainerError::InvalidMagic);
-        bad(wire::kVersionOffset, std::uint32_t{2}, ContainerError::UnsupportedVersion);
+        bad(wire::kVersionOffset, std::uint32_t{3}, ContainerError::UnsupportedVersion);
+        bad(entry + wire::kStageOffset, static_cast<std::uint32_t>(ShaderStage::Mesh),
+            ContainerError::UnknownKey);
         bad(wire::kSizeOffset, std::uint64_t{1}, ContainerError::InvalidSize);
         bad(wire::kEntryCountOffset, (std::numeric_limits<std::uint32_t>::max)(),
             ContainerError::InvalidDirectory);
@@ -139,6 +141,87 @@ namespace
         bad(entry + wire::kBytecodeSizeOffset, std::uint64_t{3}, ContainerError::InvalidBytecode);
         bad(entry + wire::kBytecodeSizeOffset, std::uint64_t{0}, ContainerError::InvalidBytecode);
         bad(entry + wire::kBytecodeOffset, code + 4, ContainerError::InvalidDirectory);
+    }
+
+    void CheckMeshProgram()
+    {
+        constexpr ShaderProvenance provenance{"2026.22.1", {}, 14, 78};
+        constexpr ShaderKey key{TargetProfile::VulkanSpirv16, BindingStrategy::VulkanMutableV1, 27,
+                                ShaderStage::Mesh};
+        constexpr ShaderEntry mesh{key, "emitMesh", {4, 2, 1}, kSpirvBytes, 12, 5, 80, 16};
+        auto fragment = mesh;
+        fragment.key.stage = ShaderStage::Fragment;
+        fragment.entryPoint = "shade";
+        fragment.threadGroupSize = {};
+        fragment.maxOutputVertices = fragment.maxOutputPrimitives = 0;
+        const ShaderEntry pair[]{mesh, fragment};
+        const auto encoded = EncodeShaderContainer(kIdentity, provenance, pair);
+        Require(std::holds_alternative<std::vector<std::byte>>(encoded), "Mesh pair rejected");
+        const auto& bytes = std::get<std::vector<std::byte>>(encoded);
+        std::vector<std::byte> unaligned{std::byte{0}};
+        unaligned.insert(unaligned.end(), bytes.begin(), bytes.end());
+        const auto parsed = ShaderContainer::Open(Bytes(unaligned).subspan(1));
+        Require(std::holds_alternative<ShaderContainer>(parsed), "Unaligned mesh container");
+        const auto& container = std::get<ShaderContainer>(parsed);
+        Require(container.GetVersion() == 2 && container.GetEntryCount() == 2 &&
+                    container.GetProvenance().slangVersion == provenance.slangVersion,
+                "Mesh format or provenance");
+        const auto found = container.FindEntry(kIdentity, key);
+        Require(std::holds_alternative<ShaderEntry>(found), "Missing mesh");
+        const auto& entry = std::get<ShaderEntry>(found);
+        Require(entry.threadGroupSize == mesh.threadGroupSize &&
+                    entry.maxOutputVertices == mesh.maxOutputVertices &&
+                    entry.maxOutputPrimitives == mesh.maxOutputPrimitives &&
+                    entry.passSizeBytes == mesh.passSizeBytes &&
+                    entry.pushSizeBytes == mesh.pushSizeBytes &&
+                    entry.entryPoint == mesh.entryPoint &&
+                    std::ranges::equal(entry.bytecode, mesh.bytecode),
+                "Mesh metadata or payload");
+        auto other = key;
+        other.stage = ShaderStage::Vertex;
+        ExpectError(container.FindEntry(kIdentity, other), ContainerError::EntryNotFound,
+                    "Mesh is not a vertex entry");
+        other = key;
+        other.binding = BindingStrategy::Default;
+        ExpectError(container.FindEntry(kIdentity, other), ContainerError::EntryNotFound,
+                    "Mesh binding mismatch");
+        ExpectError(ShaderContainer::Open(Bytes(bytes).first(bytes.size() - 1)),
+                    ContainerError::Truncated, "Truncated mesh container");
+        auto changed = bytes;
+        const auto record = wire::Record(bytes, 1);
+        changed[wire::Read<std::uint64_t>(record, wire::kBytecodeOffset)] ^= std::byte{1};
+        ExpectError(ShaderContainer::Open(changed), ContainerError::ChecksumMismatch,
+                    "Corrupt mesh bytecode");
+        auto legacy = kEntries[0];
+        legacy.maxOutputVertices = 1;
+        ExpectError(EncodeShaderContainer(kIdentity, kProvenance, std::span(&legacy, 1)),
+                    ContainerError::InvalidMeshOutput, "Compute with mesh metadata");
+        ExpectError(EncodeShaderContainer(kIdentity, provenance, std::span(pair).first(1)),
+                    ContainerError::InvalidStageCombination, "Missing fragment");
+        const auto reject = [&](std::size_t offset, std::uint32_t value, ContainerError error)
+        {
+            auto copy = bytes;
+            wire::Store(copy, offset, value);
+            ExpectError(ShaderContainer::Open(copy), error, "Corrupt mesh program");
+        };
+        constexpr auto first = wire::kHeaderSize;
+        constexpr auto second = first + wire::kMeshProgramEntrySize;
+        reject(wire::kVersionOffset, 3, ContainerError::UnsupportedVersion);
+        reject(first + wire::kMaxPrimitivesOffset, 1, ContainerError::InvalidMeshOutput);
+        reject(second + wire::kMaxVerticesOffset, 0, ContainerError::InvalidMeshOutput);
+        reject(second + wire::kMaxVerticesOffset, 11, ContainerError::ChecksumMismatch);
+        reject(second + wire::kGroupSizeOffset, 1, ContainerError::ChecksumMismatch);
+        reject(second + wire::kMaxPrimitivesOffset, 0, ContainerError::InvalidMeshOutput);
+        reject(second + wire::kGroupSizeOffset, 0, ContainerError::InvalidThreadGroup);
+        reject(first + wire::kPassBytesOffset, 64, ContainerError::InvalidBindingLayout);
+        reject(second + wire::kPushBytesOffset, 3, ContainerError::InvalidBindingLayout);
+        reject(second + wire::kVariantOffset, 28, ContainerError::InvalidStageCombination);
+        reject(second + wire::kStageOffset, static_cast<std::uint32_t>(ShaderStage::Compute),
+               ContainerError::InvalidStageCombination);
+        auto downgraded = bytes;
+        wire::Store(downgraded, wire::kVersionOffset, std::uint32_t{1});
+        Require(std::holds_alternative<ContainerError>(ShaderContainer::Open(downgraded)),
+                "Mesh directory accepted as original format");
     }
 
     void CheckBindlessKeys()
@@ -178,6 +261,7 @@ int main()
     CheckViews(Bytes(unaligned).subspan(1));
     CheckMalformed(bytes);
     CheckBindlessKeys();
+    CheckMeshProgram();
     const ShaderEntry duplicates[]{kEntries[1], kEntries[1]};
     ExpectError(EncodeShaderContainer(kIdentity, {"2026.22.1", {}, 0, 0}, duplicates),
                 ContainerError::DuplicateKey, "Writer duplicate detection");

@@ -4,6 +4,8 @@
 #include "ShaderVersions.h"
 
 #include <origo/core/CheckedArithmetic.h>
+#include <origo/core/Fnv1a.h>
+#include <origo/shader/BindlessAbi.h>
 
 #include <algorithm>
 
@@ -56,7 +58,67 @@ namespace origo::shader
                                       key.binding == BindingStrategy::D3d12DirectV1));
             return compatible &&
                    (key.stage == ShaderStage::Vertex || key.stage == ShaderStage::Fragment ||
-                    key.stage == ShaderStage::Compute);
+                    key.stage == ShaderStage::Compute || key.stage == ShaderStage::Mesh);
+        }
+
+        ShaderEntry ReadEntry(Bytes bytes, Bytes record)
+        {
+            ShaderEntry entry{wire::ReadKey(record), wire::Text(Slice(bytes, NameRange(record))),
+                              ThreadGroup(record), Slice(bytes, BytecodeRange(record))};
+            if (record.size() == wire::kMeshProgramEntrySize)
+            {
+                entry.maxOutputVertices = Read<std::uint32_t>(record, wire::kMaxVerticesOffset);
+                entry.maxOutputPrimitives = Read<std::uint32_t>(record, wire::kMaxPrimitivesOffset);
+                entry.passSizeBytes = Read<std::uint32_t>(record, wire::kPassBytesOffset);
+                entry.pushSizeBytes = Read<std::uint32_t>(record, wire::kPushBytesOffset);
+            }
+            return entry;
+        }
+
+        bool ValidBlocks(const ShaderEntry& entry)
+        {
+            constexpr std::uint32_t kSharedStructAlignment = 16;
+            if (entry.key.binding == BindingStrategy::Default)
+            {
+                return !entry.passSizeBytes && !entry.pushSizeBytes;
+            }
+            return entry.passSizeBytes <= bindless::kMaxPassConstantBytes &&
+                   entry.passSizeBytes % kSharedStructAlignment == 0 &&
+                   entry.pushSizeBytes <= bindless::kPushDataSizeBytes &&
+                   entry.pushSizeBytes % sizeof(std::uint32_t) == 0;
+        }
+
+        // Sorted keys put the fragment immediately before its mesh for each target and variant.
+        std::optional<ContainerError> ValidateMeshProgram(Bytes bytes, std::size_t count)
+        {
+            if (count % 2 != 0)
+            {
+                return ContainerError::InvalidStageCombination;
+            }
+            for (std::size_t i = 0; i < count; i += 2)
+            {
+                const auto fragment = ReadEntry(bytes, wire::Record(bytes, i));
+                const auto mesh = ReadEntry(bytes, wire::Record(bytes, i + 1));
+                auto expected = fragment.key;
+                expected.stage = ShaderStage::Mesh;
+                if (fragment.key.stage != ShaderStage::Fragment || mesh.key != expected)
+                {
+                    return ContainerError::InvalidStageCombination;
+                }
+                if (!mesh.maxOutputVertices || !mesh.maxOutputPrimitives ||
+                    fragment.maxOutputVertices || fragment.maxOutputPrimitives)
+                {
+                    return ContainerError::InvalidMeshOutput;
+                }
+                const auto compatible = [](auto a, auto b) { return !a || !b || a == b; };
+                if (!ValidBlocks(mesh) || !ValidBlocks(fragment) ||
+                    !compatible(mesh.passSizeBytes, fragment.passSizeBytes) ||
+                    !compatible(mesh.pushSizeBytes, fragment.pushSizeBytes))
+                {
+                    return ContainerError::InvalidBindingLayout;
+                }
+            }
+            return std::nullopt;
         }
 
         bool IsUtf8(std::string_view text)
@@ -131,7 +193,8 @@ namespace origo::shader
             {
                 return ContainerError::InvalidMagic;
             }
-            if (Read<std::uint32_t>(bytes, wire::kVersionOffset) != kContainerFormatVersion)
+            const auto version = Read<std::uint32_t>(bytes, wire::kVersionOffset);
+            if (version != wire::kOriginalVersion && version != kContainerFormatVersion)
             {
                 return ContainerError::UnsupportedVersion;
             }
@@ -145,11 +208,12 @@ namespace origo::shader
                 return ContainerError::InvalidSize;
             }
             const std::size_t count = Read<std::uint32_t>(bytes, wire::kEntryCountOffset);
-            if (count == 0 || count > (bytes.size() - wire::kHeaderSize) / wire::kEntrySize)
+            const auto stride = wire::EntrySize(version);
+            if (count == 0 || count > (bytes.size() - wire::kHeaderSize) / stride)
             {
                 return ContainerError::InvalidDirectory;
             }
-            std::size_t cursor = wire::kHeaderSize + count * wire::kEntrySize;
+            std::size_t cursor = wire::kHeaderSize + count * stride;
             const std::size_t slangSize = Read<std::uint32_t>(bytes, wire::kSlangVersionSizeOffset);
             const std::size_t dxcSize = Read<std::uint32_t>(bytes, wire::kDxcVersionSizeOffset);
             if (slangSize == 0 || slangSize > bytes.size() - cursor ||
@@ -167,7 +231,8 @@ namespace origo::shader
             {
                 const Bytes record = wire::Record(bytes, i);
                 const ShaderKey key = wire::ReadKey(record);
-                if (!IsKnown(key))
+                if (!IsKnown(key) ||
+                    (version == wire::kOriginalVersion && key.stage == ShaderStage::Mesh))
                 {
                     return ContainerError::UnknownKey;
                 }
@@ -204,7 +269,7 @@ namespace origo::shader
                     return ContainerError::InvalidBytecode;
                 }
                 const auto group = ThreadGroup(record);
-                if (key.stage == ShaderStage::Compute
+                if ((key.stage == ShaderStage::Compute || key.stage == ShaderStage::Mesh)
                         ? std::ranges::find(group, std::uint32_t{0}) != group.end()
                         : group != std::array<std::uint32_t, 3>{})
                 {
@@ -225,7 +290,26 @@ namespace origo::shader
             {
                 return ContainerError::InvalidProvenance;
             }
-            if (cursor != bytes.size())
+            if (version != wire::kOriginalVersion)
+            {
+                if (bytes.size() - cursor != sizeof(std::uint64_t))
+                {
+                    return ContainerError::InvalidSize;
+                }
+                if (auto error = ValidateMeshProgram(bytes, count))
+                {
+                    return error;
+                }
+                // A changed output bound can still be a legal integer. Check the metadata
+                // and its bytecode together before exposing either to the caller.
+                auto hash = core::kFnv1aOffsetBasis;
+                core::AppendFnv1aBytes(hash, bytes.first(cursor));
+                if (hash != Read<std::uint64_t>(bytes, cursor))
+                {
+                    return ContainerError::ChecksumMismatch;
+                }
+            }
+            else if (cursor != bytes.size())
             {
                 return ContainerError::InvalidSize;
             }
@@ -271,6 +355,14 @@ namespace origo::shader
             return "shared data layout signature does not match";
         case ContainerError::EntryNotFound:
             return "requested shader entry was not found";
+        case ContainerError::InvalidStageCombination:
+            return "mesh programs require exactly mesh and fragment per target and variant";
+        case ContainerError::InvalidMeshOutput:
+            return "invalid mesh output bounds for shader stage";
+        case ContainerError::InvalidBindingLayout:
+            return "invalid binding block sizes for shader program";
+        case ContainerError::ChecksumMismatch:
+            return "container checksum mismatch";
         }
         return "unknown shader container error";
     }
@@ -298,7 +390,7 @@ namespace origo::shader
     ShaderProvenance ShaderContainer::GetProvenance() const
     {
         const auto strings =
-            m_Bytes.subspan(wire::kHeaderSize + GetEntryCount() * wire::kEntrySize);
+            m_Bytes.subspan(wire::kHeaderSize + GetEntryCount() * wire::EntrySize(GetVersion()));
         const auto slangSize = Read<std::uint32_t>(m_Bytes, wire::kSlangVersionSizeOffset);
         const auto dxcSize = Read<std::uint32_t>(m_Bytes, wire::kDxcVersionSizeOffset);
         return {wire::Text(strings.first(slangSize)),
@@ -318,9 +410,7 @@ namespace origo::shader
         {
             return std::nullopt;
         }
-        const auto record = wire::Record(m_Bytes, index);
-        return ShaderEntry{wire::ReadKey(record), wire::Text(Slice(m_Bytes, NameRange(record))),
-                           ThreadGroup(record), Slice(m_Bytes, BytecodeRange(record))};
+        return ReadEntry(m_Bytes, wire::Record(m_Bytes, index));
     }
 
     std::variant<ShaderEntry, ContainerError> ShaderContainer::FindEntry(ShaderIdentity expected,

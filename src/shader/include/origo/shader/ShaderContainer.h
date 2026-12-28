@@ -28,7 +28,8 @@ namespace origo::shader
     {
         Vertex = 1,
         Fragment = 2,
-        Compute = 3
+        Compute = 3,
+        Mesh = 4
     };
 
     struct ShaderKey
@@ -61,6 +62,13 @@ namespace origo::shader
         std::string_view entryPoint;
         std::array<std::uint32_t, 3> threadGroupSize;
         std::span<const std::byte> bytecode;
+        // Declared mesh output array bounds, not the number emitted by one invocation.
+        std::uint32_t maxOutputVertices = 0;
+        std::uint32_t maxOutputPrimitives = 0;
+        // Mesh programs store the bindless block sizes for each stage. For legacy programs
+        // these fields are zero and the sizes are available only in the generated header.
+        std::uint32_t passSizeBytes = 0;
+        std::uint32_t pushSizeBytes = 0;
     };
 
     enum class ContainerError
@@ -81,7 +89,11 @@ namespace origo::shader
         InvalidProvenance,
         ProgramMismatch,
         LayoutMismatch,
-        EntryNotFound
+        EntryNotFound,
+        InvalidStageCombination,
+        InvalidMeshOutput,
+        InvalidBindingLayout,
+        ChecksumMismatch
     };
 
     [[nodiscard]] std::string_view DescribeContainerError(ContainerError error);
