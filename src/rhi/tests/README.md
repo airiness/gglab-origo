@@ -8,6 +8,7 @@ Run PowerShell from the repository root. Start with [CPU checks](#without-a-gpu)
 | Change | Start here | Required environment |
 |---|---|---|
 | Queue, resource or submission contracts | [Controlled tests](#without-a-gpu) | CPU |
+| External RHI and Shader builds | [Standalone GPU consumer](offscreen.md#standalone-gpu-consumer) | Windows x64 GPU, prebuilt program for the draw |
 | Readback, transfers or retirement | [Queues and transfers](offscreen.md#queues-and-transfers) and [two clears](offscreen.md#offscreen-recipes) | GPU |
 | Shader deployment, drawing or graph timing | [DrawTriangle](offscreen.md#drawtriangle-and-graph-timing) | GPU and matching shader profile |
 | Timestamp queries, clocks or overhead | [Timestamp checks](gpu-probes.md#timestamp-checks) | CPU contracts, GPU for native intervals |

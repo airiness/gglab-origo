@@ -1,3 +1,6 @@
+# The standalone consumer has its own top-level project.
+origo_exclude_sources(consumer/Main.cpp consumer/Triangle.h consumer/Win32Triangle.cpp)
+
 set(origoNoAdapterExitCode 77)
 
 add_library(origo_rhi_result_test_support INTERFACE)

@@ -4,6 +4,89 @@ Use the [test build](README.md#build-and-run) for CTest and
 [select an adapter](README.md#select-an-adapter) for native captures.
 For an existing archive, skip to [offline verification](#verify-saved-runs).
 
+## Standalone GPU consumer
+
+Copy [consumer](consumer) anywhere. On Windows x64, build one request per fresh
+directory. The project adds Origo once with its applications, tests, Graph,
+Render and observers off. It records commands directly on the graphics queue.
+
+| Request | Direct links | Files beside `consumer.exe` |
+|---|---|---|
+| `clear` | `origo::rhi` | None for Vulkan |
+| `triangle` | `origo::rhi`, `origo::shader`, Windows BCrypt for SHA-256 | `DrawTriangle.orsc` |
+
+Both D3D12 installs also include the Agility runtime in `D3D12/` and, for
+validation, its Debug Layer. RHI exposes Core transitively. Its backends use
+the public shader ABI internally even for clear. The container reader library
+is only linked for the draw. Neither consumer needs the compiler.
+
+Start in the Origo root with CMake on PATH. Choose `vulkan` or `d3d12` and
+`clear` or `triangle`. For the draw only, set `$shaderc` to an absolute path
+to a compatible host `origo-shaderc.exe` with Slang and, for DXIL, DXC.
+The offline step below can run separately. Send the generated header, container
+and original digest to the consumer build. Keep the digest from a successful
+production run when testing replacements.
+
+```powershell
+$backend = "vulkan"
+$request = "clear"
+$root = $PWD.Path
+$work = "$root/build/tmp/gpu-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
+& {
+    $ErrorActionPreference = "Stop"
+    New-Item -ItemType Directory -Path $work | Out-Null
+    Copy-Item "$root/src/rhi/tests/consumer" "$work/client" -Recurse
+    $options = @("-DORIGO_SOURCE_DIR=$root", "-DBACKEND=$backend", "-DREQUEST=$request")
+    if ($backend -eq "d3d12") { $options += "-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON" }
+    if ($request -eq "triangle") {
+        $dir = "$work/prebuilt"
+        $target = if ($backend -eq "vulkan") { "--spirv" } else { "--dxil" }
+        & $shaderc $target --manifest "$root/src/rhi/tests/triangle/shaders/programs.json" `
+            --program ToolchainSample::DrawTriangle --output-directory $dir `
+            --stamp "$dir/DrawTriangle.stamp" --configuration Release
+        if ($LASTEXITCODE) { throw "Shader production failed" }
+        $digest = (Get-FileHash "$dir/DrawTriangle.orsc" -Algorithm SHA256).Hash
+        $options += @("-DTRIANGLE_DIR=$dir", "-DTRIANGLE_SHA256=$digest")
+    }
+    cmake -S "$work/client" -B "$work/build" -G "Visual Studio 18 2026" -A x64 @options
+    if ($LASTEXITCODE) { throw "Configuration failed" }
+    cmake --build "$work/build" --config Release --target consumer --verbose
+    if ($LASTEXITCODE) { throw "Build failed" }
+    cmake --install "$work/build" --config Release --prefix "$work/install"
+    if ($LASTEXITCODE) { throw "Install failed" }
+    $exe = "$work/install/consumer.exe"
+    & $exe --list
+    if ($LASTEXITCODE) { throw "Enumeration failed" }
+    $adapter = Read-Host "Unique luid:<16 hex digits> from the list above"
+    $previous = $PWD
+    try {
+        Set-Location (New-Item -ItemType Directory "$work/run").FullName
+        & $exe $adapter
+        if ($LASTEXITCODE) { throw "GPU check failed" }
+    } finally {
+        Set-Location $previous
+    }
+}
+```
+
+For acceptance, use the same single-node LUID on both backends during one boot.
+Set [synchronization validation](../../../tools/vulkan_layers.py) or
+`ORIGO_D3D12_DEBUG_LAYER=1` in the launch environment and check the
+[native logs](README.md#validation-evidence). Inspect the compiler inputs,
+link line, imports and loaded DLLs. Expect graphics submission 1, completion 1
+after Wait and Query, 35 pixels and `shutdown=ok`. Check the packed 7 × 5
+`output.rgba` independently against the [red step](recipes/red-cyan.json)
+or the [triangle recipe](recipes/draw-triangle.json). Only the triangle's
+green channel has a tolerance of one.
+
+For each negative case copy the triangle install and use a new working
+directory containing a valid decoy `DrawTriangle.orsc`. Change only the file
+beside the EXE. Remove it, replace it with the other backend's container,
+or substitute a different build with the same IDs and profile. Require exit 1,
+the expected path and a diagnostic (`cannot open`, `missing device profile`
+or `stale or substituted container`), no submission and no output. Restore
+the original file and rerun the same EXE in another fresh directory.
+
 ## Queues and transfers
 
 ```powershell
