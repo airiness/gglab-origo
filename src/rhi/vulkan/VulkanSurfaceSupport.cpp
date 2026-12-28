@@ -115,6 +115,20 @@ namespace origo::rhi
         }
         const auto& available = std::get<std::vector<VkExtensionProperties>>(queried);
         std::vector<const char*> names{VK_KHR_SURFACE_EXTENSION_NAME, platformSurfaceExtension};
+        std::string missing;
+        for (const char* name : names)
+        {
+            if (!HasExtension(available, name))
+            {
+                missing += ' ';
+                missing += name;
+            }
+        }
+        if (!missing.empty())
+        {
+            return RhiError{
+                "instance creation", "missing required presentation extensions:" + missing, {}};
+        }
         if (HasExtension(available, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
         {
             if (HasExtension(available, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME))

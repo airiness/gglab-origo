@@ -36,6 +36,12 @@ ctest @tests -R '^origo-rhi-(contract-window-|window-logs$|(vulkan|d3d12)-presen
 
 ## Win32 lifecycle and settlement
 
+Run `ctest @tests -R '^origo-rhi-surface-creation$'` for the Win32 creation contract.
+It uses a valid hidden window, checks the by-value signature and rejects instances
+without presentation. Test-local Vulkan functions check required extension names,
+native errors and destruction order, including a failed or empty adapter query.
+D3D12 uses the deployed runtime and leaves the window with the host.
+
 Build `origo-rhi-swapchain-tests` for clear. For drawing add `origo-rhi-triangle-tests`
 with a [matching shader profile](offscreen.md#drawtriangle-and-graph-timing).
 Neither needs an application or RenderGraph.

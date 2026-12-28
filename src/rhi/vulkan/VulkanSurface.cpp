@@ -1,12 +1,5 @@
 #include "VulkanInstance.h"
 
-#include "VulkanResults.h"
-
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <vulkan/vulkan_win32.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <string_view>
@@ -14,11 +7,6 @@
 
 namespace origo::rhi
 {
-    const char* vulkan::GetPlatformSurfaceExtension()
-    {
-        return VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
-    }
-
     vulkan::Surface::~Surface()
     {
         if (surface && owner.retainUntilExit)
@@ -40,20 +28,16 @@ namespace origo::rhi
                                 { return extension == platformExtension; });
         if (!presents)
         {
-            return RhiError{
-                "surface creation", "the instance was created without presentation", {}};
+            return detail::UsageError("surface creation",
+                                      "the instance was created without presentation");
         }
-        VkWin32SurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-        info.hwnd = static_cast<HWND>(window.hwnd);
-        info.hinstance = static_cast<HINSTANCE>(window.hinstance);
         auto state = std::make_unique<vulkan::Surface>(*this);
-        VkSurfaceKHR surface = VK_NULL_HANDLE;
-        const VkResult result = vkCreateWin32SurfaceKHR(instance.get(), &info, nullptr, &surface);
-        if (result != VK_SUCCESS)
+        auto result = CreatePlatformSurface(instance.get(), window);
+        if (auto* error = std::get_if<RhiError>(&result))
         {
-            return RhiError{"vkCreateWin32SurfaceKHR", "native window", vulkan::Code(result)};
+            return std::move(*error);
         }
-        state->surface = surface;
+        state->surface = std::get<VkSurfaceKHR>(result);
         return state;
     }
 }

@@ -47,6 +47,8 @@ namespace origo::rhi::vulkan
         VkSurfaceKHR surface = VK_NULL_HANDLE;
     };
 
-    // The platform's surface source defines it.
+    // The platform supplies a name with static storage and consumes the window synchronously.
     [[nodiscard]] const char* GetPlatformSurfaceExtension();
+    [[nodiscard]] std::variant<VkSurfaceKHR, RhiError>
+    CreatePlatformSurface(VkInstance instance, Win32WindowHandle window);
 }

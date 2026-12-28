@@ -94,7 +94,7 @@ set(origo_vulkan_sources
     vulkan/VulkanSwapchainGeneration.h
 )
 if(WIN32)
-    list(APPEND origo_vulkan_sources vulkan/VulkanSurface.cpp)
+    list(APPEND origo_vulkan_sources vulkan/VulkanSurface.cpp vulkan/VulkanWin32Surface.cpp)
 endif()
 if(ORIGO_ENABLE_VULKAN)
     include("${PROJECT_SOURCE_DIR}/cmake/VulkanDependencies.cmake")
