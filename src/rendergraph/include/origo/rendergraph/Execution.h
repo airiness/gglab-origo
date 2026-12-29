@@ -171,7 +171,8 @@ namespace origo::rendergraph
         std::span<const ViewBinding> views;
         std::span<const SamplerBinding> samplers;
         std::optional<FrozenConstantUse> frozenConstants;
-        const ShaderInputLayout* inputLayout = nullptr; // Borrowed only for Draw or Dispatch.
+        const ShaderInputLayout* inputLayout =
+            nullptr; // Borrowed only while recording the command.
     };
 
     class GraphicsContext
@@ -184,6 +185,11 @@ namespace origo::rendergraph
                                                         const rhi::DrawArguments& arguments,
                                                         const ShaderBindings& bindings = {},
                                                         std::string_view name = {});
+        // The argument token selects one record. Shader views have their own read tokens.
+        [[nodiscard]] std::optional<rhi::RhiError>
+        DrawMeshIndirect(AccessToken color, rhi::MeshPipelineHandle pipeline, AccessToken arguments,
+                         rhi::Viewport viewport, rhi::Scissor scissor,
+                         const ShaderBindings& bindings = {}, std::string_view name = {});
 
     private:
         friend class detail::Recorder;
@@ -313,11 +319,20 @@ namespace origo::rendergraph
         std::optional<rhi::SyncPoint> m_Point;
     };
 
+    // The device reads the group counts. Keep the pass-local record location instead.
+    struct RecordedMeshDraw
+    {
+        size_t argumentAccess;
+        rhi::BufferRange bytes;
+        rhi::Viewport viewport;
+        rhi::Scissor scissor;
+    };
+
     struct RecordedCommand
     {
         PassIndex pass;
         std::string name;
-        std::variant<rhi::DrawArguments, std::array<uint32_t, 3>> arguments;
+        std::variant<rhi::DrawArguments, std::array<uint32_t, 3>, RecordedMeshDraw> arguments;
         // Indices of the resolved accesses in this pass's logical plan.
         std::vector<size_t> accesses;
     };

@@ -310,6 +310,11 @@ namespace origo::devtools
                                 draw->firstVertex, draw->vertexCount, draw->firstInstance,
                                 draw->instanceCount);
                 }
+                else if (const auto* mesh = std::get_if<rg::RecordedMeshDraw>(&cmd.arguments))
+                {
+                    ImGui::Text("DrawMeshIndirect %s   arguments #%zu   %s", cmd.name.c_str(),
+                                mesh->argumentAccess, Range(mesh->bytes).c_str());
+                }
                 else
                 {
                     const auto& groups = std::get<std::array<uint32_t, 3>>(cmd.arguments);

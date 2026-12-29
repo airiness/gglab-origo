@@ -12,7 +12,8 @@ namespace origo::rendergraph::detail
         using Stage = rhi::PipelineStage;
         using Code = DiagnosticCode;
 
-        constexpr auto kGraphicsShaders = Stage::VertexShader | Stage::FragmentShader;
+        constexpr auto kGraphicsShaders =
+            Stage::VertexShader | Stage::FragmentShader | Stage::MeshShader;
 
         struct Content
         {
@@ -148,6 +149,8 @@ namespace origo::rendergraph::detail
             using Flag = rhi::BufferUsage;
             switch (usage)
             {
+            case Usage::IndirectArgument:
+                return core::HasAnyFlags(buffer.usage, Flag::IndirectArgument);
             case Usage::ShaderResource:
                 return core::HasAnyFlags(buffer.usage, Flag::ShaderRead);
             case Usage::ConstantBuffer:
@@ -193,6 +196,8 @@ namespace origo::rendergraph::detail
             case Usage::ColorAttachment:
             case Usage::DepthAttachment:
                 return kind == PassKind::Graphics && access.attachment.has_value();
+            case Usage::IndirectArgument:
+                return kind == PassKind::Graphics && access.mode == AccessMode::Read;
             case Usage::CopySource:
                 return kind == PassKind::Copy && access.mode == AccessMode::Read;
             case Usage::CopyDestination:
@@ -667,6 +672,15 @@ namespace origo::rendergraph::detail
                                            usage))
             {
                 return error(Code::UnsupportedMemoryUsage);
+            }
+            if (usage == Usage::IndirectArgument)
+            {
+                const auto bytes = std::get<rhi::BufferRange>(access.ranges.front());
+                if (access.ranges.size() != 1 || bytes.offsetBytes % sizeof(uint32_t) != 0 ||
+                    bytes.sizeBytes != sizeof(rhi::MeshIndirectRecord))
+                {
+                    return error(Code::InvalidRange);
+                }
             }
             if (access.attachment && !m_Capabilities.attachmentLoadStore &&
                 (access.attachment->load != rhi::AttachmentLoadOp::Clear ||

@@ -389,7 +389,7 @@ namespace origo::rendergraph::detail
                 return Fail(Invalid("draw requires the current pass's color attachment token"));
             }
             PreparedBindings prepared;
-            if (auto error = PrepareBindings(bindings, prepared))
+            if (auto error = PrepareBindings(bindings, prepared, rhi::PipelineStage::MeshShader))
             {
                 return Fail(std::move(error));
             }
@@ -403,6 +403,53 @@ namespace origo::rendergraph::detail
             }
             auto& command = m_Batch->m_Recording->run.commands.emplace_back(
                 RecordedCommand{m_Pass, std::string(name), arguments, {token.m_Access}});
+            RecordBindings(command, bindings);
+            RecordShaderInputs(bindings, prepared);
+            return {};
+        }
+
+        std::optional<rhi::RhiError>
+        DrawMeshIndirect(AccessToken color, rhi::MeshPipelineHandle pipeline, AccessToken arguments,
+                         rhi::Viewport viewport, rhi::Scissor scissor,
+                         const ShaderBindings& bindings, std::string_view name)
+        {
+            if (m_Batch->m_Recording->error)
+            {
+                return m_Batch->m_Recording->error;
+            }
+            if (!Resolve(color, Usage::ColorAttachment))
+            {
+                return Fail(
+                    Invalid("mesh draw requires the current pass's color attachment token"));
+            }
+            const auto* read = Resolve(arguments, Usage::IndirectArgument);
+            if (!read)
+            {
+                return Fail(
+                    Invalid("mesh draw requires the current pass's indirect argument token"));
+            }
+            PreparedBindings prepared;
+            if (auto error = PrepareBindings(bindings, prepared, rhi::PipelineStage::VertexShader))
+            {
+                return Fail(std::move(error));
+            }
+            const auto bytes = std::get<rhi::BufferRange>(read->ranges.front());
+            const rhi::DrawMeshIndirectArguments draw{Buffer(read->input.resource),
+                                                      bytes.offsetBytes, viewport, scissor};
+            if (auto error = List().DrawMeshIndirect(pipeline, prepared.Arguments(), draw))
+            {
+                return Fail(std::move(error));
+            }
+            m_Read[arguments.m_Access] = true;
+            if (auto* counts = Counts())
+            {
+                ++counts->draws;
+            }
+            auto& command = m_Batch->m_Recording->run.commands.emplace_back(
+                RecordedCommand{m_Pass,
+                                std::string(name),
+                                RecordedMeshDraw{arguments.m_Access, bytes, viewport, scissor},
+                                {color.m_Access, arguments.m_Access}});
             RecordBindings(command, bindings);
             RecordShaderInputs(bindings, prepared);
             return {};
@@ -717,9 +764,24 @@ namespace origo::rendergraph::detail
             return {};
         }
 
-        std::optional<rhi::RhiError> PrepareBindings(const ShaderBindings& bindings,
-                                                     PreparedBindings& prepared)
+        std::optional<rhi::RhiError>
+        PrepareBindings(const ShaderBindings& bindings, PreparedBindings& prepared,
+                        rhi::PipelineStage excluded = rhi::PipelineStage::None)
         {
+            // A graphics pass may issue both kinds of draw. Check each command's bindings.
+            const auto incompatible = [&](const auto& binding)
+            {
+                const auto* access = m_Plan.FindAccess(binding.access);
+                return access && (access->use.stages & excluded) != rhi::PipelineStage::None;
+            };
+            if (excluded != rhi::PipelineStage::None &&
+                ((bindings.constants && incompatible(*bindings.constants)) ||
+                 std::ranges::any_of(bindings.views, incompatible) ||
+                 (bindings.frozenConstants &&
+                  std::ranges::any_of(bindings.frozenConstants->views, incompatible))))
+            {
+                return Invalid("shader read stage does not match the draw pipeline");
+            }
             prepared.push.assign(bindings.push.begin(), bindings.push.end());
             if (bindings.frozenConstants && !bindings.constants)
             {
@@ -793,6 +855,8 @@ namespace origo::rendergraph::detail
                 std::string stages;
                 for (const auto& [flag, name] :
                      {std::pair{Stage::VertexShader, " Vertex"},
+                      std::pair{Stage::MeshShader, " Mesh"},
+                      std::pair{Stage::DrawIndirect, " DrawIndirect"},
                       std::pair{Stage::FragmentShader, " Fragment"},
                       std::pair{Stage::ComputeShader, " Compute"}, std::pair{Stage::Copy, " Copy"},
                       std::pair{Stage::Host, " Host"}})
@@ -1748,6 +1812,16 @@ namespace origo::rendergraph
                                                        std::string_view name)
     {
         return m_Recorder.Draw(color, pipeline, arguments, bindings, name);
+    }
+
+    std::optional<rhi::RhiError>
+    GraphicsContext::DrawMeshIndirect(AccessToken color, rhi::MeshPipelineHandle pipeline,
+                                      AccessToken arguments, rhi::Viewport viewport,
+                                      rhi::Scissor scissor, const ShaderBindings& bindings,
+                                      std::string_view name)
+    {
+        return m_Recorder.DrawMeshIndirect(color, pipeline, arguments, viewport, scissor, bindings,
+                                           name);
     }
 
     std::optional<rhi::RhiError> ComputeContext::Dispatch(rhi::ComputePipelineHandle pipeline,

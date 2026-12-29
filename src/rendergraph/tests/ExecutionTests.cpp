@@ -1629,12 +1629,102 @@ namespace
                 "an overlapping UAV write must be rejected before recording a second command");
         }
     }
+    void TestMeshTokens()
+    {
+        using origo::core::Require;
+        using Stage = rhi::PipelineStage;
+        using Flag = rhi::BufferUsage;
+        // No mesh capability on this device. Correct tokens reach the RHI guard. Invalid
+        // tokens must stop in the graph before that guard. No list is ever submitted.
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{16, 4});
+        auto& device = fixture.GetDevice();
+        TransientPool pool(device);
+        const rhi::BufferDesc words{16, rhi::MemoryUsage::GpuOnly, Flag::IndirectArgument};
+        constexpr rhi::BufferRange record{4, sizeof(rhi::MeshIndirectRecord)};
+        const auto command = Take(device.CreateBuffer(words));
+        ImportedResource arguments(
+            command.GetHandle(),
+            {.ranges = {
+                 {record, 1, {}, {Stage::DrawIndirect, rhi::Access::IndirectArgumentRead}}}});
+        const rhi::BufferDesc data{16, rhi::MemoryUsage::Dynamic, Flag::ShaderRead};
+        const auto buffer = Take(device.CreateBuffer(data));
+        ImportedResource list(buffer.GetHandle());
+        Require(!list.WriteBuffer(device, 0, std::array<std::byte, 16>{}), "publish test list");
+
+        enum class Fault
+        {
+            None,
+            Argument,
+            View,
+            Range,
+            Vertex,
+            Direct
+        };
+        const auto recordDraw = [&](Fault fault, std::string_view expected)
+        {
+            Graph graph;
+            const auto draw = graph.AddPass("Draw", PassKind::Graphics);
+            const auto target =
+                graph.UseAttachment(draw, graph.CreateTexture("Color", kColor), {}, {});
+            const auto args =
+                graph.ImportBuffer("Args", command.GetHandle(), words, arguments.GetSnapshot());
+            const auto work =
+                graph.ImportBuffer("List", buffer.GetHandle(), data, list.GetSnapshot());
+            const auto commandRead = graph.Read(draw, args, {Usage::IndirectArgument}, record);
+            const auto listRead =
+                graph.Read(draw, work,
+                           {Usage::ShaderResource,
+                            fault == Fault::Vertex ? Stage::VertexShader : Stage::MeshShader},
+                           kBytes);
+            const auto plan = Take(graph.Compile());
+            const std::array imports{ImportBinding{args.GetResourceIndex(), arguments},
+                                     ImportBinding{work.GetResourceIndex(), list}};
+            const std::array callbacks{PassCallback{
+                draw,
+                GraphicsCallback{
+                    [&](GraphicsContext& context)
+                    {
+                        const std::array<std::byte, sizeof(uint32_t)> push{};
+                        const std::array views{
+                            ViewBinding{fault == Fault::View ? commandRead : listRead,
+                                        rhi::DescriptorKind::RawBufferSrv, 0,
+                                        fault == Fault::Range ? rhi::BufferRange{0, 20} : kBytes}};
+                        const ShaderBindings bindings{.push = push, .views = views};
+                        if (fault == Fault::Direct)
+                        {
+                            static_cast<void>(context.Draw(target.token, {}, {}, bindings));
+                        }
+                        else
+                        {
+                            static_cast<void>(context.DrawMeshIndirect(
+                                target.token, {}, fault == Fault::Argument ? listRead : commandRead,
+                                {}, {}, bindings));
+                        }
+                    }}}};
+            auto batch = Take(RecordOffscreen(plan, device, imports, callbacks, &pool));
+            const auto& error = batch.GetRecordingError();
+            Require(error && error->kind == rhi::RhiErrorKind::InvalidUsage &&
+                        error->message == expected && batch.GetRunRecord().commands.empty() &&
+                        !batch.Cancel() && !batch.GetRunRecord().point && !batch.HasPendingList() &&
+                        fixture.GetSubmitAttempts() == 0,
+                    "mesh rejection and cancellation");
+        };
+        recordDraw(Fault::Argument,
+                   "mesh draw requires the current pass's indirect argument token");
+        recordDraw(Fault::View, "buffer view exceeds its declared access");
+        recordDraw(Fault::Range, "buffer view exceeds its declared access");
+        recordDraw(Fault::Vertex, "shader read stage does not match the draw pipeline");
+        recordDraw(Fault::Direct, "shader read stage does not match the draw pipeline");
+        recordDraw(Fault::None, "mesh shaders are not enabled");
+    }
+
 }
 
 int main()
 {
     try
     {
+        TestMeshTokens();
         TestImportBindingCollection();
         TestPlanOutlivesGraph();
         TestRetryAndCancellation();

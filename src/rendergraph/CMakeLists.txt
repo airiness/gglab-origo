@@ -73,7 +73,7 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND WIN32 AND BUILD_TESTING AND TARGET origo-rhi-bindless-shaders)
     add_subdirectory(tests)
 else()
-    origo_exclude_sources(tests/GraphPasses.cpp)
+    origo_exclude_sources(tests/GraphPasses.cpp tests/MeshIndirect.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

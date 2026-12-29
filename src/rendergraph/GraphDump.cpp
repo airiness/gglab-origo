@@ -81,6 +81,8 @@ namespace origo::rendergraph
                 return "copy-source";
             case Usage::CopyDestination:
                 return "copy-destination";
+            case Usage::IndirectArgument:
+                return "indirect-argument";
             case Usage::HostRead:
                 return "host-read";
             case Usage::Present:
@@ -165,6 +167,8 @@ namespace origo::rendergraph
         {
             switch (access)
             {
+            case rhi::Access::IndirectArgumentRead:
+                return "IndirectArgumentRead";
             case rhi::Access::None:
                 return "None";
             case rhi::Access::ColorAttachmentWrite:
@@ -315,6 +319,8 @@ namespace origo::rendergraph
                 std::pair{Stage::VertexShader, "Vertex"},
                 std::pair{Stage::FragmentShader, "Fragment"},
                 std::pair{Stage::ComputeShader, "Compute"},
+                std::pair{Stage::MeshShader, "Mesh"},
+                std::pair{Stage::DrawIndirect, "DrawIndirect"},
                 std::pair{Stage::DepthTests, "DepthTests"}};
             out << AccessName(value.access) << '@';
             if (value.stage == Stage::None)

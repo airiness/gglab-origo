@@ -134,7 +134,9 @@ namespace origo::rendergraph
         CopySource,
         CopyDestination,
         HostRead,
-        Present
+        Present,
+        // One 4-byte aligned MeshIndirectRecord. The draw takes its offset from this read.
+        IndirectArgument
     };
 
     struct AccessUse
