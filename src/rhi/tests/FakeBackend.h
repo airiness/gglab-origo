@@ -178,6 +178,7 @@ namespace origo::rhi::fake
         std::vector<std::array<uint32_t, 3>> dispatches;
         std::vector<DispatchBinding> dispatchBindings;
         std::vector<DrawArguments> draws;
+        std::vector<DrawMeshIndirectArguments> meshDraws;
         detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};
         LiveObjects live;
         TimestampCapabilities clock{TimestampStage::AllCommands, 36, 2.0};

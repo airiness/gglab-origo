@@ -311,6 +311,14 @@ namespace origo::rhi::fake
                 gpu.draws.push_back(arguments);
             }
 
+            void DrawMeshIndirect(detail::PipelineBackend&, detail::BufferBackend& buffer,
+                                  const DrawMeshIndirectArguments& arguments) override
+            {
+                Expect(State::Recording, "drew mesh outside recording");
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
+                gpu.meshDraws.push_back(arguments);
+            }
+
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion region) override
             {

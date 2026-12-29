@@ -14,12 +14,23 @@ namespace origo::rhi::d3d12
         if (owner.retainNative)
         {
             static_cast<void>(state.Detach());
+            static_cast<void>(meshSignature.Detach());
         }
     }
 
     void Pipeline::Bind(detail::CommandStorage& storage)
     {
         static_cast<GraphicsCommands&>(storage).list->SetPipelineState(state.Get());
+    }
+
+    void GraphicsCommands::DrawMeshIndirect(detail::PipelineBackend& pipeline,
+                                            detail::BufferBackend& buffer,
+                                            const DrawMeshIndirectArguments& arguments)
+    {
+        SetRasterArea(arguments.viewport, arguments.scissor);
+        list->ExecuteIndirect(static_cast<Pipeline&>(pipeline).meshSignature.Get(), 1,
+                              static_cast<Buffer&>(buffer).resource.Get(), arguments.offsetBytes,
+                              nullptr, 0);
     }
 
     detail::PipelineResult Bindless::CreatePipeline(const ComputePipelineDesc& desc)
@@ -112,6 +123,19 @@ namespace origo::rhi::d3d12
             if (FAILED(result))
             {
                 return m_Owner.Error("ID3D12Device2::CreatePipelineState", "mesh pipeline", result);
+            }
+            // No root arguments. The pipeline's queue reference protects both objects.
+            static_assert(sizeof(D3D12_DISPATCH_MESH_ARGUMENTS) == sizeof(MeshIndirectRecord));
+            const D3D12_INDIRECT_ARGUMENT_DESC argument{
+                .Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH};
+            const D3D12_COMMAND_SIGNATURE_DESC signature{sizeof(MeshIndirectRecord), 1, &argument,
+                                                         0};
+            const auto created = m_Owner.device->CreateCommandSignature(
+                &signature, nullptr, IID_PPV_ARGS(&pipeline->meshSignature));
+            if (FAILED(created))
+            {
+                return m_Owner.Error("ID3D12Device::CreateCommandSignature", "dispatch mesh",
+                                     created);
             }
             return pipeline;
         }

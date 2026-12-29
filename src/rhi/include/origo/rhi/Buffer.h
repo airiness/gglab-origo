@@ -27,7 +27,8 @@ namespace origo::rhi
         CopyDestination = 1u << 1,
         ShaderRead = 1u << 2,
         ShaderReadWrite = 1u << 3,
-        ConstantBuffer = 1u << 4
+        ConstantBuffer = 1u << 4,
+        IndirectArgument = 1u << 5
     };
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(BufferUsage);

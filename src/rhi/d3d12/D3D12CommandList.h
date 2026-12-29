@@ -25,6 +25,9 @@ namespace origo::rhi::d3d12
         void EndRendering() override;
         void Dispatch(std::array<uint32_t, 3> groupCount) override;
         void Draw(const DrawArguments& arguments) override;
+        void DrawMeshIndirect(detail::PipelineBackend& pipeline, detail::BufferBackend& buffer,
+                              const DrawMeshIndirectArguments& arguments) override;
+        void SetRasterArea(const Viewport& view, const Scissor& clip);
         void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                   BufferCopyRegion region) override;
         void Copy(detail::BufferBackend& buffer, detail::TextureBackend& texture,

@@ -2,6 +2,7 @@
 #include "DrawProbeSupport.h"
 #include "RhiTestAccess.h"
 
+#include <BindlessProbe/DrawMeshWork.h>
 #include <BindlessProbe/OtherTriangle.h>
 #include <BindlessProbe/PipelineStages.h>
 #include <origo/core/Require.h>
@@ -31,7 +32,8 @@ namespace origo::rhi::test
                    a.outputVertices == b.outputVertices &&
                    a.outputPrimitives == b.outputPrimitives &&
                    a.sharedMemoryBytes == b.sharedMemoryBytes &&
-                   a.outputMemoryBytes == b.outputMemoryBytes;
+                   a.outputMemoryBytes == b.outputMemoryBytes && a.groupCount == b.groupCount &&
+                   a.totalGroupCount == b.totalGroupCount;
         }
 
         struct Pipelines
@@ -103,7 +105,7 @@ namespace origo::rhi::test
     }
 
     void RunMeshPipelineProbe(std::span<const std::byte> stages, std::span<const std::byte> mesh,
-                              std::string_view adapter)
+                              std::string_view adapter, MeshWorkInput input)
     {
         const auto requested = ParseAdapterRequest(adapter);
         core::Require(requested.has_value(), "mesh probe requires --adapter UUID or luid:HEX");
@@ -114,6 +116,15 @@ namespace origo::rhi::test
         {
             core::Require(program.GetEntry(i)->key.variantId == variant,
                           "supply a single-variant mesh program");
+        }
+        if (!input.producer.empty())
+        {
+            namespace draw = shader::ids::BindlessProbe::DrawMeshWork;
+            const auto id = program.GetIdentity();
+            core::Require(id.programId == draw::kProgramId &&
+                              id.layoutSignature == draw::kLayoutSignature &&
+                              variant == draw::kDefaultVariantId,
+                          "unexpected mesh consumer");
         }
         auto instance = Take(Instance::Create({GetProbeBackend()}));
         for (const auto& detail : instance.GetBackendDetails())
@@ -224,6 +235,10 @@ namespace origo::rhi::test
             {
                 const auto legacy = LoadPipelines(device, stages, 1, false);
                 std::cout << "Created vertex and compute pipelines\n";
+                if (!input.producer.empty())
+                {
+                    CheckMeshIndirect(device, desc, input);
+                }
                 if (!enable)
                 {
                     reject(desc);

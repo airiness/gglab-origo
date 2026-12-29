@@ -13,16 +13,19 @@ namespace origo::rhi::d3d12
         list->Dispatch(groupCount[0], groupCount[1], groupCount[2]);
     }
 
-    void GraphicsCommands::Draw(const DrawArguments& arguments)
+    void GraphicsCommands::SetRasterArea(const Viewport& view, const Scissor& clip)
     {
-        const auto& view = arguments.viewport;
         const D3D12_VIEWPORT viewport{view.x, view.y, view.width, view.height, 0, 1};
-        const auto& clip = arguments.scissor;
         const D3D12_RECT scissor{static_cast<LONG>(clip.x), static_cast<LONG>(clip.y),
                                  static_cast<LONG>(clip.x + clip.width),
                                  static_cast<LONG>(clip.y + clip.height)};
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
+    }
+
+    void GraphicsCommands::Draw(const DrawArguments& arguments)
+    {
+        SetRasterArea(arguments.viewport, arguments.scissor);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list->DrawInstanced(arguments.vertexCount, arguments.instanceCount, arguments.firstVertex,
                             arguments.firstInstance);
@@ -35,6 +38,10 @@ namespace origo::rhi::d3d12
             if (IsShaderReadStages(stage))
             {
                 auto sync = D3D12_BARRIER_SYNC_NONE;
+                if (core::HasAnyFlags(stage, PipelineStage::MeshShader))
+                {
+                    sync |= D3D12_BARRIER_SYNC_NON_PIXEL_SHADING;
+                }
                 if (core::HasAnyFlags(stage, PipelineStage::VertexShader))
                 {
                     sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING;
@@ -55,6 +62,8 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_SYNC_RENDER_TARGET;
             case PipelineStage::DepthTests:
                 return D3D12_BARRIER_SYNC_DEPTH_STENCIL;
+            case PipelineStage::DrawIndirect:
+                return D3D12_BARRIER_SYNC_EXECUTE_INDIRECT;
             case PipelineStage::Copy:
                 return D3D12_BARRIER_SYNC_COPY;
             case PipelineStage::None:
@@ -75,6 +84,8 @@ namespace origo::rhi::d3d12
                 return D3D12_BARRIER_ACCESS_RENDER_TARGET;
             case Access::DepthAttachmentReadWrite:
                 return D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE;
+            case Access::IndirectArgumentRead:
+                return D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT;
             case Access::CopyRead:
                 return D3D12_BARRIER_ACCESS_COPY_SOURCE;
             case Access::CopyWrite:

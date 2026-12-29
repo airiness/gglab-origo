@@ -86,6 +86,9 @@ namespace origo::rhi
         uint32_t outputPrimitives;
         uint32_t outputMemoryBytes;
         uint32_t sharedMemoryBytes;
+        // Dispatch limits for a single indirect record, independent of local size.
+        std::array<uint32_t, 3> groupCount{};
+        uint32_t totalGroupCount = 0;
     };
 
     struct AdapterCandidate

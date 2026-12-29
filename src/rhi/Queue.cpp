@@ -308,6 +308,17 @@ namespace origo::rhi
         commands.Draw(arguments);
     }
 
+    void Queue::Impl::RecordDrawMeshIndirect(detail::GraphicsPipelineSlot& pipeline,
+                                             detail::BufferSlot& buffer,
+                                             const detail::BindingBatch& batch,
+                                             const DrawMeshIndirectArguments& arguments)
+    {
+        RecordBindings(batch, detail::BindPoint::Graphics);
+        auto& commands = Commands();
+        pipeline.backend->Bind(commands);
+        commands.DrawMeshIndirect(*pipeline.backend, *buffer.backend, arguments);
+    }
+
     void Queue::Impl::RecordDispatch(detail::PipelineSlot& pipeline,
                                      const detail::BindingBatch& batch,
                                      std::array<uint32_t, 3> groupCount)

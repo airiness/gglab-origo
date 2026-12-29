@@ -122,7 +122,8 @@ int main(int argc, char** argv)
         {
             throw std::runtime_error(
                 "Usage: probe SHADER [--adapter NAME] [--default-capacity] "
-                "or probe STAGES --mesh-pipeline MESH --adapter UUID|luid:HEX");
+                "or probe STAGES --mesh-pipeline MESH --adapter UUID|luid:HEX "
+                "or probe STAGES --mesh-indirect SCENE --adapter UUID|luid:HEX");
         }
         auto capacity = kSmallCapacity;
         std::string_view adapterFilter;
@@ -135,7 +136,9 @@ int main(int argc, char** argv)
             {
                 adapterFilter = argv[++index];
             }
-            else if (argument == "--mesh-pipeline" && index + 1 < argc && deviceProbe.empty())
+            else if ((argument == "--mesh-pipeline" || argument == "--mesh-indirect" ||
+                      argument == "--mesh-identities" || argument == "--mesh-color") &&
+                     index + 1 < argc && deviceProbe.empty())
             {
                 deviceProbe = argument;
                 meshProgram = argv[++index];
@@ -165,6 +168,23 @@ int main(int argc, char** argv)
         if (deviceProbe == "--mesh-pipeline")
         {
             RunMeshPipelineProbe(shader, LoadShader(meshProgram), adapterFilter);
+            return 0;
+        }
+        if (!meshProgram.empty())
+        {
+            const auto directory = std::filesystem::path(argv[1]).parent_path();
+            const auto scene = origo::core::ReadBinaryFile(meshProgram);
+            const auto* bytes = std::get_if<std::vector<std::byte>>(&scene);
+            if (!bytes)
+            {
+                throw std::runtime_error("Cannot read mesh scene: " + meshProgram.string());
+            }
+            const auto mode = deviceProbe == "--mesh-color"        ? MeshReadback::ColorOnly
+                              : deviceProbe == "--mesh-identities" ? MeshReadback::Identities
+                                                                   : MeshReadback::Work;
+            const auto producer = LoadShader(directory / "GenerateMeshWork.orsc");
+            RunMeshPipelineProbe(shader, LoadShader(directory / "DrawMeshWork.orsc"), adapterFilter,
+                                 {producer, *bytes, mode});
             return 0;
         }
         if (deviceProbe == "--pipeline-bindings")

@@ -102,6 +102,58 @@ vertex and compute pipelines. The second must reject incompatible stages and
 excessive group and output sizes, then create and release two mesh pipelines.
 This checks pipeline creation only. No mesh work is submitted.
 
+### Draw one GPU-generated mesh record
+
+Use the same build, adapter and stages. Supply the two-cube fixture as an 800-byte
+little-endian scene and independent 64 by 64 reference masks. The scene starts
+with two uint4 records (slot 691 or 184, zero, generation 1, geometry generation
+1), followed by six faces per object, four clip-space float4 positions per face.
+The checker reads A.map, B.map, full.map and empty.map as row-major ASCII from
+the top left. R is red, B is blue and ? excludes a silhouette pixel.
+
+Run each mode in a fresh directory. The executable saves raw readbacks under
+mesh-results. Run the checker to verify the expected output, including the
+intentional stale binding. Use validation for the first two modes. Disable
+validation and API logging for the final color-only control.
+
+~~~powershell
+$checker = (Resolve-Path src/rhi/tests/bindless/check_mesh_indirect.py).Path
+$reference = (Resolve-Path (Read-Host "Fixture directory")).Path
+$probe = (Resolve-Path $probe).Path
+$stages = (Resolve-Path $stages).Path
+# Choose indirect/work, identities/identities or color/color.
+$mode = "indirect"
+$check = "work"
+Push-Location (New-Item -ItemType Directory (Read-Host "Fresh output directory"))
+try {
+    & $probe $stages "--mesh-$mode" "$reference/scene.bin" --adapter $adapter
+    if ($LASTEXITCODE) { throw "Mesh execution failed" }
+    python $checker $reference mesh-results $check
+    if ($LASTEXITCODE) { throw "Mesh readback failed" }
+} finally {
+    Pop-Location
+}
+~~~
+
+A single compute invocation emits a stable prefix of at most twelve 16-byte
+items (slot, face, instance generation, geometry generation). The separate
+32-byte buffer holds requested, emitted, dropped and overflow words followed by
+an ignored count word. DrawMeshIndirect reads exactly one 12-byte XYZ record at
+byte 20. It needs a live GPU-only IndirectArgument buffer and 4-byte alignment.
+Keep the argument buffer out of the draw's shader bindings. Order both buffers
+after ComputeShader / ShaderReadWrite. Use MeshShader / ShaderRead for the list
+and DrawIndirect / IndirectArgumentRead for the arguments. The producer bounds
+X by storage, capacity and the enabled mesh grid limits. Y and Z stay at one.
+No CPU readback selects the draw. No count-buffer capability is required.
+
+A and AOne must paint the same cube despite count words zero and one. Empty
+retains drawable A data but X is zero. Stale emits B while deliberately binding
+the saved A list. B2 restores the current list. Overflow and a reduced grid
+budget keep only A, then restore must match full. Identity mode encodes the slot
+and face of each validated group in the top row. Color mode omits these markers,
+queue gating and all list and argument readbacks. Compare the unmarked images
+byte for byte with the work run.
+
 Use `origo-rhi-contract-pipeline-mesh` for the independent CPU cases. For
 combined presentation coverage, separately verify the surface queue,
 swapchain retirement features, mutable descriptors and mesh support on the

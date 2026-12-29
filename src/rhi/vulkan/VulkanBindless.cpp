@@ -298,7 +298,9 @@ namespace origo::rhi::vulkan
                                                mesh.maxMeshOutputVertices,
                                                mesh.maxMeshOutputPrimitives,
                                                mesh.maxMeshOutputMemorySize,
-                                               mesh.maxMeshSharedMemorySize};
+                                               mesh.maxMeshSharedMemorySize,
+                                               std::to_array(mesh.maxMeshWorkGroupCount),
+                                               mesh.maxMeshWorkGroupTotalCount};
         }
         return info;
     }

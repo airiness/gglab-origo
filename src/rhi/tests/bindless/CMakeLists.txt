@@ -3,10 +3,10 @@ option(ORIGO_BUILD_BINDLESS_ABI_PROBE "Check the Windows bindless ABI through th
 set(shaderAbiHeaders shaders/BindlessProbeShared.h shaders/ReverseZShared.h)
 set(rhiSources BindlessAbiProbe.cpp BindlessAbiProbe.h
                BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp
-               PipelineCreationProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
+               PipelineCreationProbe.cpp MeshIndirectProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
                GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZProbe.cpp
                DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp AttachmentBlendProbe.cpp
-               check_bindless_artifact.py)
+               check_bindless_artifact.py check_mesh_indirect.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)

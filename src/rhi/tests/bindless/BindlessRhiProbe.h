@@ -19,6 +19,8 @@ namespace origo::rhi::test
 
     void CheckIndependentBindings(Device& device, ComputePipelineHandle compute,
                                   const Fixture& fixture);
+    void CheckMeshIndirect(Device& device, const MeshPipelineDesc& desc,
+                           const MeshWorkInput& input);
     void CheckDevicePipelines(Device& device, std::span<const std::byte> stages);
     void CheckPipelineBindings(Device& device, std::span<const std::byte> bytes);
     void CheckDrawVertexCounts(Device& device, std::span<const std::byte> bytes);

@@ -257,6 +257,137 @@ namespace origo::rhi::tests
             RequireClean(gpu);
         }
 
+        void CheckMeshIndirect()
+        {
+            constexpr auto indirect = BufferUsage::IndirectArgument;
+            constexpr AccessScope read{PipelineStage::DrawIndirect, Access::IndirectArgumentRead};
+            constexpr AccessScope mesh{PipelineStage::MeshShader, Access::ShaderRead};
+            constexpr AccessScope write{PipelineStage::ComputeShader, Access::ShaderReadWrite};
+            constexpr AccessScope color{PipelineStage::ColorAttachmentOutput,
+                                        Access::ColorAttachmentWrite};
+            const MeshPipelineDesc desc{
+                FakeShader(ShaderStage::Mesh), FakeShader(ShaderStage::Fragment), {1, 1, 1}, 4, 2};
+            fake::Gpu gpu;
+            gpu.meshShader = MeshShaderLimits{{8, 4, 2}, 16, 4, 2, 1024, 1024, {64, 64, 64}, 128};
+            {
+                auto instance = fake::CreateInstance(gpu);
+                auto device = CreateBindlessDevice(instance, {2, 4, true});
+                auto& queue = device.GetGraphicsQueue();
+                for (auto memory :
+                     {MemoryUsage::Upload, MemoryUsage::Readback, MemoryUsage::Dynamic})
+                {
+                    RequireKind(device.CreateBuffer({16, memory, indirect}),
+                                RhiErrorKind::InvalidUsage);
+                }
+                {
+                    auto target = Take(device.CreateTexture({8, 8}));
+                    auto work = Take(device.CreateBuffer(
+                        {64, MemoryUsage::GpuOnly,
+                         BufferUsage::ShaderRead | BufferUsage::ShaderReadWrite}));
+                    auto buffer = Take(device.CreateBuffer(
+                        {64, MemoryUsage::GpuOnly,
+                         indirect | BufferUsage::ShaderReadWrite | BufferUsage::ShaderRead}));
+                    const auto handle = buffer.GetHandle();
+                    const auto pipeline = Take(device.CreateMeshPipeline(desc));
+                    const auto ms = pipeline.GetHandle();
+                    const DrawMeshIndirectArguments args{handle, 52, {0, 0, 8, 8}, {0, 0, 8, 8}};
+                    auto list = Take(queue.Begin());
+                    const auto invalid = RhiErrorKind::InvalidUsage;
+                    RequireKind(list.DrawMeshIndirect(ms, {}, args), invalid);
+                    RequireKind(list.Barrier(work.GetHandle(), write, read), invalid);
+                    RequireKind(list.Barrier(handle, write, {mesh.stage, read.access}), invalid);
+                    RequireKind(list.Barrier(handle, write, {read.stage, mesh.access}), invalid);
+                    RequireKind(list.Barrier(handle, write, {mesh.stage, write.access}), invalid);
+                    RequireKind(list.Barrier(handle, write, {mesh.stage | read.stage, mesh.access}),
+                                invalid);
+                    Check(list.Barrier(work.GetHandle(), write, mesh));
+                    Check(list.Barrier(handle, write, read));
+                    Check(list.Barrier(
+                        target.GetHandle(),
+                        {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, color}));
+                    Check(list.BeginRendering(target.GetHandle(), {}));
+                    RequireKind(list.DrawMeshIndirect({}, {}, args), invalid);
+                    auto bad = args;
+                    bad.buffer = work.GetHandle();
+                    RequireKind(list.DrawMeshIndirect(ms, {}, bad), invalid);
+                    for (uint64_t offset : {uint64_t{1}, uint64_t{56}, UINT64_MAX - 3})
+                    {
+                        bad = args;
+                        bad.offsetBytes = offset;
+                        RequireKind(list.DrawMeshIndirect(ms, {}, bad), invalid);
+                    }
+                    bad = args;
+                    bad.scissor.width = 9;
+                    RequireKind(list.DrawMeshIndirect(ms, {}, bad), invalid);
+                    bad = args;
+                    bad.viewport.height = 0;
+                    RequireKind(list.DrawMeshIndirect(ms, {}, bad), invalid);
+                    const auto view = Take(device.CreateRawBufferSrv(handle, {0, 64}));
+                    const std::array<DescriptorReference, 1> refs{view.GetHandle()};
+                    RequireKind(list.DrawMeshIndirect(ms, {.descriptors = refs}, args), invalid);
+                    core::Require(gpu.meshDraws.empty(), "invalid mesh draw reached backend");
+                    Check(list.DrawMeshIndirect(ms, {}, args));
+                    Check(list.EndRendering());
+                    Take(queue.Cancel(std::move(list)));
+                    core::Require(gpu.meshDraws.size() == 1 &&
+                                      gpu.meshDraws.front().offsetBytes == 52 &&
+                                      gpu.meshDraws.front().buffer == handle,
+                                  "mesh draw recovery failed");
+                }
+                for (bool retry : {false, true})
+                {
+                    auto target = Take(device.CreateTexture({8, 8}));
+                    auto pipeline = Take(device.CreateMeshPipeline(desc));
+                    auto buffer = Take(device.CreateBuffer(
+                        {sizeof(MeshIndirectRecord), MemoryUsage::GpuOnly, indirect}));
+                    const DrawMeshIndirectArguments args{
+                        buffer.GetHandle(), 0, {0, 0, 8, 8}, {0, 0, 8, 8}};
+                    auto list = Take(queue.Begin());
+                    Check(list.Barrier(
+                        target.GetHandle(),
+                        {ImageLayout::Undefined, ImageLayout::ColorAttachment, {}, color}));
+                    Check(list.BeginRendering(target.GetHandle(), {}));
+                    // No buffer barrier or descriptor reference can mask a missing draw reference.
+                    Check(list.DrawMeshIndirect(pipeline.GetHandle(), {}, args));
+                    buffer.Reset();
+                    RequireKind(list.DrawMeshIndirect(pipeline.GetHandle(), {}, args),
+                                RhiErrorKind::InvalidUsage);
+                    pipeline.Reset();
+                    Check(list.EndRendering());
+                    target.Reset();
+                    const auto retained = [&]
+                    { return gpu.live.buffers == 1 && gpu.live.pipelines == 1; };
+                    core::Require(retained(), "mesh recording dropped a reference");
+                    const RhiError failure{"fake submit", "not enqueued"};
+                    gpu.Plan(Operation::Submit, gpu.CountCalls(Operation::Submit) + 1,
+                             detail::NativeNotEnqueued{failure});
+                    auto rejected = Take<NotEnqueued>(queue.Submit(std::move(list)));
+                    RequireError(rejected.error, failure);
+                    core::Require(retained(), "mesh submit rejection dropped a reference");
+                    if (retry)
+                    {
+                        const auto point = Take(queue.Submit(std::move(rejected.list)));
+                        core::Require(Take(queue.Query(point)) == CompletionStatus::Pending &&
+                                          retained(),
+                                      "lost in-flight mesh reference");
+                        gpu.Complete(point.GetValue());
+                        core::Require(Take(queue.Query(point)) == CompletionStatus::Completed,
+                                      "mesh completion missing");
+                    }
+                    else
+                    {
+                        Take(queue.Cancel(std::move(rejected.list)));
+                    }
+                    core::Require(!gpu.live.buffers && !gpu.live.pipelines,
+                                  "mesh retirement leaked");
+                }
+                core::Require(gpu.meshDraws.size() == 3 && gpu.draws.empty(),
+                              "mesh draws replayed or routed to vertex draw");
+                Check(std::move(device).Shutdown());
+            }
+            RequireClean(gpu);
+        }
+
         void CheckPipelineRetirement(bool retry)
         {
             fake::Gpu gpu;
@@ -339,6 +470,7 @@ namespace origo::rhi::tests
         constexpr ContractCase cases[]{
             {"pipeline-descriptions", CheckPipelineDescriptions},
             {"pipeline-mesh", CheckMeshPipelines},
+            {"mesh-indirect", CheckMeshIndirect},
             {"pipeline-submit-retry", [] { CheckPipelineRetirement(true); }},
             {"pipeline-cancel", [] { CheckPipelineRetirement(false); }},
         };

@@ -85,6 +85,8 @@ namespace origo::rhi::detail
         float clearDepth;
     };
 
+    struct PipelineBackend;
+
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
@@ -103,6 +105,8 @@ namespace origo::rhi::detail
         virtual void EndRendering() = 0;
         virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
         virtual void Draw(const DrawArguments& arguments) = 0;
+        virtual void DrawMeshIndirect(PipelineBackend& pipeline, BufferBackend& buffer,
+                                      const DrawMeshIndirectArguments& arguments) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
         virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,

@@ -1,6 +1,7 @@
 #include "VulkanBindless.h"
 #include "VulkanCommandList.h"
 #include "VulkanDevice.h"
+#include "VulkanResources.h"
 #include "VulkanResults.h"
 
 #include <cstring>
@@ -70,6 +71,7 @@ namespace origo::rhi::vulkan
             Device& owner;
             VkPipelineBindPoint point;
             VkPipeline pipeline{};
+            PFN_vkCmdDrawMeshTasksIndirectEXT drawMeshIndirect{};
         };
 
         VkFormat ColorFormat(TextureFormat format)
@@ -89,6 +91,17 @@ namespace origo::rhi::vulkan
             }
             return VK_FORMAT_UNDEFINED;
         }
+    }
+
+    void GraphicsCommands::DrawMeshIndirect(detail::PipelineBackend& pipeline,
+                                            detail::BufferBackend& buffer,
+                                            const DrawMeshIndirectArguments& arguments)
+    {
+        static_assert(sizeof(VkDrawMeshTasksIndirectCommandEXT) == sizeof(MeshIndirectRecord));
+        SetRasterArea(arguments.viewport, arguments.scissor);
+        static_cast<Pipeline&>(pipeline).drawMeshIndirect(
+            commands, static_cast<Buffer&>(buffer).buffer, arguments.offsetBytes, 1,
+            sizeof(MeshIndirectRecord));
     }
 
     detail::PipelineResult Bindless::CreatePipeline(const ComputePipelineDesc& desc)
@@ -227,6 +240,16 @@ namespace origo::rhi::vulkan
             .pDynamicState = &dynamic,
             .layout = m_Layout};
         auto pipeline = std::make_unique<Pipeline>(m_Owner, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        if (mesh)
+        {
+            pipeline->drawMeshIndirect = reinterpret_cast<PFN_vkCmdDrawMeshTasksIndirectEXT>(
+                vkGetDeviceProcAddr(m_Owner.device, "vkCmdDrawMeshTasksIndirectEXT"));
+            if (!pipeline->drawMeshIndirect)
+            {
+                return RhiError{
+                    "vkGetDeviceProcAddr", "vkCmdDrawMeshTasksIndirectEXT unavailable", {}};
+            }
+        }
         const auto result = vkCreateGraphicsPipelines(m_Owner.device, VK_NULL_HANDLE, 1, &info,
                                                       nullptr, &pipeline->pipeline);
         if (result != VK_SUCCESS)

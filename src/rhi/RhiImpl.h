@@ -185,6 +185,9 @@ namespace origo::rhi
         [[nodiscard]] TextureSubresource GetDepthSubresource() const;
         void RecordDraw(detail::GraphicsPipelineSlot& pipeline, const detail::BindingBatch& batch,
                         const DrawArguments& arguments);
+        void RecordDrawMeshIndirect(detail::GraphicsPipelineSlot& pipeline,
+                                    detail::BufferSlot& buffer, const detail::BindingBatch& batch,
+                                    const DrawMeshIndirectArguments& arguments);
         void RecordDispatch(detail::PipelineSlot& pipeline, const detail::BindingBatch& batch,
                             std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,

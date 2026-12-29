@@ -45,6 +45,22 @@
       "binding": "bindless"
     },
     {
+      "name": "GenerateMeshWork",
+      "source": "MeshIndirect.slang",
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "binding": "bindless",
+      "entryPoints": ["generateWork"],
+      "bindlessStructuredTypes": ["uint"]
+    },
+    {
+      "name": "DrawMeshWork",
+      "source": "MeshIndirect.slang",
+      "sharedHeaders": ["BindlessProbeShared.h"],
+      "binding": "bindless",
+      "entryPoints": ["emitMesh", "shade"],
+      "bindlessStructuredTypes": ["uint"]
+    },
+    {
       "name": "GenerateVertices",
       "source": "GeneratedVertices.slang",
       "binding": "bindless",
