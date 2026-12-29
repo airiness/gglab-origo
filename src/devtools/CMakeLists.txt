@@ -2,7 +2,8 @@ set(inspectors OFF)
 if(ORIGO_BUILD_VIEWER_WINDOW OR (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS))
     set(inspectors ON)
 endif()
-if((ORIGO_BUILD_VIEWER OR inspectors) AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+if((ORIGO_BUILD_VIEWER OR inspectors OR "profiler_panel" IN_LIST origoAppComponents)
+   AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
     add_library(origo_profile_inspection STATIC ProfileInspection.cpp)
     add_library(origo::profile_inspection ALIAS origo_profile_inspection)
     target_sources(origo_profile_inspection PUBLIC FILE_SET HEADERS BASE_DIRS include
@@ -32,7 +33,7 @@ endif()
 set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp MeasurementPanel.cpp
     ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp ProfilePass.cpp ProfileGraph.cpp)
 set(panelHeader include/origo/devtools/ProfilerPanel.h include/origo/devtools/MeasurementPanel.h)
-if(inspectors OR "app_input" IN_LIST origoAppComponents)
+if(inspectors OR "app_input" IN_LIST origoAppComponents OR "graph_inspector" IN_LIST origoAppComponents)
     include(FetchContent)
     FetchContent_Declare(origo_imgui
         URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
@@ -72,14 +73,14 @@ else()
     origo_exclude_sources(ImGuiRenderer.cpp shaders/ImGuiAbi.h include/origo/devtools/ImGuiRenderer.h)
 endif()
 
-if(NOT inspectors)
+if(NOT inspectors AND NOT "graph_inspector" IN_LIST origoAppComponents)
     origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp tests/HistoryReads.h
         tests/ProfilerDetailsTests.cpp GraphInspector.cpp include/origo/devtools/GraphInspector.h
         tests/GraphInspectorTests.cpp)
     return()
 endif()
 
-if(TARGET origo_profile_inspection)
+if(TARGET origo_profile_inspection AND (inspectors OR "profiler_panel" IN_LIST origoAppComponents))
     add_library(origo_profiler_panel STATIC ${panelSources})
     add_library(origo::profiler_panel ALIAS origo_profiler_panel)
     target_sources(origo_profiler_panel PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${panelHeader})

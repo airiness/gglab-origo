@@ -8,7 +8,8 @@ origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
     tests/consumer/Observations.h tests/consumer/Observations.cpp)
 
 foreach(component IN LISTS origoAppComponents)
-    if(NOT component MATCHES "^(app|app_entry|app_input|app_imgui|window_submission|graph_capture|graph_profile|measurement_report|profile_projection)$")
+    if(NOT component MATCHES "^(app|app_entry|app_input|app_imgui|window_submission|graph_inspector|profiler_panel)$"
+       AND NOT component MATCHES "^(graph_capture|graph_profile|measurement_report|profile_projection)$")
         message(FATAL_ERROR "Unknown ORIGO_APP_COMPONENTS entry '${component}'")
     endif()
     if(component MATCHES "^(graph_|app_imgui$|window_submission$)" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
@@ -17,7 +18,7 @@ foreach(component IN LISTS origoAppComponents)
     if(component MATCHES "^(graph_capture|profile_projection)$" AND NOT ORIGO_BUILD_CAPTURE)
         message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_CAPTURE")
     endif()
-    if(component MATCHES "^(graph_profile|measurement_report|profile_projection)$" AND
+    if(component MATCHES "^(graph_profile|measurement_report|profile_projection|profiler_panel)$" AND
        (NOT TARGET origo_profiling OR NOT ORIGO_ENABLE_PROFILING))
         message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_PROFILING and ORIGO_ENABLE_PROFILING")
     endif()

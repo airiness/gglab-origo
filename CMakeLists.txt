@@ -158,9 +158,14 @@ endif()
 option(ORIGO_BUILD_VIEWER "Build the standalone Origo reference viewer" OFF)
 option(ORIGO_BUILD_CAPTURE_IO "Build offline evidence package tools" OFF)
 option(ORIGO_BUILD_CAPTURE "Build in-process submission correlation for diagnostic hosts" OFF)
-include(CMakeDependentOption)
-cmake_dependent_option(ORIGO_BUILD_VIEWER_WINDOW "Include the interactive Viewer and its UI"
-    ON "ORIGO_BUILD_VIEWER" OFF)
+# A disabled subproject must not replace the parent application's cached window choice.
+if(PROJECT_IS_TOP_LEVEL OR ORIGO_BUILD_VIEWER)
+    include(CMakeDependentOption)
+    cmake_dependent_option(ORIGO_BUILD_VIEWER_WINDOW "Include the interactive Viewer and its UI"
+        ON "ORIGO_BUILD_VIEWER" OFF)
+else()
+    set(ORIGO_BUILD_VIEWER_WINDOW OFF)
+endif()
 option(ORIGO_BUILD_HUB "Build the Origo developer hub" OFF)
 if(ORIGO_BUILD_VIEWER_WINDOW AND NOT origoWin32Surface)
     message(FATAL_ERROR "The windowed Viewer requires ORIGO_RHI_WINDOW=WIN32")
@@ -191,6 +196,9 @@ set(ORIGO_APP_COMPONENTS "" CACHE STRING "Additional App targets to expose (name
 set(origoAppComponents "${ORIGO_APP_COMPONENTS}")
 if(ORIGO_BUILD_VIEWER_WINDOW OR ORIGO_BUILD_FOUNDRY_WINDOW)
     list(APPEND origoAppComponents app_imgui window_submission)
+endif()
+if("profiler_panel" IN_LIST origoAppComponents AND NOT "graph_inspector" IN_LIST origoAppComponents)
+    list(APPEND origoAppComponents graph_inspector)
 endif()
 if("app_imgui" IN_LIST origoAppComponents)
     list(APPEND origoAppComponents app app_input)
@@ -268,7 +276,8 @@ if(ORIGO_BUILD_VIEWER)
 endif()
 
 # Headless Viewer tests use profile inspection without the ImGui renderer.
-if("app_input" IN_LIST origoAppComponents OR (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS) OR
+if("app_input" IN_LIST origoAppComponents OR "graph_inspector" IN_LIST origoAppComponents
+   OR (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS) OR
    (ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING))
     add_subdirectory(src/devtools)
 endif()
@@ -276,6 +285,7 @@ if(ORIGO_BUILD_FOUNDRY)
     add_subdirectory(apps/geometry-foundry)
 endif()
 if(ORIGO_BUILD_VIEWER)
+    set(viewerEngine "${CMAKE_CURRENT_SOURCE_DIR}")
     add_subdirectory(apps/viewer)
 endif()
 
@@ -318,20 +328,6 @@ add_subdirectory(src/app/tests/graphs)
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     AND TARGET origo-capture AND TARGET origo-rhi-readback-tests)
     add_subdirectory(tools/capture)
-endif()
-
-if(ORIGO_BUILD_VIEWER_WINDOW)
-    # Hub and Viewer share one deployment per configuration.
-    get_target_property(imguiShaders origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
-    add_custom_target(origo-imgui-runtime-shader
-        COMMAND "${CMAKE_COMMAND}"
-            "-DINPUT=${imguiShaders}/DevtoolsOverlay/ImGui.orsc"
-            "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/DevtoolsOverlay/ImGui.orsc"
-            -P "${PROJECT_SOURCE_DIR}/cmake/DeployShader.cmake"
-        VERBATIM)
-    set_property(TARGET origo-imgui-runtime-shader PROPERTY FOLDER "Build Infrastructure/Shaders")
-    add_dependencies(origo-imgui-runtime-shader origo_imgui_renderer-deploy)
-    add_dependencies(origo-viewer-shaders origo-imgui-runtime-shader)
 endif()
 
 if(ORIGO_BUILD_HUB)

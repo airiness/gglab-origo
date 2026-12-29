@@ -10,20 +10,44 @@ On Windows, run `.\open-vs.bat viewer` from the repository root and press **F5**
 This opens a separate Visual Studio workspace with `origo-viewer` as the startup project.
 In the full solution, double-click **Courtyard** in [Origo Hub](../hub/README.md).
 
-For a standalone build, follow the [Windows requirements](../../README.md#windows-requirements)
-and run the following in PowerShell from the repository root. For VS 2022, replace
-`windows-vs2026-x64` with `windows-x64`. Both presets enable Hub, so disable it here.
+### Standalone application
+
+Use the [Windows requirements](../../README.md#windows-requirements) and PowerShell 7.4
+or newer. Start at the repository root. The application directory can also be a
+separate copy of `apps/viewer`. Set `$source` to that directory and `$engine` to
+the absolute path of the matching Origo checkout. Use fresh build and install
+directories for each configuration and feature set.
 
 ```powershell
-$build = "build/viewer-standalone"
-cmake --preset windows-vs2026-x64 -B $build -DORIGO_BUILD_HUB=OFF
-cmake --build $build --config Develop --target origo-viewer
-$viewer = "$build/Develop/origo-viewer.exe"
-& $viewer
+$engine = (Resolve-Path .).Path
+$source = "$engine/apps/viewer"
+$build = "$engine/build/viewer-standalone"
+$install = "$build/install/Develop"
+$viewer = "$install/origo-viewer.exe"
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+    cmake -S $source -B $build -G "Visual Studio 18 2026" -A x64 `
+        "-DORIGO_SOURCE_DIR=$engine" "-DCMAKE_CONFIGURATION_TYPES=Debug;Develop;Release" `
+        "-DCMAKE_USER_MAKE_RULES_OVERRIDE_CXX=$engine/cmake/Develop.cmake" `
+        "-DCMAKE_MAP_IMPORTED_CONFIG_DEVELOP=Develop;RelWithDebInfo;Release;"
+    cmake --build $build --config Develop --target origo-viewer
+    cmake --install $build --config Develop --prefix $install
+    & $viewer --help
+}
 ```
 
-The examples below use the same `$viewer`. For D3D12 validation, add
-`-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` when configuring.
+Use `Visual Studio 17 2022` with VS 2022. The Viewer is the startup project.
+This top level selects the engine components and disables built-in applications
+and engine tests. It uses the native shader compiler by default. To supply a
+compatible host tool instead, set `ORIGO_BUILD_SHADERC=OFF` and
+`ORIGO_SHADERC_EXECUTABLE` to its absolute path. Use `BUILD_TESTING` for
+[application tests](tests/README.md#standalone-application-tests).
+For D3D12 validation add `-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` at configure time.
+
+The examples below use the installed `$viewer`. Run it without arguments to open
+the courtyard. To keep using the engine workspace, follow the
+[engine build instructions](tests/README.md#build-and-run).
 
 Vulkan is the default when built, otherwise D3D12.
 Run `& $viewer --backend d3d12 --list-adapters` to list devices for that backend.

@@ -61,6 +61,55 @@ flush errors go to stderr and return 1. Earlier errors and skips retain their
 codes and diagnostics. Hub handles its own output. Window tests require exit 0
 and a final `complete` event with status `passed`.
 
+### Standalone application tests
+
+Use the [Viewer top level](../README.md#standalone-application) with
+`-DBUILD_TESTING=ON`. Build the default target to include the application tests.
+Run from the same PowerShell session after a successful configuration.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+    cmake --build $build --config Develop
+    ctest --test-dir $build -C Develop --output-on-failure --no-tests=error -E wheel-input
+}
+```
+
+The command-output check also runs in an offscreen build. Window builds add
+argument checks. With in-process Capture they also test the evidence index and
+live pipe. Run `ctest --test-dir $build -C Develop -R wheel-input --no-tests=error`
+separately on an available interactive Windows desktop. Keep the engine build
+for tests using RHI fixtures, Render test shaders and the measurement review tool.
+
+Use the switches below in a fresh application build without enabling built-in
+applications. The windowed application requests `graph_inspector` and, with
+profiling, `profiler_panel` through `ORIGO_APP_COMPONENTS`. The latter includes
+the graph inspector. Both require RenderGraph and a graphics backend. The panel
+also requires profiling. The application selects these independently of engine
+tests. Use `ORIGO_BUILD_VIEWER_WINDOW=OFF` and `ORIGO_RHI_WINDOW=NONE` for
+a build without a window system.
+
+Check each fresh installation against the selected build output. Expect
+`origo-viewer.exe`, the nine scene and four detailed programs named by
+`ORIGO_SCENE_PROGRAMS` and `ORIGO_DETAILED_PROGRAMS` under `shaders/SceneShaders/`,
+and `shaders/DevtoolsOverlay/ImGui.orsc` only with a window. D3D12 adds
+`D3D12/D3D12Core.dll` and the debug layer DLL when requested. Rebuilding
+`origo-viewer` restores missing launch copies before a new installation.
+Stop on configuration, build or installation failure. Use a new install prefix
+for recovery so stale files cannot mask a missing dependency.
+
+For the optional [offscreen check](rendering.md#first-world-offscreen-check)
+from a separate Viewer source copy, give the Python driver access to the
+matching engine's validation tools. Run in a clean directory without other
+`tools` packages. Use the backend and adapter selected for that check and a
+fresh evidence directory. Only the test driver needs these Python modules.
+
+```powershell
+cmake -E env "PYTHONPATH=$engine" python -B -S "$source/tests/run_offscreen_check.py" `
+    --viewer $viewer --backend $backend --adapter $adapter --strict-validation --output $evidence
+```
+
 ### Build variants
 
 Use a separate `$build` directory for each set of CMake options. Rerun the
