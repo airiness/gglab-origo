@@ -51,7 +51,7 @@ let the same request reach its executable. Use `-Requests app_pacing,app` for a 
 | Request | Selected capabilities and minimum check |
 |---|---|
 | `app_pacing` | No backend. Check fixed 50 Hz plans, retry, maintenance and an invalid rate. |
-| `app` | Windows, Vulkan and pacing. Resolve the window API without showing a window. |
+| `app` | Windows and Vulkan. Request `origo::app` and verify its pacing, platform and RHI links without opening a window. |
 | `window_submission` | Vulkan and RenderGraph. Link `origo::window_submission`, resolve Acquire, Submit and Settle, and compile a clear graph. See [window graph submission](#window-graph-submission). |
 | `app_entry` | Check Run and ExecutionRun separately and issue distinct run IDs. |
 | `profiling`, `graph_profile`, `measurement_report` | Enable the recorder. Register a definition, map graph timing (Vulkan and RenderGraph) or check the CPU report mode. |
@@ -91,6 +91,65 @@ interfaces. Compare `build/includes-Release.txt`, `build.log`, `link.txt`, `impo
 and `deployment.csv` for generated includes, actual compiler and linker inputs, DLL imports
 and installed bytes. The runner starts the installed EXE in its own directory with only
 Windows system directories on PATH. Use a fresh directory for every run, including snapshot IO.
+
+## Standalone Win32 window
+
+Set `ORIGO_APP_COMPONENTS` to `app` before the single `add_subdirectory` call. Enable
+`ORIGO_RHI_WINDOW=WIN32` and at least one RHI backend. Link `origo::app` for Window,
+events, platform, RHI and pacing. The window owns no device or output graph. A host
+can select `app;window_submission` and enable `ORIGO_BUILD_RENDERGRAPH` for graph
+output. The built-in windowed Viewer selects both components and adds its UI.
+
+The [external host](consumer/WindowHost.cpp) creates a hidden window and uses
+`Window::CreateSurface` for adapter selection, device creation and FIFO presentation.
+`window_graph` clears through the graph. `window_rhi` records the same colors directly
+without building RenderGraph. Both use the copied client, `$engine` and `$task` from
+[External application](#external-application). Use an unlocked, unobstructed Windows
+desktop and the same adapter LUID for both backends. Install the validation layers
+described in [RHI verification](../../rhi/tests/README.md#validation-evidence).
+Run the entire block in the developer shell. Each attempt installs into a fresh directory.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $adapter = Read-Host 'luid: followed by sixteen hex digits'
+    foreach ($backend in 'vulkan','d3d12') {
+        foreach ($mode in 'graph','rhi') {
+            $b = "$task/window-$backend-$mode"
+            $run = (New-Item -ItemType Directory "$b/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
+            $options = @("-DORIGO_SOURCE_DIR=$engine", "-DBACKEND=$backend", "-DREQUEST=window_$mode",
+                "-DCMAKE_USER_MAKE_RULES_OVERRIDE_CXX=$engine/cmake/Develop.cmake")
+            if ($backend -eq 'd3d12') { $options += '-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON' }
+            cmake -S "$task/client" -B "$b/build" -G Ninja -DCMAKE_BUILD_TYPE=Develop @options
+            if ($LASTEXITCODE) { throw 'Configuration failed' }
+            cmake --build "$b/build" --target consumer --verbose *> "$run/build.log"
+            if ($LASTEXITCODE) { throw "Build failed. See $run/build.log" }
+            cmake --install "$b/build" --prefix "$run/install"
+            if ($LASTEXITCODE) { throw 'Installation failed' }
+            dumpbin /dependents "$run/install/consumer.exe" > "$run/imports.log"
+            if ($LASTEXITCODE) { throw 'Import check failed' }
+            python -B "$engine/src/app/tests/graphs/run_window.py" "$run/install/consumer.exe" `
+                --backend $backend --path $mode --adapter $adapter --output "$run/check"
+            if ($LASTEXITCODE) { throw "Window check failed. See $run/check" }
+        }
+    }
+}
+```
+
+Check the link line and `dependencies.txt`. Neither case needs Viewer, Hub, test libraries,
+ImGui, fonts or shader programs. Only the graph case links the submission and graph
+libraries. The installation contains the executable and, for D3D12, the two Agility
+DLLs under `D3D12/`. The [driver](graphs/run_window.py) lives in the checkout and
+starts the installed executable from an empty working directory with a system-only PATH.
+
+Inspect `result.json` and `window.log`. At each step the driver checks six visible pixels
+against exact blue or red. Enter changes the color. Two resizes and a minimize/restore
+exercise four generations. The graph case first returns an unused image. Escape then
+submits a last clear and waits for the close event before Present. Check the pending
+GPU sample separately from the outstanding presentation, final completion and retirement.
+Use the controlled Viewer and Hub checks for deterministic rejection and retry.
+For negative controls, repeat the app configuration with `-DORIGO_RHI_WINDOW=NONE`
+or `-DEXTRA_HEADER=app/WindowSubmission.h`. Both must fail.
 
 ## Window graph submission
 

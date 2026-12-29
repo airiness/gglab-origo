@@ -1,7 +1,8 @@
 # Exercise the public transaction without a shader compiler, a scene or an overlay.
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
     AND TARGET origo_window_submission AND TARGET origo_rhi_window_test_support)
-    add_executable(origo-window-submission-tests WindowSubmissionTests.cpp ../consumer/WindowClear.h)
+    add_executable(origo-window-submission-tests WindowSubmissionTests.cpp ../consumer/WindowClear.h
+        run_window.py test_run_window.py)
     target_link_libraries(origo-window-submission-tests PRIVATE origo::window_submission origo_rhi_window_test_support)
     origo_set_msvc_options(origo-window-submission-tests)
     if(ORIGO_ENABLE_D3D12)

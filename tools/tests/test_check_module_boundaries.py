@@ -39,6 +39,12 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_app_pacing", "origo::rhi", False),
             ("origo_app_entry", "origo::core", True),
             ("origo_app_entry", "origo::rendergraph", False),
+            ("origo_app", "origo::platform", True),
+            ("origo_app", "origo::rhi", True),
+            ("origo_app", "origo::app_pacing", True),
+            ("origo_app", "origo::rendergraph", False),
+            ("origo_app", "$<LINK_ONLY:origo_window_submission>", False),
+            ("origo_app", "origo_app_imgui", False),
             ("origo_window_submission", "origo::rendergraph", True),
             ("origo_window_submission", "origo::rhi", True),
             ("origo_window_submission", "origo_app", False),
@@ -66,7 +72,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
                 "foreach(target IN ITEMS core geometry math render rendergraph rhi profiling_api profiling app_pacing "
-                "app_entry window_submission graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
+                "platform app app_entry window_submission graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
@@ -164,7 +170,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("apps/geometry-foundry/Offscreen.h", "origo/render/RenderScene.h", None),
             ("apps/geometry-foundry/Offscreen.h", "origo/rhi/Device.h", None),
             ("apps/geometry-foundry/Archive.cpp", "origo/app/GraphCapture.h", None),
-            ("apps/geometry-foundry/Offscreen.h", "origo/app/Window.h", "foundry_offscreen -> app"),
+            ("apps/geometry-foundry/Offscreen.h", "origo/app/Window.h", "foundry_offscreen -> app_window"),
             ("apps/geometry-foundry/Output.cpp", "imgui.h", "foundry_offscreen -> imgui"),
             ("apps/geometry-foundry/World.cpp", "origo/geometry/ProceduralGeometry.h",
              "foundry_simulation -> geometry"),
@@ -190,21 +196,25 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("devtools/ProfileInspection.cpp", "imgui_internal.h", "profile_inspection -> imgui"),
             ("devtools/ProfileInspection.cpp", "origo/devtools/ProfilerPanel.h",
              "profile_inspection -> devtools"),
-            ("devtools/ProfilerPanel.cpp", "origo/app/Window.h", "devtools -> app"),
+            ("devtools/ProfilerPanel.cpp", "origo/app/Window.h", "devtools -> app_window"),
             ("devtools/ProfilerPanel.cpp", "origo/devtools/ProfileInspection.h", None),
             ("app/GraphProfile.cpp", "origo/devtools/ProfilerPanel.h", "graph_profile -> devtools"),
             ("app/ProfileProjection.cpp", "origo/rhi/Device.h", "profile_projection -> rhi"),
             ("app/GraphCapture.cpp", "origo/profiling/Session.h", "graph_capture -> profiling"),
             ("app/GraphCapture.cpp", "origo/rendergraph/Execution.h", None),
             ("app/MeasurementReport.cpp", "origo/rhi/Device.h", "measurement_report -> rhi"),
-            ("app/include/origo/app/Run.h", "origo/app/Window.h", "app_entry -> app"),
+            ("app/include/origo/app/Run.h", "origo/app/Window.h", "app_entry -> app_window"),
             ("app/include/origo/app/ExecutionRun.h", "origo/core/Require.h", None),
             ("app/include/origo/app/WindowSubmission.h", "origo/devtools/ImGuiRenderer.h",
              "window_submission -> devtools"),
-            ("app/WindowSubmission.cpp", "origo/app/Window.h", "window_submission -> app"),
-            ("app/FramePacer.cpp", "origo/app/Window.h", "app_pacing -> app"),
+            ("app/WindowSubmission.cpp", "origo/app/Window.h", "window_submission -> app_window"),
+            ("app/FramePacer.cpp", "origo/app/Window.h", "app_pacing -> app_window"),
             ("app/include/origo/app/FramePacer.h", "origo/profiling/History.h", "app_pacing -> profiling"),
-            ("app/Window.cpp", "origo/devtools/ProfilerPanel.h", None),
+            ("app/ImGuiSession.cpp", "origo/devtools/ProfilerPanel.h", None),
+            ("app/win32/Window.cpp", "origo/devtools/ProfilerPanel.h", "app_window -> devtools"),
+            ("app/include/origo/app/Window.h", "origo/rendergraph/Execution.h",
+             "app_window -> rendergraph"),
+            ("app/win32/Window.cpp", "imgui.h", "app_window -> imgui"),
             ("devtools/capture/Package.cpp", "origo/core/Require.h", None),
             ("devtools/capture/Package.cpp", "origo/rhi/Device.h", "capture -> rhi"),
             ("devtools/capture/Package.cpp", "origo/profiling/Session.h", "capture -> profiling"),

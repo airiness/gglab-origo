@@ -4,10 +4,11 @@ origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
     tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp
     tests/consumer/Device.h tests/consumer/Device.cpp tests/consumer/Readback.cpp
     tests/consumer/GraphExecution.cpp tests/consumer/Offscreen.cpp tests/consumer/WindowClear.h
+    tests/consumer/WindowHost.cpp
     tests/consumer/Observations.h tests/consumer/Observations.cpp)
 
 foreach(component IN LISTS origoAppComponents)
-    if(NOT component MATCHES "^(app_entry|window_submission|graph_capture|graph_profile|measurement_report|profile_projection)$")
+    if(NOT component MATCHES "^(app|app_entry|window_submission|graph_capture|graph_profile|measurement_report|profile_projection)$")
         message(FATAL_ERROR "Unknown ORIGO_APP_COMPONENTS entry '${component}'")
     endif()
     if(component MATCHES "^(graph_|window_submission$)" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
@@ -35,7 +36,7 @@ else()
 endif()
 
 set(pacingHeader include/origo/app/FramePacer.h)
-if(ORIGO_BUILD_VIEWER_WINDOW OR ORIGO_BUILD_APP_PACING)
+if("app" IN_LIST origoAppComponents OR ORIGO_BUILD_APP_PACING)
     add_library(origo_app_pacing STATIC FramePacer.cpp)
     add_library(origo::app_pacing ALIAS origo_app_pacing)
     target_compile_features(origo_app_pacing PUBLIC cxx_std_20)
@@ -118,11 +119,24 @@ else()
     origo_exclude_sources(WindowSubmission.cpp ${submissionHeader})
 endif()
 
+if(WIN32 AND "app" IN_LIST origoAppComponents)
+    add_library(origo_app STATIC win32/Window.cpp)
+    add_library(origo::app ALIAS origo_app)
+    target_link_libraries(origo_app PUBLIC origo::platform origo::rhi origo::app_pacing)
+    origo_set_msvc_options(origo_app)
+    target_sources(origo_app PUBLIC FILE_SET HEADERS BASE_DIRS include FILES include/origo/app/Window.h)
+    set_property(TARGET origo_app PROPERTY FOLDER "Engine/App")
+    origo_source_tree(origo_app .)
+    origo_verify_interface_headers(origo_app)
+else()
+    origo_exclude_sources(include/origo/app/Window.h win32/Window.cpp)
+endif()
+
 set(appUiHeaders include/origo/app/ImGuiSession.h)
 set(appUiSources ImGuiSession.cpp)
 if(NOT ORIGO_BUILD_VIEWER_WINDOW)
     origo_exclude_sources(ImGuiInput.cpp include/origo/app/ImGuiInput.h)
-    origo_exclude_sources(include/origo/app/Window.h win32/Window.cpp ${appUiHeaders} ${appUiSources})
+    origo_exclude_sources(${appUiHeaders} ${appUiSources})
     return()
 endif()
 
@@ -133,20 +147,6 @@ target_link_libraries(origo_app_input PUBLIC origo::platform PRIVATE origo::imgu
 origo_set_msvc_options(origo_app_input)
 set_property(TARGET origo_app_input PROPERTY FOLDER "Engine/App")
 origo_source_tree(origo_app_input .)
-
-add_library(origo_app STATIC)
-add_library(origo::app ALIAS origo_app)
-target_link_libraries(origo_app PUBLIC origo::platform origo::rhi origo::app_pacing)
-origo_set_msvc_options(origo_app)
-target_sources(origo_app PUBLIC
-    FILE_SET HEADERS
-    BASE_DIRS include
-    FILES include/origo/app/Window.h)
-if(WIN32)
-    target_sources(origo_app PRIVATE win32/Window.cpp)
-endif()
-set_property(TARGET origo_app PROPERTY FOLDER "Engine/App")
-origo_source_tree(origo_app .)
 
 add_library(origo_app_imgui STATIC ${appUiSources})
 add_library(origo::app_imgui ALIAS origo_app_imgui)

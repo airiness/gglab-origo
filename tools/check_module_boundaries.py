@@ -48,6 +48,7 @@ PRODUCTION_DEPENDENCIES = {
     "render": {"core", "math", "shader", "rhi", "rendergraph", "profiling_api"},
     "profile_inspection": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "app_pacing": set(),
+    "app_window": {"platform", "rhi", "app_pacing"},
     "app_entry": {"core"},
     "window_submission": {"core", "rendergraph", "rhi"},
     "graph_profile": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
@@ -74,6 +75,8 @@ def layer(module, path):
             return "app_entry"
         if path.stem == "FramePacer":
             return "app_pacing"
+        if path.stem == "Window":
+            return "app_window"
         if path.stem == "WindowSubmission":
             return "window_submission"
         if path.stem == "GraphProfile":
