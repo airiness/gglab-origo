@@ -5,10 +5,9 @@
 #include "VulkanResources.h"
 #include "VulkanResults.h"
 #if ORIGO_RHI_HAS_PRESENTATION
-#include "VulkanSurfaceSupport.h"
+#include "VulkanPresentation.h"
 #endif
 
-#include <algorithm>
 #include <cstdio>
 #include <span>
 #include <utility>
@@ -59,27 +58,6 @@ namespace origo::rhi
             return vkGetPhysicalDeviceImageFormatProperties(
                 gpu, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
                 vulkan::kColorTargetUsage, 0, &properties);
-        }
-
-        // Replaces the queue family and retirement details from enumeration with what the
-        // device actually uses.
-        void SetQueueDetails(AdapterInfo& adapter, uint32_t queueFamilyIndex, bool presents = false,
-                             [[maybe_unused]] const char* presentFenceExtension = nullptr)
-        {
-            std::erase_if(adapter.backendDetails,
-                          [](const BackendDetail& detail)
-                          {
-                              return detail.key == "graphicsQueueFamily" ||
-                                     detail.key == "graphicsPresentQueueFamily" ||
-                                     detail.key == "swapchainRetirement";
-                          });
-            vulkan::AddQueueFamilyDetail(adapter, queueFamilyIndex, presents);
-#if ORIGO_RHI_HAS_PRESENTATION
-            if (presents)
-            {
-                vulkan::AddSwapchainRetirementDetail(adapter, presentFenceExtension);
-            }
-#endif
         }
 
         // Enables the features that CheckGraphicsCapabilities requires.
@@ -169,18 +147,6 @@ namespace origo::rhi
                             "Vulkan 1.4 required, found " + vulkan::FormatVersion(version),
                             std::nullopt};
         }
-#if ORIGO_RHI_HAS_PRESENTATION
-        if (desc.presentation)
-        {
-            auto extensions =
-                vulkan::GetPresentationInstanceExtensions(vulkan::GetPlatformSurfaceExtension());
-            if (auto* error = std::get_if<RhiError>(&extensions))
-            {
-                return std::move(*error);
-            }
-            state->extensions = std::get<std::vector<const char*>>(std::move(extensions));
-        }
-#endif
 
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "Origo";
@@ -188,8 +154,13 @@ namespace origo::rhi
         VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         createInfo.pApplicationInfo = &app;
 #if ORIGO_RHI_HAS_PRESENTATION
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(state->extensions.size());
-        createInfo.ppEnabledExtensionNames = state->extensions.data();
+        if (desc.presentation)
+        {
+            if (auto error = vulkan::EnableInstancePresentation(*state, createInfo))
+            {
+                return std::move(*error);
+            }
+        }
 #endif
         VkInstance instance = VK_NULL_HANDLE;
         const VkResult result = vkCreateInstance(&createInfo, nullptr, &instance);
@@ -221,10 +192,6 @@ namespace origo::rhi
     vulkan::Instance::EnumerateAdapters([[maybe_unused]] const detail::SurfaceBackend* target,
                                         const BindlessDesc* request)
     {
-#if ORIGO_RHI_HAS_PRESENTATION
-        const auto surface =
-            target ? static_cast<const vulkan::Surface*>(target)->surface : VK_NULL_HANDLE;
-#endif
         auto enumerated = vulkan::EnumeratePhysicalAdapters(instance.get());
         if (auto* error = std::get_if<RhiError>(&enumerated))
         {
@@ -236,7 +203,7 @@ namespace origo::rhi
         candidates.reserve(fresh.size());
         for (uint32_t index = 0; index < fresh.size(); ++index)
         {
-            auto& gpu = fresh[index];
+            const auto& gpu = fresh[index];
             std::vector<std::string> reasons;
             CheckGraphicsCapabilities(gpu, reasons);
             std::optional<MeshShaderLimits> meshLimits;
@@ -255,33 +222,26 @@ namespace origo::rhi
                     reasons.emplace_back("no graphics and compute queue family");
                 }
             }
-            bool presents = false;
-#if ORIGO_RHI_HAS_PRESENTATION
-            const char* presentFenceExtension = nullptr;
-            if (reasons.empty() && surface)
-            {
-                const auto probed = vulkan::ProbePresentation(gpu, surface, extensions, reasons,
-                                                              request != nullptr);
-                if (const auto* error = std::get_if<RhiError>(&probed))
-                {
-                    return *error;
-                }
-                if (const auto* setup = std::get_if<vulkan::PresentationSetup>(&probed))
-                {
-                    graphicsFamily = setup->queueFamilyIndex;
-                    presents = true;
-                    presentFenceExtension = setup->presentFenceExtension;
-                }
-            }
-#endif
-            vulkan::AddQueueFamilyDetail(gpu.info, graphicsFamily, presents);
-#if ORIGO_RHI_HAS_PRESENTATION
-            if (presents)
-            {
-                vulkan::AddSwapchainRetirementDetail(gpu.info, presentFenceExtension);
-            }
-#endif
+            // Keep the cached physical adapter independent of this query's queue and surface.
             candidates.push_back({{}, gpu.info, std::move(reasons), meshLimits});
+            auto& candidate = candidates.back();
+#if ORIGO_RHI_HAS_PRESENTATION
+            if (target && candidate.rejectionReasons.empty())
+            {
+                auto probed = ProbePresentation(gpu, *target, request != nullptr);
+                if (auto* error = std::get_if<RhiError>(&probed))
+                {
+                    return std::move(*error);
+                }
+                if (const auto* setup = std::get_if<PresentationSetup>(&probed))
+                {
+                    setup->AddDetails(candidate.adapter);
+                    continue;
+                }
+                candidate.rejectionReasons = std::move(std::get<AdapterRejection>(probed).reasons);
+            }
+#endif
+            AddQueueFamilyDetail(candidate.adapter, graphicsFamily, false);
         }
         adapters = std::move(fresh);
         return candidates;
@@ -334,35 +294,22 @@ namespace origo::rhi
         std::vector<const char*> deviceExtensions;
         void* additionalFeatures = nullptr;
 #if ORIGO_RHI_HAS_PRESENTATION
-        const char* presentFenceExtension = nullptr;
-        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+        // The feature chain borrows the setup until vkCreateDevice returns.
+        std::optional<PresentationSetup> presentation;
         if (surface)
         {
-            const auto& target = static_cast<const vulkan::Surface&>(*surface);
-            // Enumeration keeps no presentation setup. Probe again for the queue family,
-            // swapchain support and present fences, which may have changed with the window.
-            AdapterRejection rejection;
-            auto probed = vulkan::ProbePresentation(gpu, target.surface, this->extensions,
-                                                    rejection.reasons, request != nullptr);
+            auto probed = ProbePresentation(gpu, *surface, request != nullptr);
             if (auto* error = std::get_if<RhiError>(&probed))
             {
                 return std::move(*error);
             }
-            if (!std::holds_alternative<vulkan::PresentationSetup>(probed))
+            if (auto* rejection = std::get_if<AdapterRejection>(&probed))
             {
-                return rejection;
+                return std::move(*rejection);
             }
-            const auto& setup = std::get<vulkan::PresentationSetup>(probed);
-            graphicsFamily = setup.queueFamilyIndex;
-            deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-            presentFenceExtension = setup.presentFenceExtension;
-            if (presentFenceExtension)
-            {
-                deviceExtensions.push_back(presentFenceExtension);
-                maintenance.swapchainMaintenance1 = VK_TRUE;
-                additionalFeatures = &maintenance;
-            }
+            presentation = std::get<PresentationSetup>(std::move(probed));
+            graphicsFamily = presentation->queueFamilyIndex;
+            presentation->Enable(deviceExtensions, additionalFeatures);
         }
 #endif
         if (!graphicsFamily)
@@ -398,11 +345,16 @@ namespace origo::rhi
         auto adapter = gpu.info;
         state->adapterName = adapter.name;
 #if ORIGO_RHI_HAS_PRESENTATION
-        state->presentFenceExtension = presentFenceExtension;
-        SetQueueDetails(adapter, queue.familyIndex, surface != nullptr, presentFenceExtension);
-#else
-        SetQueueDetails(adapter, queue.familyIndex);
+        if (presentation)
+        {
+            state->presentFenceExtension = presentation->presentFenceExtension;
+            presentation->AddDetails(adapter);
+        }
+        else
 #endif
+        {
+            AddQueueFamilyDetail(adapter, queue.familyIndex, false);
+        }
         if (auto error = state->InitializeAllocator(instance.get()))
         {
             return std::move(*error);

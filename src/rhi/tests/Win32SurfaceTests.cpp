@@ -58,6 +58,7 @@ namespace
     struct Calls
     {
         std::vector<VkExtensionProperties> available;
+        uint32_t extensionQueries = 0;
         VkResult enumeration = VK_SUCCESS;
         VkResult instance = VK_SUCCESS;
         VkResult surface = VK_SUCCESS;
@@ -155,6 +156,7 @@ namespace
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(
     const char*, uint32_t* count, VkExtensionProperties* properties)
 {
+    ++calls.extensionQueries;
     if (properties)
     {
         Require(*count >= calls.available.size(), "extension array too small");
@@ -227,7 +229,8 @@ int main()
         Require(IsWindow(window.handle), "expected a valid host window");
 #if ORIGO_RHI_HAS_VULKAN
         CheckDisabled(BackendKind::Vulkan, window);
-        Require(calls.order == "create destroy ", "attempted native surface creation");
+        Require(!calls.extensionQueries && calls.order == "create destroy ",
+                "offscreen instance queried extensions or attempted native surface creation");
         CheckCreation(window);
 #endif
 #if ORIGO_RHI_HAS_D3D12

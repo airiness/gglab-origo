@@ -96,6 +96,8 @@ set(origo_vulkan_sources
     vulkan/VulkanResults.h
 )
 set(origo_vulkan_window_sources
+    vulkan/VulkanPresentation.cpp
+    vulkan/VulkanPresentation.h
     vulkan/VulkanSurface.cpp
     vulkan/VulkanSurfaceSupport.cpp
     vulkan/VulkanSurfaceSupport.h

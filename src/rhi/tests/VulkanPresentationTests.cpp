@@ -1,5 +1,6 @@
 #include "VulkanDevice.h"
 #include "VulkanInstance.h"
+#include "VulkanPresentation.h"
 
 #include <origo/core/Require.h>
 #include <origo/rhi/test/ResultTestSupport.h>
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <string_view>
 #include <vector>
 
 // Only this executable supplies these loader symbols. Exercise the real surface probe, creation,
@@ -24,6 +26,9 @@ namespace
 
     struct SurfaceState
     {
+        bool swapchain = true;
+        VkQueueFlags queueFlags = VK_QUEUE_GRAPHICS_BIT;
+        VkResult supportResult = VK_SUCCESS;
         std::vector<VkPresentModeKHR> modes{kFifo};
         VkResult queryResult = VK_SUCCESS;
         VkExtent2D extent{kExtent.width, kExtent.height};
@@ -68,6 +73,67 @@ namespace
             return device.CreateSwapchain(surface, {kExtent, mode});
         }
     };
+
+    void CheckDevicePresentation()
+    {
+        Window window(false);
+        const vulkan::PhysicalAdapter gpu{};
+        const auto probe = [&](bool compute)
+        { return vulkan::ProbePresentation(gpu, window.surface, compute); };
+
+        state.swapchain = false;
+        const auto missing = Take<AdapterRejection>(probe(false));
+        Require(missing.reasons == std::vector<std::string>{"VK_KHR_swapchain unavailable"},
+                "accepted a device without swapchain support");
+        state.swapchain = true;
+        const auto rejected = Take<AdapterRejection>(probe(true));
+        Require(rejected.reasons.size() == 1 &&
+                    rejected.reasons.front().find("compute") != std::string::npos,
+                "accepted a graphics-only presentation queue for a compute request");
+        state.supportResult = VK_ERROR_SURFACE_LOST_KHR;
+        const auto lost = Take<RhiError>(probe(false));
+        Require(lost.operation == "vkGetPhysicalDeviceSurfaceSupportKHR" && lost.backendCode &&
+                    lost.backendCode->value == state.supportResult,
+                "a failed queue query was reported as missing support");
+
+        state.supportResult = VK_SUCCESS;
+        state.queueFlags |= VK_QUEUE_COMPUTE_BIT;
+        for (bool fences : {false, true})
+        {
+            if (fences)
+            {
+                window.instance.extensions.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+            }
+            auto setup = Take(probe(true));
+            VkPhysicalDeviceVulkan13Features tail{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+            void* features = &tail;
+            std::vector<const char*> names{VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME};
+            setup.Enable(names, features);
+            Require(setup.queueFamilyIndex == 0 && names.size() == (fences ? 3u : 2u) &&
+                        std::string_view(names[0]) ==
+                            VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME &&
+                        std::string_view(names[1]) == VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+                    "enabling presentation lost a device extension");
+            if (fences)
+            {
+                const auto* maintenance =
+                    static_cast<const VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT*>(features);
+                Require(
+                    std::string_view(names[2]) == VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME &&
+                        features != &tail && maintenance &&
+                        maintenance->sType ==
+                            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT &&
+                        maintenance->swapchainMaintenance1 && maintenance->pNext == &tail,
+                    "present fences broke the device feature chain");
+            }
+            else
+            {
+                Require(!setup.presentFenceExtension && features == &tail,
+                        "base presentation changed the device feature chain");
+            }
+        }
+    }
 
     void CheckSupport(bool fences, bool immediate)
     {
@@ -167,13 +233,48 @@ namespace
     }
 }
 
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
+    VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties* properties)
+{
+    *count = state.swapchain ? 2 : 0;
+    if (properties && state.swapchain)
+    {
+        properties[0] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+        properties[1] = {VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME};
+    }
+    return VK_SUCCESS;
+}
+
+extern "C" VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(
+    VkPhysicalDevice, uint32_t* count, VkQueueFamilyProperties* properties)
+{
+    *count = 1;
+    if (properties)
+    {
+        properties->queueCount = 1;
+        properties->queueFlags = state.queueFlags;
+    }
+}
+
+extern "C" VKAPI_ATTR void VKAPI_CALL
+vkGetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2* features)
+{
+    auto* maintenance =
+        static_cast<VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT*>(features->pNext);
+    Require(maintenance &&
+                maintenance->sType ==
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
+            "unexpected feature query");
+    maintenance->swapchainMaintenance1 = VK_TRUE;
+}
+
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice,
                                                                                uint32_t,
                                                                                VkSurfaceKHR,
                                                                                VkBool32* supported)
 {
     *supported = VK_TRUE;
-    return VK_SUCCESS;
+    return state.supportResult;
 }
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
@@ -299,6 +400,7 @@ int main()
                 CheckSupport(fences, immediate);
             }
         }
+        CheckDevicePresentation();
         CheckSurfaceChanges();
         CheckRetirement();
         return 0;

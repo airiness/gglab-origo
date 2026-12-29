@@ -31,7 +31,7 @@ ctest @tests -R '^origo-rhi-(contract-window-|window-logs$|(vulkan|d3d12)-presen
 |---|---|
 | `origo-rhi-contract-window-present-modes` | Reject unknown modes before the backend, never retry a rejected request and preserve FIFO (default), MAILBOX and IMMEDIATE through rebuild. |
 | `origo-rhi-contract-window-host-settlement` | Settle the same frame through failed Begin, rejected submission, return and presentation retries. |
-| `origo-rhi-vulkan-presentation` | Check modes with and without present fences, query errors, lost support on rebuild and a first generation fence completing after the second. |
+| `origo-rhi-vulkan-presentation` | Check swapchain extension and queue requirements, feature chain preservation, modes with and without present fences, query errors, lost support on rebuild and a first generation fence completing after the second. |
 | `origo-rhi-d3d12-presentation` | Check DXGI queries and creation arguments with controlled COM results for unsupported features, query failure and device removal. |
 
 ## Win32 lifecycle and settlement
@@ -49,7 +49,8 @@ Check that including `<origo/app/Window.h>` does not pull in that header.
 
 Run `ctest @tests -R '^origo-rhi-surface-creation$'` for the Win32 creation contract.
 It uses a valid hidden window, checks the by-value signature and rejects instances
-without presentation. Test-local Vulkan functions check required extension names,
+without presentation. Test-local Vulkan functions check that offscreen instances skip
+extension enumeration. They also check required extension names,
 native errors and destruction order, including a failed or empty adapter query.
 D3D12 uses the deployed runtime and leaves the window with the host.
 
