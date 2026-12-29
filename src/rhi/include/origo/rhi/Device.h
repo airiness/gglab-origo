@@ -55,6 +55,8 @@ namespace origo::rhi
         [[nodiscard]] std::optional<BindlessInfo> GetBindlessInfo() const;
         [[nodiscard]] std::variant<OwnedGraphicsPipeline, RhiError>
         CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+        [[nodiscard]] std::variant<OwnedMeshPipeline, RhiError>
+        CreateMeshPipeline(const MeshPipelineDesc& desc);
         [[nodiscard]] std::variant<OwnedComputePipeline, RhiError>
         CreateComputePipeline(const ComputePipelineDesc& desc);
         [[nodiscard]] std::variant<OwnedDescriptor<DescriptorKind::SampledTexture>, RhiError>

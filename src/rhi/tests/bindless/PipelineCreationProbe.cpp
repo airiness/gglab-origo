@@ -7,6 +7,7 @@
 #include <origo/core/Require.h>
 #include <origo/shader/ShaderContainer.h>
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <utility>
@@ -23,6 +24,15 @@ namespace origo::rhi::test
         using drawprobe::DescribeStage;
         using tests::Check;
         using tests::Take;
+
+        bool SameMeshLimits(const MeshShaderLimits& a, const MeshShaderLimits& b)
+        {
+            return a.localSize == b.localSize && a.invocations == b.invocations &&
+                   a.outputVertices == b.outputVertices &&
+                   a.outputPrimitives == b.outputPrimitives &&
+                   a.sharedMemoryBytes == b.sharedMemoryBytes &&
+                   a.outputMemoryBytes == b.outputMemoryBytes;
+        }
 
         struct Pipelines
         {
@@ -89,6 +99,162 @@ namespace origo::rhi::test
                              Take(device.CreateComputePipeline(compute))};
             std::ranges::fill(storage, std::byte{0xcd});
             return result;
+        }
+    }
+
+    void RunMeshPipelineProbe(std::span<const std::byte> stages, std::span<const std::byte> mesh,
+                              std::string_view adapter)
+    {
+        const auto requested = ParseAdapterRequest(adapter);
+        core::Require(requested.has_value(), "mesh probe requires --adapter UUID or luid:HEX");
+        const auto program = drawprobe::TakeShader(shader::ShaderContainer::Open(mesh));
+        // The caller selects the fixture. Require an unambiguous pair per target.
+        const auto variant = program.GetEntry(0)->key.variantId;
+        for (size_t i = 0; i < program.GetEntryCount(); ++i)
+        {
+            core::Require(program.GetEntry(i)->key.variantId == variant,
+                          "supply a single-variant mesh program");
+        }
+        auto instance = Take(Instance::Create({GetProbeBackend()}));
+        for (const auto& detail : instance.GetBackendDetails())
+        {
+            std::cout << detail.key << '=' << detail.value << '\n';
+        }
+        constexpr BindlessDesc bindings{12, 3, true};
+        const auto select = [&](BindlessDesc request)
+        {
+            return SelectAdapters(Take(instance.EnumerateAdapters({.bindless = request})),
+                                  requested);
+        };
+        // Exceed the sampler budget without allocating a heap. Enumerate the valid request last
+        // so the adapter ID used for device creation is current.
+        auto oversized = bindings;
+        oversized.samplerCapacity = UINT32_MAX;
+        oversized.meshShader = false;
+        const auto ordinary = select(oversized);
+        oversized.meshShader = true;
+        const auto rejected = select(oversized);
+        const auto selection = select(bindings);
+        if (selection.attempts.empty())
+        {
+            throw AdapterUnavailable(
+                FormatError(DescribeSelectionFailure(selection, "mesh probe")));
+        }
+        const auto& selected = selection.candidates.at(selection.attempts.front());
+        core::Require(selected.meshShader.has_value(), "missing mesh shader support");
+        const auto& limits = *selected.meshShader;
+        const auto& gpu = selected.adapter;
+        std::cout << "Adapter " << gpu.name << " requested=" << FormatAdapterRequest(*requested)
+                  << '\n';
+        if (gpu.deviceLuid)
+        {
+            std::cout << "luid=" << FormatAdapterLuid(*gpu.deviceLuid) << '\n';
+        }
+        if (gpu.deviceUuid)
+        {
+            std::cout << "uuid=" << FormatAdapterUuid(*gpu.deviceUuid) << '\n';
+        }
+        if (gpu.driver)
+        {
+            std::cout << "driver=" << gpu.driver->name << ' ' << gpu.driver->info << '\n';
+        }
+        for (const auto& detail : gpu.backendDetails)
+        {
+            std::cout << detail.key << '=' << detail.value << '\n';
+        }
+        const auto sameAdapter = [&](const AdapterCandidate& candidate)
+        {
+            return candidate.adapter.deviceUuid == gpu.deviceUuid &&
+                   candidate.adapter.deviceLuid == gpu.deviceLuid;
+        };
+        const auto plain = std::ranges::find_if(ordinary.candidates, sameAdapter);
+        const auto over = std::ranges::find_if(rejected.candidates, sameAdapter);
+        core::Require(ordinary.attempts.empty() && rejected.attempts.empty() &&
+                          plain != ordinary.candidates.end() && over != rejected.candidates.end() &&
+                          !plain->meshShader && !plain->rejectionReasons.empty() &&
+                          plain->rejectionReasons == over->rejectionReasons,
+                      "sampler capacity rejection changed with mesh request");
+        std::cout << "Excess samplers: " << over->rejectionReasons.front()
+                  << ", mesh limits unrequested=" << plain->meshShader.has_value()
+                  << " requested=" << over->meshShader.has_value() << '\n';
+        core::Require(over->meshShader && SameMeshLimits(*over->meshShader, limits),
+                      "capacity rejection lost confirmed mesh limits");
+        const auto& [x, y, z] = limits.localSize;
+        std::cout << "mesh supported, local=" << x << 'x' << y << 'x' << z
+                  << " invocations=" << limits.invocations << " vertices=" << limits.outputVertices
+                  << " primitives=" << limits.outputPrimitives
+                  << " outputBytes=" << limits.outputMemoryBytes
+                  << " sharedBytes=" << limits.sharedMemoryBytes << '\n';
+        for (const bool enable : {false, true})
+        {
+            auto request = bindings;
+            request.meshShader = enable;
+            auto device = Take(instance.CreateDevice(selected.id, {.bindless = request}));
+            const auto info = device.GetBindlessInfo();
+            core::Require(info && info->meshShader.has_value() == enable, "wrong mesh enablement");
+            const auto entry = [&](shader::ShaderStage stage)
+            {
+                return drawprobe::FindStage(program, program.GetIdentity(), variant, stage,
+                                            info->strategy);
+            };
+            const auto ms = entry(shader::ShaderStage::Mesh);
+            const auto ps = entry(shader::ShaderStage::Fragment);
+            const MeshPipelineDesc desc{DescribeStage(ms, ShaderStage::Mesh, info->strategy,
+                                                      ms.passSizeBytes, ms.pushSizeBytes),
+                                        DescribeStage(ps, ShaderStage::Fragment, info->strategy,
+                                                      ps.passSizeBytes, ps.pushSizeBytes),
+                                        ms.threadGroupSize, ms.maxOutputVertices,
+                                        ms.maxOutputPrimitives};
+            const auto& [localX, localY, localZ] = ms.threadGroupSize;
+            std::cout << "group=" << localX << 'x' << localY << 'x' << localZ
+                      << " resources=" << info->resourceCapacity
+                      << " samplers=" << info->samplerCapacity << '\n';
+            std::cout << "mesh requested=" << enable << " enabled=" << info->meshShader.has_value()
+                      << " entries=" << ms.entryPoint << '+' << ps.entryPoint
+                      << " pass=" << ms.passSizeBytes << " push=" << ms.pushSizeBytes
+                      << " vertices=" << ms.maxOutputVertices
+                      << " primitives=" << ms.maxOutputPrimitives << '\n';
+            const auto reject = [&](const MeshPipelineDesc& bad)
+            {
+                const auto error = Take<RhiError>(device.CreateMeshPipeline(bad));
+                core::Require(error.kind == RhiErrorKind::InvalidUsage,
+                              "expected mesh usage rejection");
+                std::cout << "Rejected " << FormatError(error) << '\n';
+            };
+            {
+                const auto legacy = LoadPipelines(device, stages, 1, false);
+                std::cout << "Created vertex and compute pipelines\n";
+                if (!enable)
+                {
+                    reject(desc);
+                }
+                else
+                {
+                    const auto& active = *info->meshShader;
+                    core::Require(SameMeshLimits(active, limits), "device limits changed");
+                    auto bad = desc;
+                    bad.mesh.stage = ShaderStage::Vertex;
+                    reject(bad);
+                    bad = desc;
+                    bad.threadGroupSize[0] = active.localSize[0] + 1;
+                    reject(bad);
+                    bad = desc;
+                    bad.maxOutputPrimitives = active.outputPrimitives + 1;
+                    reject(bad);
+                    auto& queue = device.GetGraphicsQueue();
+                    for (int attempt = 0; attempt < 2; ++attempt)
+                    {
+                        auto owner = Take(device.CreateMeshPipeline(desc));
+                        core::Require(RhiTestAccess::PipelineCount<MeshPipelineHandle>(queue) == 1,
+                                      "mesh publication failed");
+                        owner.Reset();
+                        core::Require(!RhiTestAccess::PipelineCount<MeshPipelineHandle>(queue),
+                                      "mesh pipeline retained");
+                        std::cout << "Created and released mesh pipeline\n";
+                    }
+                }
+            }
+            Check(std::move(device).Shutdown());
         }
     }
 

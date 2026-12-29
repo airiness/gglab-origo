@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import tempfile
 
 from verify_shared_layout import compile_shader, read, run, write
@@ -61,6 +62,43 @@ def fits_reference(group):
             and group[0] * group[1] * group[2] <= max_invocations)
 
 
+def payload_stage(code, spirv):
+    # Read the target's own stage tag independently of the container directory.
+    if len(code) % 4 or len(code) < 32:
+        raise RuntimeError("Incomplete shader payload")
+    words = struct.unpack(f"<{len(code) // 4}I", code)
+    stages = []
+    if spirv:
+        if words[0] != 0x07230203:
+            raise RuntimeError("Expected SPIR-V")
+        offset = 5  # SPIR-V header words
+        while offset < len(words):
+            length, opcode = divmod(words[offset], 1 << 16)
+            if length == 0 or length > len(words) - offset:
+                raise RuntimeError("Invalid SPIR-V instruction")
+            if opcode == 15 and length >= 4:  # OpEntryPoint, Fragment or MeshEXT
+                stages.append({4: "fragment", 5365: "mesh"}.get(words[offset + 1]))
+            offset += length
+    else:
+        # A DXBC container stores byte offsets to parts after the part count.
+        if code[:4] != b"DXBC" or words[6] != len(code) or words[7] > len(words) - 8:
+            raise RuntimeError("Invalid DXIL container")
+        for offset in words[8:8 + words[7]]:
+            if code[offset:offset + 4] == b"DXIL":
+                # The high word of DxilProgramHeader.ProgramVersion is ShaderKind.
+                version, = struct.unpack_from("<I", code, offset + 8)
+                stages.append({0: "fragment", 13: "mesh"}.get(version >> 16))
+    if len(stages) != 1 or not stages[0]:
+        raise RuntimeError("Expected a single mesh or fragment payload")
+    return stages[0]
+
+
+def verify_stages(payloads, spirv):
+    actual = [payload_stage(code, spirv) for code in payloads]
+    if actual != ["fragment", "mesh"]:
+        raise RuntimeError(f"Unexpected bytecode stages: {actual}")
+
+
 def verify_output(args, output, threads, bound, expected_fit):
     artifact = output / "Sample.orsc"
     dump = run([args.shaderc, "--dump", artifact, "--extract", output / "code"])
@@ -72,15 +110,25 @@ def verify_output(args, output, threads, bound, expected_fit):
     profile = "spirv_1_6" if args.spirv else "sm_6_6"
     binding = ("vulkan-mutable-v1" if args.spirv else "d3d12-direct-v1") if bound else "default"
     sizes = "passBytes=80 pushBytes=16" if bound else "passBytes=0 pushBytes=0"
+    payloads = []
     for index, stage, entry in [(0, "fragment", "shade"), (1, "mesh", "emitMesh")]:
         line = lines[index]
         if (f"{profile} binding={binding} " not in line or not line.endswith(sizes)
                 or f'stage={stage} entry="{entry}"' not in line):
             raise RuntimeError(dump)
         suffix = "spv" if args.spirv else "dxil"
-        code = (output / "code" / f"{index}.{suffix}").read_bytes()
-        if not code.startswith(b"\x03\x02\x23\x07" if args.spirv else b"DXBC"):
-            raise RuntimeError("Wrong bytecode format")
+        payloads.append((output / "code" / f"{index}.{suffix}").read_bytes())
+    verify_stages(payloads, args.spirv)
+    if not bound:
+        try:
+            verify_stages(reversed(payloads), args.spirv)
+        except RuntimeError as error:
+            if str(error) != "Unexpected bytecode stages: ['mesh', 'fragment']":
+                raise
+            print(profile, "rejected swapped stages")
+        else:
+            raise RuntimeError("Same-profile bytecode swap went undetected")
+        verify_stages(payloads, args.spirv)
     # The declared bounds must survive even though the shader emits just one triangle.
     match = re.search(r"threads=\((\d+), (\d+), (\d+)\) maxVertices=4 maxPrimitives=2 ", lines[1])
     if not match or "threads=" in lines[0]:

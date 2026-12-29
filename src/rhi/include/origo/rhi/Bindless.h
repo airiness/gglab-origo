@@ -1,6 +1,9 @@
 #pragma once
 
+#include <origo/rhi/AdapterInfo.h>
+
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 namespace origo::rhi
@@ -18,6 +21,8 @@ namespace origo::rhi
         // Both capacities include their reserved slots.
         uint32_t resourceCapacity = 65'536;
         uint32_t samplerCapacity = 2'048;
+        // Use the same request in AdapterQuery and DeviceDesc to enable mesh pipelines.
+        bool meshShader = false;
     };
 
     struct BindlessInfo
@@ -34,6 +39,8 @@ namespace origo::rhi
         uint64_t maxStorageRangeBytes;
         uint64_t constantOffsetAlignmentBytes;
         uint64_t maxConstantRangeBytes;
+        // Present only for a logical device created with mesh support enabled.
+        std::optional<MeshShaderLimits> meshShader = {};
     };
 
     enum class DescriptorKind

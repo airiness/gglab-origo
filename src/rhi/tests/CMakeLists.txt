@@ -261,7 +261,7 @@ if(BUILD_TESTING)
                               bindless-arguments bindless-submit-retry bindless-cancel-rejected
                               bindless-close-failure bindless-growth-submit bindless-growth-cancel
                               bindless-device-lost bindless-execution-unknown bindless-shutdown
-                              bindless-shutdown-timeout pipeline-descriptions pipeline-submit-retry
+                              bindless-shutdown-timeout pipeline-descriptions pipeline-mesh pipeline-submit-retry
                               pipeline-cancel dispatch-arguments dispatch-layouts draw-arguments draw-layouts
                               texture-subresource-layouts texture-subresource-views attachment-operations)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})

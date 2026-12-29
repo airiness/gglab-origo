@@ -112,10 +112,11 @@ namespace origo::rhi::vulkan
         return pipeline;
     }
 
-    detail::PipelineResult Bindless::CreatePipeline(const GraphicsPipelineDesc& desc)
+    detail::PipelineResult Bindless::CreatePipeline(const detail::RasterPipelineDesc& desc)
     {
-        constexpr auto operation = "create graphics pipeline";
-        if (!m_Owner.shaderDrawParameters)
+        const bool mesh = desc.geometry.stage == ShaderStage::Mesh;
+        const auto operation = mesh ? "create mesh pipeline" : "create graphics pipeline";
+        if (!mesh && !m_Owner.shaderDrawParameters)
         {
             return detail::UsageError(operation, "shaderDrawParameters is not enabled");
         }
@@ -150,8 +151,8 @@ namespace origo::rhi::vulkan
                 return detail::UsageError(operation, "D32 depth attachments are unsupported");
             }
         }
-        Module vertex(m_Owner.device);
-        if (auto error = vertex.Create(desc.vertex))
+        Module geometry(m_Owner.device);
+        if (auto error = geometry.Create(desc.geometry))
         {
             return std::move(*error);
         }
@@ -161,7 +162,8 @@ namespace origo::rhi::vulkan
             return std::move(*error);
         }
         const VkPipelineShaderStageCreateInfo stages[]{
-            vertex.Stage(VK_SHADER_STAGE_VERTEX_BIT), fragment.Stage(VK_SHADER_STAGE_FRAGMENT_BIT)};
+            geometry.Stage(mesh ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT),
+            fragment.Stage(VK_SHADER_STAGE_FRAGMENT_BIT)};
         const VkPipelineRenderingCreateInfo rendering{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
             .colorAttachmentCount = 1,
@@ -215,8 +217,8 @@ namespace origo::rhi::vulkan
             .pNext = &rendering,
             .stageCount = 2,
             .pStages = stages,
-            .pVertexInputState = &input,
-            .pInputAssemblyState = &assembly,
+            .pVertexInputState = mesh ? nullptr : &input,
+            .pInputAssemblyState = mesh ? nullptr : &assembly,
             .pViewportState = &viewport,
             .pRasterizationState = &raster,
             .pMultisampleState = &samples,
@@ -229,7 +231,7 @@ namespace origo::rhi::vulkan
                                                       nullptr, &pipeline->pipeline);
         if (result != VK_SUCCESS)
         {
-            return Error("vkCreateGraphicsPipelines", vertex.name.c_str(), result);
+            return Error("vkCreateGraphicsPipelines", geometry.name.c_str(), result);
         }
         return pipeline;
     }

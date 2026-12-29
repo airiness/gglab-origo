@@ -239,6 +239,7 @@ namespace origo::rhi
             auto& gpu = fresh[index];
             std::vector<std::string> reasons;
             CheckGraphicsCapabilities(gpu, reasons);
+            std::optional<MeshShaderLimits> meshLimits;
             auto graphicsFamily = gpu.graphicsQueueFamilyIndex;
             if (request && gpu.apiVersion >= VK_API_VERSION_1_4)
             {
@@ -247,6 +248,7 @@ namespace origo::rhi
                 {
                     return std::move(*error);
                 }
+                meshLimits = std::get<BindlessInfo>(support).meshShader;
                 graphicsFamily = FindGraphicsComputeQueue(gpu.handle);
                 if (!graphicsFamily)
                 {
@@ -279,7 +281,7 @@ namespace origo::rhi
                 vulkan::AddSwapchainRetirementDetail(gpu.info, presentFenceExtension);
             }
 #endif
-            candidates.push_back({{}, gpu.info, std::move(reasons)});
+            candidates.push_back({{}, gpu.info, std::move(reasons), meshLimits});
         }
         adapters = std::move(fresh);
         return candidates;
@@ -374,6 +376,15 @@ namespace origo::rhi
         if (bindlessInfo)
         {
             deviceExtensions.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+        }
+        VkPhysicalDeviceMeshShaderFeaturesEXT mesh{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+        if (bindlessInfo && bindlessInfo->meshShader)
+        {
+            deviceExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+            mesh.meshShader = VK_TRUE;
+            mesh.pNext = additionalFeatures;
+            additionalFeatures = &mesh;
         }
         auto created =
             CreateGraphicsDevice(gpu, queue.familyIndex, deviceExtensions, additionalFeatures,

@@ -482,6 +482,10 @@ namespace origo::rhi::fake
                                  512,
                                  128 * 1024}
             {
+                if (request.meshShader)
+                {
+                    info.meshShader = gpu.meshShader;
+                }
                 ++gpu.live.bindless;
             }
 
@@ -500,7 +504,7 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
-            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override
+            detail::PipelineResult CreatePipeline(const detail::RasterPipelineDesc& desc) override
             {
                 return AllocatePipeline(desc.colorBlend);
             }
@@ -1224,6 +1228,10 @@ namespace origo::rhi::fake
             {
                 static_cast<void>(gpu.Record(Operation::CheckBindless));
                 std::vector<std::string> reasons;
+                if (request.meshShader && !gpu.meshShader)
+                {
+                    reasons.emplace_back("mesh shaders unavailable");
+                }
                 if (!gpu.supportsBindless)
                 {
                     reasons.emplace_back("bindless feature is unavailable");
@@ -1242,7 +1250,11 @@ namespace origo::rhi::fake
             std::variant<std::vector<AdapterCandidate>, RhiError>
             EnumerateBindless(const detail::SurfaceBackend*, const BindlessDesc& request) override
             {
-                return std::vector{AdapterCandidate{{}, DescribeAdapter(), CheckBindless(request)}};
+                return std::vector{
+                    AdapterCandidate{{},
+                                     DescribeAdapter(),
+                                     CheckBindless(request),
+                                     request.meshShader ? gpu.meshShader : std::nullopt}};
             }
 
             std::variant<detail::CreatedDevice, AdapterRejection, RhiError>

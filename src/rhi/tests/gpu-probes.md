@@ -77,6 +77,36 @@ handles must reject new work. Expect one native destruction per pipeline after
 completion. [Shader tests](../../shader/tests/README.md#compute-readback) cover
 both `WriteBuffer` variants without a gate.
 
+### Create mesh pipelines on a specific adapter
+
+Use the bindless test build above. Supply a trusted single-variant mesh + fragment
+container built with the matching shader compiler, bindless strategy and target.
+Select only the mesh and fragment entries in its manifest. Pin the device by
+UUID or LUID using the [adapter selection instructions](README.md#select-an-adapter).
+
+~~~powershell
+$probe = "$bin/origo-rhi-bindless-$backend-device.exe"
+$stages = "$build/src/rhi/tests/bindless/DeviceShaders/$config/BindlessProbe/PipelineStages.orsc"
+$mesh = Read-Host "Path to the mesh program (.orsc)"
+& $probe $stages --mesh-pipeline $mesh --adapter $adapter
+if ($LASTEXITCODE) { throw "Mesh pipeline check did not pass" }
+~~~
+
+Run with validation, then with the test layers disabled. The probe first requests
+excessive sampler capacity with and without `BindlessDesc::meshShader`. Both
+queries must reject the same adapter for the same reasons. Only the mesh query
+must report its confirmed mesh limits. The probe restores the sampler count,
+compares all mesh limits and creates two offscreen devices on that adapter.
+The first omits the request and must reject mesh creation. Both must create
+vertex and compute pipelines. The second must reject incompatible stages and
+excessive group and output sizes, then create and release two mesh pipelines.
+This checks pipeline creation only. No mesh work is submitted.
+
+Use `origo-rhi-contract-pipeline-mesh` for the independent CPU cases. For
+combined presentation coverage, separately verify the surface queue,
+swapchain retirement features, mutable descriptors and mesh support on the
+same logical device. The offscreen probe does not exercise that combination.
+
 ### Select a probe by device name
 
 `origo-rhi-bindless-shaders` compiles one manifest for the enabled profiles.

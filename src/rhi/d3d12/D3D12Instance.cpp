@@ -147,16 +147,18 @@ namespace origo::rhi
         for (auto& adapter : fresh)
         {
             std::vector<std::string> reasons;
+            std::optional<MeshShaderLimits> meshLimits;
             if (adapter.software)
             {
                 reasons.emplace_back("software adapter");
             }
-            else if (auto error = d3d12::ProbeAdapter(*devices.Get(), adapter, surface != nullptr,
-                                                      reasons, factoryFlags != 0, request))
+            else if (auto error =
+                         d3d12::ProbeAdapter(*devices.Get(), adapter, surface != nullptr, reasons,
+                                             factoryFlags != 0, request, meshLimits))
             {
                 return std::move(*error);
             }
-            candidates.push_back({{}, adapter.info, std::move(reasons)});
+            candidates.push_back({{}, adapter.info, std::move(reasons), meshLimits});
         }
         adapters = std::move(fresh);
         return candidates;

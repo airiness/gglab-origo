@@ -156,6 +156,17 @@ namespace origo::rhi::detail
         std::array<uint32_t, 3> groupCount;
     };
 
+    // Vertex and mesh pipelines share the fragment, attachment and fixed-function state.
+    struct RasterPipelineDesc
+    {
+        const PipelineShader& geometry;
+        const PipelineShader& fragment;
+        TextureFormat colorFormat;
+        CullMode cullMode;
+        std::optional<TextureFormat> depthFormat;
+        ColorBlendMode colorBlend;
+    };
+
     struct BindlessBackend
     {
         using WriteResult = std::variant<std::unique_ptr<DescriptorBackend>, RhiError>;
@@ -163,7 +174,7 @@ namespace origo::rhi::detail
         virtual ~BindlessBackend() = default;
         virtual BindlessInfo GetInfo() const = 0;
         virtual PipelineResult CreatePipeline(const ComputePipelineDesc& desc) = 0;
-        virtual PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) = 0;
+        virtual PipelineResult CreatePipeline(const RasterPipelineDesc& desc) = 0;
         // A successful slot write can carry a native view or sampler that must outlive its use.
         virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture, uint32_t mip) = 0;
         virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,

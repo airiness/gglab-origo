@@ -182,7 +182,8 @@ namespace origo::rhi
     std::optional<RhiError> d3d12::ProbeAdapter(ID3D12DeviceFactory& devices, Adapter& adapter,
                                                 [[maybe_unused]] bool presentation,
                                                 std::vector<std::string>& reasons, bool debugLayer,
-                                                const BindlessDesc* request)
+                                                const BindlessDesc* request,
+                                                std::optional<MeshShaderLimits>& meshLimits)
     {
         auto& info = adapter.info;
         ComPtr<ID3D12Device> device;
@@ -243,7 +244,7 @@ namespace origo::rhi
         }
         if (request)
         {
-            if (auto error = CheckBindless(*device.Get(), *request, reasons))
+            if (auto error = CheckBindless(*device.Get(), *request, reasons, &meshLimits))
             {
                 return error;
             }

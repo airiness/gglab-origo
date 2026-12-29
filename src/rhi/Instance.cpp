@@ -28,7 +28,8 @@ namespace origo::rhi
 
         bool MatchesBindlessRequest(const BindlessInfo& info, const BindlessDesc& request)
         {
-            return info.resourceCapacity == request.resourceCapacity &&
+            return info.meshShader.has_value() == request.meshShader &&
+                   info.resourceCapacity == request.resourceCapacity &&
                    info.samplerCapacity == request.samplerCapacity &&
                    (info.strategy == BindlessStrategy::VulkanMutableV1 ||
                     info.strategy == BindlessStrategy::D3d12DirectV1) &&

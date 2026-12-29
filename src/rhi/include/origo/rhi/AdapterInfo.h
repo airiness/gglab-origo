@@ -77,11 +77,24 @@ namespace origo::rhi
         uint32_t m_Index = 0;
     };
 
+    // Per workgroup, for mesh shaders without an amplification or task stage.
+    struct MeshShaderLimits
+    {
+        std::array<uint32_t, 3> localSize;
+        uint32_t invocations;
+        uint32_t outputVertices;
+        uint32_t outputPrimitives;
+        uint32_t outputMemoryBytes;
+        uint32_t sharedMemoryBytes;
+    };
+
     struct AdapterCandidate
     {
         AdapterId id;
         AdapterInfo adapter;
         std::vector<std::string> rejectionReasons;
+        // Reported only when the query requested mesh shaders and the adapter supports them.
+        std::optional<MeshShaderLimits> meshShader = {};
     };
 
 }

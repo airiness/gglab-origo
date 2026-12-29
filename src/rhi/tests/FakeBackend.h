@@ -208,6 +208,7 @@ namespace origo::rhi::fake
         // Called after a native disposition is known, before the shared queue sees the result.
         void (*afterSubmit)() = nullptr;
         bool supportsBindless = true;
+        std::optional<MeshShaderLimits> meshShader;
         BindlessDesc bindlessLimits;
         uint64_t maxStorageRangeBytes = 64 * 1024;
         uint64_t maxBufferSize = uint64_t{1} << 28;

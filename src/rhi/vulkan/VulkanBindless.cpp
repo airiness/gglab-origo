@@ -18,9 +18,11 @@ namespace origo::rhi::vulkan
         namespace abi = shader::bindless;
         constexpr VkShaderStageFlags kBindlessStages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        constexpr VkPushConstantRange kPushRange{.stageFlags = kBindlessStages,
-                                                 .offset = abi::kVulkanPushOffsetBytes,
-                                                 .size = abi::kPushDataSizeBytes};
+        VkShaderStageFlags BindlessStages(bool mesh)
+        {
+            return mesh ? kBindlessStages | VK_SHADER_STAGE_MESH_BIT_EXT : kBindlessStages;
+        }
+
         constexpr std::array kMutableTypes{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
         constexpr VkFormat kSampledFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -34,12 +36,12 @@ namespace origo::rhi::vulkan
 
         LayoutShape DescribeLayouts(const BindlessDesc& desc)
         {
-            return {
-                {abi::kVulkanSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER, desc.samplerCapacity,
-                 kBindlessStages},
-                {abi::kVulkanResourceBinding, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, desc.resourceCapacity,
-                 kBindlessStages},
-                {abi::kVulkanPassBinding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kBindlessStages}};
+            const auto stages = BindlessStages(desc.meshShader);
+            return {{abi::kVulkanSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER, desc.samplerCapacity,
+                     stages},
+                    {abi::kVulkanResourceBinding, VK_DESCRIPTOR_TYPE_MUTABLE_EXT,
+                     desc.resourceCapacity, stages},
+                    {abi::kVulkanPassBinding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stages}};
         }
 
         template <typename Features> struct RequiredFeature
@@ -187,7 +189,8 @@ namespace origo::rhi::vulkan
         CheckLimit(abi::kVulkanSetCount, limits.maxBoundDescriptorSets, "maxBoundDescriptorSets",
                    reasons);
         CheckLimit(constants, maxPushDescriptors, "maxPushDescriptors", reasons);
-        CheckLimit(kPushRange.size, limits.maxPushConstantsSize, "maxPushConstantsSize", reasons);
+        CheckLimit(abi::kPushDataSizeBytes, limits.maxPushConstantsSize, "maxPushConstantsSize",
+                   reasons);
         CheckLimit(detail::kPassConstantRangeGranularityBytes, limits.maxUniformBufferRange,
                    "maxUniformBufferRange", reasons);
         CheckLimit(sizeof(uint32_t), limits.maxStorageBufferRange, "maxStorageBufferRange",
@@ -219,7 +222,21 @@ namespace origo::rhi::vulkan
                                 }),
             VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME, reasons);
 
+        const bool queryMesh =
+            request.meshShader &&
+            std::ranges::any_of(extensions,
+                                [](const VkExtensionProperties& extension)
+                                {
+                                    return std::string_view(extension.extensionName) ==
+                                           VK_EXT_MESH_SHADER_EXTENSION_NAME;
+                                });
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
         BindlessFeatures additional;
+        if (queryMesh)
+        {
+            additional.mutableType.pNext = &meshFeatures;
+        }
         additional.features14.pNext = &additional.mutableType;
         VkPhysicalDeviceVulkan12Features indexing{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -239,6 +256,14 @@ namespace origo::rhi::vulkan
         RecordMissingFeature(additional.mutableType.mutableDescriptorType, "mutableDescriptorType",
                              reasons);
 
+        if (request.meshShader)
+        {
+            RecordMissingFeature(queryMesh, VK_EXT_MESH_SHADER_EXTENSION_NAME, reasons);
+            if (queryMesh)
+            {
+                RecordMissingFeature(meshFeatures.meshShader, "meshShader", reasons);
+            }
+        }
         VkFormatProperties format{};
         vkGetPhysicalDeviceFormatProperties(gpu, kSampledFormat, &format);
         constexpr auto required =
@@ -250,17 +275,32 @@ namespace origo::rhi::vulkan
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES};
         VkPhysicalDeviceVulkan12Properties limits12{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
+        if (meshFeatures.meshShader)
+        {
+            push.pNext = &mesh;
+        }
         limits12.pNext = &push;
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         properties.pNext = &limits12;
         vkGetPhysicalDeviceProperties2(gpu, &properties);
         const auto& limits = properties.properties.limits;
         CheckBindlessLayoutLimits(request, limits, limits12, push.maxPushDescriptors, reasons);
-        return BindlessInfo{
-            BindlessStrategy::VulkanMutableV1, request.resourceCapacity,
-            request.samplerCapacity,           limits.minStorageBufferOffsetAlignment,
-            limits.maxStorageBufferRange,      limits.minUniformBufferOffsetAlignment,
-            limits.maxUniformBufferRange};
+        BindlessInfo info{BindlessStrategy::VulkanMutableV1, request.resourceCapacity,
+                          request.samplerCapacity,           limits.minStorageBufferOffsetAlignment,
+                          limits.maxStorageBufferRange,      limits.minUniformBufferOffsetAlignment,
+                          limits.maxUniformBufferRange};
+        if (meshFeatures.meshShader)
+        {
+            info.meshShader = MeshShaderLimits{std::to_array(mesh.maxMeshWorkGroupSize),
+                                               mesh.maxMeshWorkGroupInvocations,
+                                               mesh.maxMeshOutputVertices,
+                                               mesh.maxMeshOutputPrimitives,
+                                               mesh.maxMeshOutputMemorySize,
+                                               mesh.maxMeshSharedMemorySize};
+        }
+        return info;
     }
 
     Bindless::Bindless(Device& owner, BindlessInfo info) : m_Owner(owner), m_Info(info)
@@ -291,7 +331,8 @@ namespace origo::rhi::vulkan
             return RhiError{"vkGetDeviceProcAddr",
                             "vkCmdPushDescriptorSet unavailable on the enabled device"};
         }
-        const auto layout = DescribeLayouts({m_Info.resourceCapacity, m_Info.samplerCapacity});
+        const auto layout = DescribeLayouts(
+            {m_Info.resourceCapacity, m_Info.samplerCapacity, m_Info.meshShader.has_value()});
         const std::array globalBindings{layout.sampler, layout.resource};
         const VkMutableDescriptorTypeListEXT types[]{
             {}, {static_cast<uint32_t>(kMutableTypes.size()), kMutableTypes.data()}};
@@ -341,12 +382,15 @@ namespace origo::rhi::vulkan
             }
             m_SetLayouts[index] = native;
         }
+        const VkPushConstantRange pushRange{.stageFlags = layout.pass.stageFlags,
+                                            .offset = abi::kVulkanPushOffsetBytes,
+                                            .size = abi::kPushDataSizeBytes};
         const VkPipelineLayoutCreateInfo pipeline{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .setLayoutCount = static_cast<uint32_t>(m_SetLayouts.size()),
             .pSetLayouts = m_SetLayouts.data(),
             .pushConstantRangeCount = 1,
-            .pPushConstantRanges = &kPushRange};
+            .pPushConstantRanges = &pushRange};
         VkPipelineLayout nativeLayout = VK_NULL_HANDLE;
         auto result = vkCreatePipelineLayout(device, &pipeline, nullptr, &nativeLayout);
         if (result != VK_SUCCESS)
@@ -487,8 +531,9 @@ namespace origo::rhi::vulkan
                                              .pBufferInfo = &buffer};
             m_PushDescriptors(commands, point, m_Layout, abi::kVulkanPassSet, 1, &write);
         }
-        vkCmdPushConstants(commands, m_Layout, kPushRange.stageFlags, kPushRange.offset,
-                           kPushRange.size, bindings.push.data());
+        vkCmdPushConstants(commands, m_Layout, BindlessStages(m_Info.meshShader.has_value()),
+                           abi::kVulkanPushOffsetBytes, abi::kPushDataSizeBytes,
+                           bindings.push.data());
     }
 
     void Bindless::RetainNativeUntilExit()
