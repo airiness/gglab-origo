@@ -4,14 +4,14 @@ origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
     tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp
     tests/consumer/Device.h tests/consumer/Device.cpp tests/consumer/Readback.cpp
     tests/consumer/GraphExecution.cpp tests/consumer/Offscreen.cpp tests/consumer/WindowClear.h
-    tests/consumer/WindowHost.cpp
+    tests/consumer/WindowHost.cpp tests/consumer/WindowOverlay.h tests/consumer/ProgramDigest.h
     tests/consumer/Observations.h tests/consumer/Observations.cpp)
 
 foreach(component IN LISTS origoAppComponents)
-    if(NOT component MATCHES "^(app|app_entry|window_submission|graph_capture|graph_profile|measurement_report|profile_projection)$")
+    if(NOT component MATCHES "^(app|app_entry|app_input|app_imgui|window_submission|graph_capture|graph_profile|measurement_report|profile_projection)$")
         message(FATAL_ERROR "Unknown ORIGO_APP_COMPONENTS entry '${component}'")
     endif()
-    if(component MATCHES "^(graph_|window_submission$)" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
+    if(component MATCHES "^(graph_|app_imgui$|window_submission$)" AND (NOT TARGET origo_rendergraph OR NOT TARGET origo_rhi))
         message(FATAL_ERROR "origo::${component} requires ORIGO_BUILD_RENDERGRAPH and an RHI backend")
     endif()
     if(component MATCHES "^(graph_capture|profile_projection)$" AND NOT ORIGO_BUILD_CAPTURE)
@@ -134,7 +134,7 @@ endif()
 
 set(appUiHeaders include/origo/app/ImGuiSession.h)
 set(appUiSources ImGuiSession.cpp)
-if(NOT ORIGO_BUILD_VIEWER_WINDOW)
+if(NOT "app_input" IN_LIST origoAppComponents)
     origo_exclude_sources(ImGuiInput.cpp include/origo/app/ImGuiInput.h)
     origo_exclude_sources(${appUiHeaders} ${appUiSources})
     return()
@@ -143,10 +143,24 @@ endif()
 add_library(origo_app_input STATIC ImGuiInput.cpp)
 add_library(origo::app_input ALIAS origo_app_input)
 target_sources(origo_app_input PUBLIC FILE_SET HEADERS BASE_DIRS include FILES include/origo/app/ImGuiInput.h)
-target_link_libraries(origo_app_input PUBLIC origo::platform PRIVATE origo::imgui_renderer)
+target_link_libraries(origo_app_input PUBLIC origo::platform origo_imgui)
 origo_set_msvc_options(origo_app_input)
 set_property(TARGET origo_app_input PROPERTY FOLDER "Engine/App")
 origo_source_tree(origo_app_input .)
+origo_verify_interface_headers(origo_app_input)
+
+if(NOT "app_imgui" IN_LIST origoAppComponents)
+    origo_exclude_sources(${appUiHeaders} ${appUiSources})
+    return()
+endif()
+if(NOT ORIGO_BUILD_SHADERC AND NOT ORIGO_SHADERC_EXECUTABLE)
+    message(FATAL_ERROR "origo::app_imgui needs ORIGO_BUILD_SHADERC or ORIGO_SHADERC_EXECUTABLE")
+endif()
+get_property(uiProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
+if((ORIGO_ENABLE_VULKAN AND NOT "spirv_1_6" IN_LIST uiProfiles) OR
+   (ORIGO_ENABLE_D3D12 AND NOT "sm_6_6" IN_LIST uiProfiles))
+    message(FATAL_ERROR "origo::app_imgui needs spirv_1_6 for Vulkan and sm_6_6 for D3D12")
+endif()
 
 add_library(origo_app_imgui STATIC ${appUiSources})
 add_library(origo::app_imgui ALIAS origo_app_imgui)
@@ -155,3 +169,23 @@ origo_set_msvc_options(origo_app_imgui)
 target_sources(origo_app_imgui PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${appUiHeaders})
 set_property(TARGET origo_app_imgui PROPERTY FOLDER "Engine/App")
 origo_source_tree(origo_app_imgui .)
+origo_verify_interface_headers(origo_app_imgui)
+
+# Independent hosts own their runtime directories. Hub and Viewer share a separate writer.
+function(origo_deploy_imgui target)
+    get_property(root TARGET origo::imgui_renderer PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
+    get_property(program TARGET origo::imgui_renderer PROPERTY ORIGO_IMGUI_PROGRAM)
+    get_property(profiles TARGET origo::shader PROPERTY ORIGO_SHADER_PROFILES)
+    set(directory "${CMAKE_CURRENT_BINARY_DIR}/${target}-imgui/$<CONFIG>")
+    set(manifest "${directory}/ImGuiProgram.h")
+    set(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/DeployImGui.cmake")
+    target_include_directories(${target} PRIVATE "${directory}")
+    add_custom_target(${target}-imgui
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${root}" "-DPROGRAM=${program}" "-DPROFILES=${profiles}"
+            "-DDESTINATION=$<TARGET_FILE_DIR:${target}>" "-DMANIFEST=${manifest}" -P "${script}"
+        BYPRODUCTS "${manifest}"
+        SOURCES "${script}"
+        VERBATIM)
+    add_dependencies(${target}-imgui origo_imgui_renderer-bytecode)
+    add_dependencies(${target} ${target}-imgui)
+endfunction()

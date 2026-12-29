@@ -102,7 +102,7 @@ endif()
 origo_source_tree(origo-independent-graph-tests .)
 origo_graph_cases(origo-independent-graph)
 
-if(NOT TARGET origo_imgui_renderer)
+if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT ORIGO_BUILD_COMPOSITION_TESTS)
     origo_exclude_sources(${compositionSources} CompositionWindow.cpp)
     return()
 endif()

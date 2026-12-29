@@ -1,16 +1,11 @@
 #include "Observations.h"
+#include "ProgramDigest.h"
 
 #include <SceneRasterPrograms.h>
 #include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
 
 #include <filesystem>
-#include <format>
-
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <bcrypt.h>
 
 namespace consumer
 {
@@ -18,23 +13,6 @@ namespace consumer
 
     namespace
     {
-        std::string Digest(std::vector<std::byte>& bytes)
-        {
-            std::array<UCHAR, 32> hash{};
-            Require(bytes.size() <= ULONG_MAX &&
-                        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
-                                   reinterpret_cast<PUCHAR>(bytes.data()),
-                                   static_cast<ULONG>(bytes.size()), hash.data(),
-                                   static_cast<ULONG>(hash.size())) == 0,
-                    "Cannot verify scene program");
-            std::string result;
-            for (auto value : hash)
-            {
-                result += std::format("{:02x}", value);
-            }
-            return result;
-        }
-
         auto LoadPrograms(rhi::BindlessStrategy strategy)
         {
             // Maximum extended-length Windows path including the terminator.

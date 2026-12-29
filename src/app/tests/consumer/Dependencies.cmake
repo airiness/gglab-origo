@@ -23,7 +23,7 @@ endif()
 set(components core shader math rhi rendergraph render render_session profiling_api profiling
         platform platform_process platform_file_version app_pacing app window_submission app_imgui app_input app_entry
         graph_profile measurement_report capture capture_io graph_capture profile_projection
-        imgui_renderer viewer "${component}")
+        imgui_renderer graph_inspector profile_inspection profiler_panel viewer "${component}")
 list(REMOVE_DUPLICATES components)
 foreach(name IN LISTS components)
     set(target "origo::${name}")
@@ -31,7 +31,7 @@ foreach(name IN LISTS components)
         file(APPEND "${report}" "\n[${target}]\n")
         foreach(property IN ITEMS INTERFACE_HEADER_SETS HEADER_SET INTERFACE_INCLUDE_DIRECTORIES
                 INTERFACE_LINK_LIBRARIES LINK_LIBRARIES ORIGO_SHADER_PROFILES
-                ORIGO_SHADERC_COMMAND ORIGO_SHADER_DEPLOY_DIRECTORY ORIGO_SCENE_RASTER_PROGRAMS)
+                ORIGO_SHADERC_COMMAND ORIGO_SHADER_DEPLOY_DIRECTORY ORIGO_SCENE_RASTER_PROGRAMS ORIGO_IMGUI_PROGRAM)
             get_property(value TARGET "${target}" PROPERTY "${property}")
             if(value)
                 file(APPEND "${report}" "${property}=${value}\n")

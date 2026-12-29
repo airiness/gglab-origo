@@ -4,7 +4,9 @@
 #include <origo/rhi/Instance.h>
 #include <origo/rhi/Swapchain.h>
 
-#if defined(ORIGO_CONSUMER_WINDOW_GRAPH)
+#if defined(ORIGO_CONSUMER_WINDOW_UI)
+#include "WindowOverlay.h"
+#elif defined(ORIGO_CONSUMER_WINDOW_GRAPH)
 #include "WindowClear.h"
 #endif
 
@@ -57,9 +59,30 @@ namespace
         }
     }
 
-    // Do not unwind through a list or image whose return cannot be confirmed.
-    [[noreturn]] void StopPending(const char* message)
+    void ReportFailure(const char* operation, const std::exception_ptr& failure)
     {
+        try
+        {
+            std::rethrow_exception(failure);
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << operation << " failed: " << error.what() << '\n';
+        }
+        catch (...)
+        {
+            std::cerr << operation << " failed with an unknown exception\n";
+        }
+    }
+
+    // Do not unwind through a list or image whose return cannot be confirmed.
+    [[noreturn]] void StopPending(const char* message, const std::exception_ptr& failure = {})
+    {
+        if (failure)
+        {
+            ReportFailure("Window output", failure);
+            std::cerr << "Cleanup failed: ";
+        }
         std::cerr << message << std::endl;
         std::_Exit(EXIT_FAILURE);
     }
@@ -99,7 +122,8 @@ namespace
     }
 
 #if defined(ORIGO_CONSUMER_WINDOW_GRAPH)
-    std::optional<rhi::PresentStatus> Settle(app::WindowSubmission& output)
+    std::optional<rhi::PresentStatus> Settle(app::WindowSubmission& output,
+                                             const std::exception_ptr& failure = {})
     {
         const auto deadline = Clock::now() + kTimeout;
         while (output.IsPending())
@@ -110,7 +134,7 @@ namespace
             }
             if (Clock::now() >= deadline && output.IsPending())
             {
-                StopPending("Window transaction still pending");
+                StopPending("Window transaction still pending", failure);
             }
             std::this_thread::yield();
         }
@@ -139,22 +163,6 @@ namespace
         throw std::runtime_error("Expected a close request");
     }
 #else
-    void ReportClearFailure(const std::exception_ptr& failure)
-    {
-        try
-        {
-            std::rethrow_exception(failure);
-        }
-        catch (const std::exception& error)
-        {
-            std::cerr << "Clear failed: " << error.what() << '\n';
-        }
-        catch (...)
-        {
-            std::cerr << "Clear failed with an unknown exception\n";
-        }
-    }
-
     rhi::PresentStatus PresentImage(rhi::Swapchain& chain, rhi::PresentableImage image,
                                     const std::exception_ptr& clearFailure = {})
     {
@@ -169,7 +177,7 @@ namespace
                 {
                     if (clearFailure)
                     {
-                        ReportClearFailure(clearFailure);
+                        ReportFailure("Clear", clearFailure);
                     }
                     StopPending("Present still pending");
                 }
@@ -244,7 +252,7 @@ namespace
                     {
                         if (Clock::now() >= deadline)
                         {
-                            ReportClearFailure(failure);
+                            ReportFailure("Clear", failure);
                             StopPending("Return still pending");
                         }
                         commands.emplace(std::move(rejected->list));
@@ -253,7 +261,7 @@ namespace
                     }
                     if (const auto* error = std::get_if<rhi::RhiError>(&result))
                     {
-                        ReportClearFailure(failure);
+                        ReportFailure("Clear", failure);
                         StopPending(error->message.c_str());
                     }
                     if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
@@ -265,7 +273,7 @@ namespace
             }
             catch (...)
             {
-                ReportClearFailure(failure);
+                ReportFailure("Clear", failure);
                 throw;
             }
             throw;
@@ -277,6 +285,10 @@ namespace
     {
         auto& queue = device.GetGraphicsQueue();
         app::FramePacer pacer({});
+#if defined(ORIGO_CONSUMER_WINDOW_UI)
+        auto session = consumer::StartOverlay(device);
+        bool selected = false;
+#endif
         bool dirty = true, rebuild = false, paused = false, red = false;
 #if defined(ORIGO_CONSUMER_WINDOW_GRAPH)
         app::WindowSubmission output(device, chain, "External");
@@ -290,6 +302,9 @@ namespace
         {
             for (const auto& event : window.PumpEvents())
             {
+#if defined(ORIGO_CONSUMER_WINDOW_UI)
+                app::FeedImGuiInput(ImGui::GetIO(), event);
+#endif
                 if (Closing(event))
                 {
                     return;
@@ -365,7 +380,11 @@ namespace
             pacer.OnFrameStarted(now);
             const auto color = red ? kRed : kBlue;
 #if defined(ORIGO_CONSUMER_WINDOW_GRAPH)
+#if defined(ORIGO_CONSUMER_WINDOW_UI)
+            consumer::WindowOverlay overlay;
+#else
             const auto clear = consumer::WindowClear(info, color);
+#endif
             if (output.Acquire())
             {
                 rebuild = output.NeedsRebuild();
@@ -383,7 +402,13 @@ namespace
                     std::cout << "Cancelled first acquisition" << std::endl;
                     continue;
                 }
+#if defined(ORIGO_CONSUMER_WINDOW_UI)
+                const auto frame = overlay.Prepare(*session, info, color, selected);
+                submitted = output.Submit(frame, overlay.imports, overlay.callbacks);
+                overlay.draw.reset();
+#else
                 submitted = output.Submit(clear.first, {}, {});
+#endif
                 if (finish)
                 {
                     AwaitClose(window, queue, *submitted);
@@ -392,17 +417,27 @@ namespace
             }
             catch (...)
             {
+                // A pending transaction may require immediate exit before the outer handler runs.
+                const auto failure = std::current_exception();
                 try
                 {
-                    Settle(output);
+                    Settle(output, failure);
                 }
                 catch (const std::exception& error)
                 {
                     if (output.IsPending())
                     {
-                        StopPending(error.what());
+                        StopPending(error.what(), failure);
                     }
                     std::cerr << "Cleanup failed: " << error.what() << '\n';
+                }
+                catch (...)
+                {
+                    if (output.IsPending())
+                    {
+                        StopPending("unknown exception", failure);
+                    }
+                    std::cerr << "Cleanup failed with an unknown exception\n";
                 }
                 throw;
             }
@@ -472,10 +507,15 @@ try
     app::Window window({L"OrigoExternalWindow", L"Window clear", {640, 360}, true});
     auto instance = Take(rhi::Instance::Create({kBackend, true}));
     auto surface = Take(window.CreateSurface(instance));
-    auto selection = rhi::SelectAdapters(Take(instance.EnumerateAdapters({&surface})), request);
+    std::optional<rhi::BindlessDesc> bindings;
+#if defined(ORIGO_CONSUMER_WINDOW_UI)
+    bindings = consumer::kUiBindings;
+#endif
+    auto selection =
+        rhi::SelectAdapters(Take(instance.EnumerateAdapters({&surface, bindings})), request);
     auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
         selection, "window clear", [&](const rhi::AdapterId& id)
-        { return instance.CreateDevice(id, {.presentation = &surface}); }));
+        { return instance.CreateDevice(id, {.presentation = &surface, .bindless = bindings}); }));
     WithShutdown(
         device,
         [&]

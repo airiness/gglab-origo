@@ -2,7 +2,7 @@
 
 import unittest
 
-from src.app.tests.graphs.run_window import check_pixels, verify
+from src.app.tests.graphs.run_window import PANEL, TEXT, check_overlay, check_pixels, verify
 
 
 class WindowChecks(unittest.TestCase):
@@ -17,6 +17,30 @@ class WindowChecks(unittest.TestCase):
         blue[-1]["rgb"] = [0, 0, 254]
         with self.assertRaisesRegex(ValueError, "Expected blue"):
             check_pixels(blue, "blue")
+
+    def test_overlay_needs_input_and_text(self):
+        green = [{"client": p, "rgb": [0, 255, 0]} for p in PANEL]
+        black = [{"client": p, "rgb": [0, 0, 0]} for p in TEXT]
+        white = [{"client": p, "rgb": [255, 255, 255]} for p in TEXT]
+        for missing in (None, green, green + black, green + white):
+            with self.assertRaises(ValueError):
+                check_overlay(missing, "blue")
+        visible = green + [white[i] if i < 20 and i % 2 == 0 else sample
+                           for i, sample in enumerate(black)]
+        check_overlay(visible, "blue")
+        red = [{"client": p, "rgb": [255, 0, 0]} for p in TEXT]
+        for case, invalid in (
+                ("red background", green + white[:10] + red[10:]),
+                ("repeated coordinate", visible[:-1] + [visible[-2]]),
+                ("swapped coordinates", visible[:-2] + visible[-2:][::-1]),
+                ("solid stroke", green + white[:10] + black[10:]),
+                ("gray background", visible[:-1] + [dict(visible[-1], rgb=[64, 64, 64])]),
+                ("too few bright points", green + black[:1] + visible[len(PANEL) + 1:])):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check_overlay(invalid, "blue")
+        check_overlay(visible, "blue")
+        with self.assertRaisesRegex(ValueError, "Expected UI marker"):
+            check_overlay(visible, "red")
 
     def test_completion_does_not_prove_retirement(self):
         log = """Selected adapter: Test (luid:0000000000000001)

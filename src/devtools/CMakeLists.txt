@@ -1,4 +1,8 @@
-if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
+set(inspectors OFF)
+if(ORIGO_BUILD_VIEWER_WINDOW OR (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS))
+    set(inspectors ON)
+endif()
+if((ORIGO_BUILD_VIEWER OR inspectors) AND TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
     add_library(origo_profile_inspection STATIC ProfileInspection.cpp)
     add_library(origo::profile_inspection ALIAS origo_profile_inspection)
     target_sources(origo_profile_inspection PUBLIC FILE_SET HEADERS BASE_DIRS include
@@ -28,27 +32,52 @@ endif()
 set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp MeasurementPanel.cpp
     ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp ProfilePass.cpp ProfileGraph.cpp)
 set(panelHeader include/origo/devtools/ProfilerPanel.h include/origo/devtools/MeasurementPanel.h)
-if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT (origoGraphChecks AND ORIGO_BUILD_COMPOSITION_TESTS))
-    origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp tests/HistoryReads.h
-        tests/ProfilerDetailsTests.cpp)
-    origo_exclude_sources(GraphInspector.cpp ImGuiRenderer.cpp shaders/ImGuiAbi.h
-        include/origo/devtools/GraphInspector.h include/origo/devtools/ImGuiInput.h
-        include/origo/devtools/ImGuiRenderer.h tests/GraphInspectorTests.cpp)
-    return()
+if(inspectors OR "app_input" IN_LIST origoAppComponents)
+    include(FetchContent)
+    FetchContent_Declare(origo_imgui
+        URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
+        URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb)
+    FetchContent_MakeAvailable(origo_imgui)
+    add_library(origo_imgui STATIC
+        "${origo_imgui_SOURCE_DIR}/imgui.cpp"
+        "${origo_imgui_SOURCE_DIR}/imgui_draw.cpp"
+        "${origo_imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${origo_imgui_SOURCE_DIR}/imgui_widgets.cpp")
+    target_include_directories(origo_imgui SYSTEM PUBLIC "${origo_imgui_SOURCE_DIR}")
+    set_property(TARGET origo_imgui PROPERTY FOLDER "ThirdParty")
+    target_sources(origo_imgui PUBLIC FILE_SET HEADERS BASE_DIRS include
+        FILES include/origo/devtools/ImGuiInput.h)
+    origo_source_tree(origo_imgui .)
+else()
+    origo_exclude_sources(include/origo/devtools/ImGuiInput.h)
 endif()
 
-include(FetchContent)
-FetchContent_Declare(origo_imgui
-    URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
-    URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb)
-FetchContent_MakeAvailable(origo_imgui)
-add_library(origo_imgui STATIC
-    "${origo_imgui_SOURCE_DIR}/imgui.cpp"
-    "${origo_imgui_SOURCE_DIR}/imgui_draw.cpp"
-    "${origo_imgui_SOURCE_DIR}/imgui_tables.cpp"
-    "${origo_imgui_SOURCE_DIR}/imgui_widgets.cpp")
-target_include_directories(origo_imgui SYSTEM PUBLIC "${origo_imgui_SOURCE_DIR}")
-set_property(TARGET origo_imgui PROPERTY FOLDER "ThirdParty")
+if(inspectors OR "app_imgui" IN_LIST origoAppComponents)
+    add_library(origo_imgui_renderer STATIC)
+    add_library(origo::imgui_renderer ALIAS origo_imgui_renderer)
+    target_link_libraries(origo_imgui_renderer PUBLIC origo::rendergraph origo_imgui
+        PRIVATE origo::shader)
+    origo_set_msvc_options(origo_imgui_renderer)
+    target_sources(origo_imgui_renderer PRIVATE ImGuiRenderer.cpp shaders/ImGuiAbi.h)
+    target_sources(origo_imgui_renderer PUBLIC
+        FILE_SET HEADERS BASE_DIRS include
+        FILES include/origo/devtools/ImGuiRenderer.h)
+    origo_add_shaders(origo_imgui_renderer MANIFEST shaders/programs.json
+        DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
+    set_property(TARGET origo_imgui_renderer PROPERTY ORIGO_IMGUI_PROGRAM "DevtoolsOverlay/ImGui.orsc")
+    origo_source_tree(origo_imgui_renderer .)
+    origo_verify_interface_headers(origo_imgui_renderer)
+    set_property(TARGET origo_imgui_renderer PROPERTY FOLDER "Engine/DevTools")
+else()
+    origo_exclude_sources(ImGuiRenderer.cpp shaders/ImGuiAbi.h include/origo/devtools/ImGuiRenderer.h)
+endif()
+
+if(NOT inspectors)
+    origo_exclude_sources(${panelSources} ${panelHeader} tests/ProfilerPanelTests.cpp tests/HistoryReads.h
+        tests/ProfilerDetailsTests.cpp GraphInspector.cpp include/origo/devtools/GraphInspector.h
+        tests/GraphInspectorTests.cpp)
+    return()
+endif()
 
 if(TARGET origo_profile_inspection)
     add_library(origo_profiler_panel STATIC ${panelSources})
@@ -92,20 +121,7 @@ target_sources(origo_graph_inspector PRIVATE GraphInspector.cpp)
 target_sources(origo_graph_inspector PUBLIC
     FILE_SET HEADERS BASE_DIRS include FILES include/origo/devtools/GraphInspector.h)
 origo_source_tree(origo_graph_inspector .)
-
-add_library(origo_imgui_renderer STATIC)
-add_library(origo::imgui_renderer ALIAS origo_imgui_renderer)
-target_link_libraries(origo_imgui_renderer PUBLIC origo::rendergraph origo_imgui
-    PRIVATE origo::shader)
-origo_set_msvc_options(origo_imgui_renderer)
-target_sources(origo_imgui_renderer PRIVATE ImGuiRenderer.cpp shaders/ImGuiAbi.h)
-target_sources(origo_imgui_renderer PUBLIC
-    FILE_SET HEADERS BASE_DIRS include
-    FILES include/origo/devtools/ImGuiInput.h include/origo/devtools/ImGuiRenderer.h)
-origo_add_shaders(origo_imgui_renderer MANIFEST shaders/programs.json
-    DEPLOY_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
-origo_source_tree(origo_imgui_renderer .)
-set_property(TARGET origo_graph_inspector origo_imgui_renderer PROPERTY FOLDER "Engine/DevTools")
+set_property(TARGET origo_graph_inspector PROPERTY FOLDER "Engine/DevTools")
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-devtools-graph-inspector-tests tests/GraphInspectorTests.cpp)

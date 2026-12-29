@@ -103,7 +103,8 @@ output. The built-in windowed Viewer selects both components and adds its UI.
 The [external host](consumer/WindowHost.cpp) creates a hidden window and uses
 `Window::CreateSurface` for adapter selection, device creation and FIFO presentation.
 `window_graph` clears through the graph. `window_rhi` records the same colors directly
-without building RenderGraph. Both use the copied client, `$engine` and `$task` from
+without building RenderGraph. `window_ui` draws an interactive marker and text on the
+graph output. All three use the copied client, `$engine` and `$task` from
 [External application](#external-application). Use an unlocked, unobstructed Windows
 desktop and the same adapter LUID for both backends. Install the validation layers
 described in [RHI verification](../../rhi/tests/README.md#validation-evidence).
@@ -114,7 +115,7 @@ Run the entire block in the developer shell. Each attempt installs into a fresh 
     $ErrorActionPreference = 'Stop'
     $adapter = Read-Host 'luid: followed by sixteen hex digits'
     foreach ($backend in 'vulkan','d3d12') {
-        foreach ($mode in 'graph','rhi') {
+        foreach ($mode in 'graph','rhi','ui') {
             $b = "$task/window-$backend-$mode"
             $run = (New-Item -ItemType Directory "$b/$(Get-Date -Format yyyyMMdd-HHmmss-fff)").FullName
             $options = @("-DORIGO_SOURCE_DIR=$engine", "-DBACKEND=$backend", "-DREQUEST=window_$mode",
@@ -136,20 +137,62 @@ Run the entire block in the developer shell. Each attempt installs into a fresh 
 }
 ```
 
-Check the link line and `dependencies.txt`. Neither case needs Viewer, Hub, test libraries,
-ImGui, fonts or shader programs. Only the graph case links the submission and graph
-libraries. The installation contains the executable and, for D3D12, the two Agility
-DLLs under `D3D12/`. The [driver](graphs/run_window.py) lives in the checkout and
+Check the link line and `dependencies.txt`. All three omit Viewer, Hub and test libraries.
+Only the graph and UI cases link the submission and graph libraries. Only the UI case
+links ImGui and installs a shader. Each installation includes the executable and, for
+D3D12, the two Agility DLLs under `D3D12/`. The [driver](graphs/run_window.py) lives in the checkout and
 starts the installed executable from an empty working directory with a system-only PATH.
 
 Inspect `result.json` and `window.log`. At each step the driver checks six visible pixels
 against exact blue or red. Enter changes the color. Two resizes and a minimize/restore
-exercise four generations. The graph case first returns an unused image. Escape then
+exercise four generations. The two graph paths first return an unused image. Escape then
 submits a last clear and waits for the close event before Present. Check the pending
 GPU sample separately from the outstanding presentation, final completion and retirement.
 Use the controlled Viewer and Hub checks for deterministic rejection and retry.
 For negative controls, repeat the app configuration with `-DORIGO_RHI_WINDOW=NONE`
 or `-DEXTRA_HEADER=app/WindowSubmission.h`. Both must fail.
+
+### Window UI deployment
+
+For the UI case request `app_imgui;window_submission` with RenderGraph, a window
+backend and either `ORIGO_BUILD_SHADERC=ON` or a compatible `ORIGO_SHADERC_EXECUTABLE`.
+The example also names the window and input components explicitly. `app_imgui`
+includes the window, input and renderer. Requesting just `app_input` provides the
+Windows event adapter and ImGui without a renderer, shader compiler or output graph.
+The standalone host uses the default font embedded in ImGui. It uploads the atlas
+once, then keeps each draw's buffer lease through submission or confirmed cancellation.
+
+See the [consumer](consumer/CMakeLists.txt) for the complete top-level project.
+Call `origo_deploy_imgui(consumer)` once for the executable. Use a separate runtime
+directory per independent launcher and configuration. Build the executable before
+installing. The helper prepares the target's `ORIGO_IMGUI_PROGRAM` path (declared by
+`origo::imgui_renderer`) relative to the executable and generates a private
+`ImGuiProgram.h` with the path, profiles and SHA-256. Install the program at that
+relative path. Call `origo_deploy_agility_sdk(consumer)` separately for D3D12.
+[WindowOverlay.h](consumer/WindowOverlay.h) reads only the executable's copy.
+The renderer checks both stages against the device. The host checks the exact
+deployed bytes before uploading the atlas. Inspect the three marker samples for
+green before Enter and yellow after it. Separately from the six clear samples,
+the driver checks the ordered text grid on the opaque black panel. Each point
+must show black or a bright white glyph from the default bitmap font. At least
+one row must have a black gap between strokes. Require 10 to 135 bright samples
+out of 273, with equal RGB channels above 200. The exact count may vary.
+
+For deployment checks, repeat the block with Ninja Multi-Config, set
+`-DCMAKE_CONFIGURATION_TYPES=Develop;Release` as one argument and pass matching
+`--config` arguments to build and install. Switch back to Develop, rebuild without
+changes and check that the EXE and program timestamps stay fixed. Move the launch
+copy of the program out of `bin/ui/Develop` and rebuild to restore it. Reconfigure
+with `-DREQUEST=window_graph` and use a fresh install. The active directory switches
+to `bin/Develop` and contains no UI program. Never reuse an install after a failed
+configure, compile or copy.
+
+In separate copies of a good UI install, remove the program, substitute the other
+backend's single-profile file or substitute a different build's valid same-profile
+file with a different digest. Run the EXE directly with the adapter argument from
+a separate directory. Expect a nonzero exit before font upload or window output
+and a diagnostic identifying the missing file, stage or stale container. Restore
+the original file and run the full desktop check again.
 
 ## Window graph submission
 

@@ -59,6 +59,9 @@ origo_check_links(origo_profile_inspection PUBLIC origo_profiling origo_rendergr
 origo_check_links(origo_profiler_panel PUBLIC origo_profile_inspection origo_imgui
     PRIVATE origo_graph_inspector)
 origo_check_links(origo_app_pacing)
+origo_check_links(origo_app_input PUBLIC origo_platform origo_imgui)
+origo_check_links(origo_app_imgui PUBLIC origo_app origo_imgui_renderer origo_app_input)
+origo_check_links(origo_imgui_renderer PUBLIC origo_rendergraph origo_imgui PRIVATE origo_shader)
 origo_check_links(origo_app_entry PUBLIC origo_core)
 origo_check_links(origo_window_submission PUBLIC origo_rendergraph origo_rhi PRIVATE origo_core)
 origo_check_links(origo_app PUBLIC origo_platform origo_rhi origo_app_pacing)

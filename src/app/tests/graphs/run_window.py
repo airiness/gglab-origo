@@ -1,4 +1,4 @@
-"""Check the installed standalone clear on an unobstructed Windows desktop."""
+"""Check the installed standalone window on an unobstructed Windows desktop."""
 
 import argparse
 import json
@@ -21,6 +21,8 @@ from tools.window_checks import check_releases, read_identity, read_log, read_re
 FRAME = re.compile(r"^Completed generation=(?P<generation>\d+) point=(?P<point>\d+) "
                    r"color=(red|blue) present=(.+)$", re.M)
 RGB = {"blue": [0, 0, 255], "red": [255, 0, 0]}
+PANEL = [(36, 36), (44, 48), (52, 60)]
+TEXT = [(x, y) for y in range(41, 54, 2) for x in range(64, 141, 2)]
 TIMEOUT = 30
 
 
@@ -30,7 +32,33 @@ def check_pixels(samples, color):
         require(sample["rgb"] == RGB[color], f"Expected {color} at {sample['client']}, got {sample['rgb']}")
 
 
-def drive(child, log, graph, events):
+def check_overlay(samples, color):
+    require(samples and len(samples) == len(PANEL) + len(TEXT), "Missing or obscured overlay")
+    expected = [0, 255, 0] if color == "blue" else [255, 255, 0]
+    for sample, point in zip(samples, PANEL):
+        require(tuple(sample["client"]) == point and sample["rgb"] == expected,
+                f"Expected UI marker {expected} at {point}, got {sample}")
+    # The default bitmap font draws white on opaque black. Check the ordered grid
+    # and at least one horizontal gap between strokes, independently of the marker.
+    ink = 0
+    previous = None
+    gap = False
+    for index, (sample, point) in enumerate(zip(samples[len(PANEL):], TEXT)):
+        require(tuple(sample["client"]) == point, f"Expected UI text sample at {point}, got {sample}")
+        rgb = sample["rgb"]
+        if rgb == [0, 0, 0]:
+            continue
+        require(len(rgb) == 3 and 200 < min(rgb) == max(rgb) <= 255,
+                f"Expected white text or black background at {point}, got {rgb}")
+        if previous is not None and TEXT[previous][1] == point[1] and index > previous + 1:
+            gap = True
+        previous = index
+        ink += 1
+    require(10 <= ink < len(TEXT) // 2, f"Missing or solid UI text: {ink} bright samples")
+    require(gap, "No black gap between UI text strokes")
+
+
+def drive(child, log, graph, events, ui):
     window = Win32Window(child.pid, "OrigoExternalWindow")
     deadline = time.monotonic() + TIMEOUT
 
@@ -62,7 +90,13 @@ def drive(child, log, graph, events):
             current, point, actual, status = frames[-1]
             if int(current) != generation or actual != color or status not in ("presented", "suboptimal"):
                 return False
-            samples = window.desktop_pixels(((size[0] - 8, size[1] - 8),))
+            extra = [(size[0] - 8, size[1] - 8)]
+            if ui:
+                extra.extend(PANEL + TEXT)
+            samples = window.desktop_pixels(extra)
+            if ui and samples:
+                samples, event["overlay"] = samples[:6], samples[6:]
+                check_overlay(event["overlay"], color)
             event.update(point=int(point), samples=samples)
             check_pixels(samples, color)
             return True
@@ -89,7 +123,7 @@ def drive(child, log, graph, events):
     require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0, "Window host failed")
 
 
-def verify(text, backend, graph, events):
+def verify(text, backend, graph, events, ui=False):
     check_teardown(text)
     config, device, retirement = read_identity(text, backend)
     generations = read_swapchains(text, "FIFO")
@@ -102,7 +136,9 @@ def verify(text, backend, graph, events):
     require(frames[3].end() < text.find("Paused\n") < frames[4].start(), "Unexpected pause")
     released = read_releases(text)
     returns = re.findall(r"^External returned an acquired image at graphics point (\d+)$", text, re.M)
-    require(returns == (["1"] if graph and backend == "vulkan" else []), "Wrong return points")
+    uploads = int(ui)
+    require(text.count("Uploaded default font atlas") == uploads, "Wrong font upload count")
+    require(returns == ([str(uploads + 1)] if graph and backend == "vulkan" else []), "Wrong return points")
     require(text.count("Cancelled first acquisition") == int(graph), "Wrong cancellation count")
     for index, frame in enumerate(frames):
         generation, point, color, status = frame.groups()
@@ -112,7 +148,7 @@ def verify(text, backend, graph, events):
                 and (number == len(generations) or frame.start() < generations[number].start()),
                 "Frame outside the active generation")
         require(int(generation) == event["generation"] and color == event["color"] and
-                int(point) == index + len(returns) + 1 and status in ("presented", "suboptimal"),
+                int(point) == index + uploads + len(returns) + 1 and status in ("presented", "suboptimal"),
                 f"Unexpected output {frames[index]}")
     if graph:
         pending = re.search(r"^Awaiting close point=(\d+) gpuPending=[01]$", text, re.M)
@@ -128,12 +164,13 @@ def verify(text, backend, graph, events):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("program", type=Path)
-    parser.add_argument("--path", choices=("graph", "rhi"), required=True)
+    parser.add_argument("--path", choices=("graph", "rhi", "ui"), required=True)
     parser.add_argument("--backend", choices=("vulkan", "d3d12"), required=True)
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    graph = args.path == "graph"
+    graph = args.path != "rhi"
+    ui = args.path == "ui"
     output = args.output.resolve()
     output.mkdir(parents=True)
     log = output / "window.log"
@@ -148,14 +185,14 @@ def main():
                 command, cwd=output, env=layer_environment(settings), stdout=stream,
                 stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW) as child:
             try:
-                drive(child, log, graph, record["events"])
+                drive(child, log, graph, record["events"], ui)
             finally:
                 if child.poll() is None:
                     child.kill()
                     child.wait()
                 record["exit"] = child.returncode
         text = read_log(log)
-        record.update(verify(text, args.backend, graph, record["events"]))
+        record.update(verify(text, args.backend, graph, record["events"], ui))
         if args.adapter.startswith("luid:"):
             require(f"Device LUID: {args.adapter[5:].lower()}\n" in text, "Unexpected adapter LUID")
         else:
