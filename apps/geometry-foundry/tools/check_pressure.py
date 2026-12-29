@@ -1,0 +1,478 @@
+"""Verify a relocated Two Cubes run against an independently specified plan."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_offscreen import BLUE, GREEN, RED, bits, check, drain_record, key, read
+
+
+# The frozen recipe has two emissions at T1. Rotation channel 5, sample 0,
+# seed/emitter/ordinal zero, emission serials 1 and 2 (53-bit numerators).
+YAW = [math.tau * n / 2**53 for n in (2688133479351102, 3435967894806604)]
+ORIGIN = (-.625, .625)
+FACES = 6
+MAPS = len(ORIGIN) * FACES
+WORLD_ATOL = 1e-5  # metres, including FP32 multiply-add contraction
+# Unit cube, four signed corners per face, +X, -X, +Y, -Y, +Z, -Z.
+CORNERS = ("+-+ +-- ++- +++", "--- --+ -++ -+-", "-++ +++ ++- -+-",
+           "--- +-- +-+ --+", "--+ +-+ +++ -++", "+-- --- -+- ++-")
+POSITIONS = [bits(*(.5 if sign == "+" else -.5 for sign in corner))
+             for face in CORNERS for corner in face.split()]
+INDICES = [4 * i + j for i in range(FACES) for j in (0, 1, 2, 0, 2, 3)]
+FIXED = [[slot, face, 1, 1] for slot in range(2) for face in range(FACES)]
+
+
+def floats(words):
+    return struct.unpack(f"<{len(words)}f", struct.pack(f"<{len(words)}I", *words))
+
+
+def transform(slot):
+    c, s = .5 * math.cos(YAW[slot]), .5 * math.sin(YAW[slot])
+    return bits(c, 0, -s, 0, 0, .5, 0, 0, s, 0, c, 0, ORIGIN[slot], .26, 0, 1)
+
+
+def version(mesh):
+    # A logical content version, scoped by the separate scene binding. Exclude
+    # scene IDs so the immutable source can be compared across fresh Runs.
+    layout = [[start, count, material[1:]] for start, count, material in mesh["sections"]]
+    source = [mesh["positions"], mesh["indices"], mesh["box"], layout]
+    return hashlib.sha256(json.dumps(source, separators=(",", ":")).encode()).hexdigest()
+
+
+def expect(value, expected, at):
+    # JSON booleans and floats can compare equal to Python integers. Compare
+    # typed leaves, including inside lists and count/identity dictionaries.
+    check(type(value) is type(expected), f"{at} expected {type(expected).__name__}")
+    if isinstance(expected, dict):
+        check(value.keys() == expected.keys(), at+" fields")
+        for k, v in expected.items():
+            expect(value[k], v, f"{at}.{k}")
+    elif isinstance(expected, list):
+        check(len(value) == len(expected), at+" length")
+        for i, v in enumerate(expected):
+            expect(value[i], v, f"{at}[{i}]")
+    else:
+        check(value == expected, at)
+
+
+def array(value, at):
+    check(type(value) is list, at+" expected list")
+    return value
+
+
+def uint(value, at, width=32):
+    check(type(value) is int and 0 <= value < 2**width, at+" expected unsigned integer")
+    return value
+
+
+def decimal(value, at):
+    # Snapshot identifiers use canonical decimal strings, unlike replay.json.
+    check(type(value) is str and value.isascii() and value.isdecimal() and
+          len(value) <= 20 and 0 < int(value) < 2**64 and str(int(value)) == value, at)
+    return int(value)
+
+
+def frozen(data):
+    scene = uint(data["scene"], "scene", 64)
+    check(uint(data["run"], "run", 64) > 0 and scene > 0 and data["plan"] == "two-cubes",
+          "run or scene")
+    expect(data["capacity"], [2, MAPS], "capacity")
+    expect(data["groups"], 2, "groups")
+    expect(data["births"], [[1, 1, 0, 1, 0], [1, 2, 0, 2, 0]], "births")
+    expect(data["end"], [1, 2, 0, 0, 2], "frozen world")
+    for k in ("deaths", "rejections"):
+        expect(data.get(k, []), [], k)
+    red, green = [scene, 0, 1], [scene, 1, 1]
+    expect(data["materials"], [dict(id=red, rgba=bits(1, 0, 0, 1)),
+                               dict(id=green, rgba=bits(0, 1, 0, 1))], "palette")
+    meshes = array(data["meshes"], "meshes")
+    check(len(meshes) == 2, "geometry pool")
+    for slot, mesh in enumerate(meshes):
+        expect(mesh["id"], [scene, slot, 1], "geometry identity")
+    mesh = meshes[0]
+    expect(mesh["positions"], POSITIONS, "positions")
+    expect(mesh["indices"], INDICES, "indices")
+    expect(mesh["box"], [bits(*([side]*3)) for side in (-.5, .5)], "bounds")
+    expect(mesh["sections"], [[2*i, 2, red] for i in range(FACES)], "sections")
+    check(len(array(data["edits"], "edits")) == 2, "edit history")
+    for slot, edit in enumerate(data["edits"]):
+        expect(edit, dict(action="create", after=0, revision=5+slot, object=1+slot,
+                          id=[scene, slot, 1], geometry=mesh["id"], transform=transform(slot),
+                          override=green if slot else None), f"cube {slot} binding")
+
+
+def blocks(items, effective):
+    """Validate the original prefix before allowing either reservation order."""
+    check(len(array(items, "list")) == effective, "list length")
+    seen = set()
+    for start in range(0, effective, FACES):
+        slot = uint(items[start][0], f"list[{start}] slot")
+        check(slot in (0, 1) and slot not in seen, f"block at {start}")
+        seen.add(slot)
+        for j in range(min(FACES, effective-start)):
+            expect(items[start+j], FIXED[slot*FACES+j], f"list[{start+j}]")
+    if effective == MAPS:
+        check(sorted(items) == FIXED, "full membership")
+
+
+def consumer(index, item, value, edit, mesh):
+    slot, face, generation, geometry_generation = item
+    at = f"checks[{index}]"
+    check(edit["id"][1:] == [slot, generation] and
+          edit["geometry"][1:] == [0, geometry_generation], at+" binding")
+    first, count, default = mesh["sections"][face]
+    material = edit["override"] if face == 1 and edit["override"] is not None else default
+    indices = mesh["indices"][3*first:3*first+3]
+    local = mesh["positions"][indices[0]] + bits(1)
+    words = array(value["world"], at+" world")
+    check(len(words) == 4, at+" world length")
+    for word in words:
+        uint(word, at+" world")
+    expect(value, dict(status=1, instance=edit["id"][1:], geometry=edit["geometry"][1:],
+                       section=face, map=slot*FACES+face, material=material[1:],
+                       range=[first, count], indices=indices, local=local, world=words),
+           at+" attributes")
+    matrix, point, world = map(floats, (edit["transform"], local, words))
+    check(world[3] == 1 and all(
+        abs(world[r] - sum(matrix[c*4+r]*point[c] for c in range(4))) <= WORLD_ATOL
+        for r in range(3)), at+" transform")
+
+
+def verify_result(data, pub, capacity, detailed):
+    n = pub["sequence"]
+    result = pub["result"]
+    expect(result["run"], data["run"], "Work origin run")
+    expect(result["publication"], [data["scene"], n, pub["revision"], pub["point"]],
+           "Work origin publication")
+    expect(result["detailed"], detailed, "Work inspection")
+    expect(result["culling"], False, "Work culling")
+    expect(result["capacity"], capacity, "Work capacity")
+    expect(result["mapCapacity"], MAPS, "Work map capacity")
+    effective = min(MAPS, capacity)
+    dropped = MAPS - effective
+    expect(result["statistics"], dict(sequence=n, tested=2, passed=2, requested=MAPS,
+           effective=effective, dropped=dropped, overflow=int(dropped > 0), invalidInputs=0,
+           numericFallbacks=0, invalidWorkItems=0), f"view {n} counters")
+    if not detailed:
+        check(not {"list", "checks", "fixed"}.intersection(result), "statistics payload")
+        return None
+    expect(result["fixed"], FIXED, "fixed map")
+    items = array(result["list"], "list")
+    checks = array(result["checks"], "checks")
+    blocks(items, effective)
+    check(len(checks) == effective, "check length")
+    for i, item in enumerate(items):
+        consumer(i, item, checks[i], data["edits"][item[0]], data["meshes"][0])
+    return items
+
+
+def direct(root):
+    # Pixel-centre rays in each cube's unscaled local frame. Skip a narrow
+    # band near silhouettes and face seams where raster snapping can differ.
+    pixels = (root / "color.rgba").read_bytes()
+    width = 64
+    check(len(pixels) == width*width*4, "output extent")
+    colors = set()
+    for y in range(width):
+        for x in range(width):
+            dx, dy = (2*x+1)/width-1, 1-(2*y+1)/width
+            color = BLUE
+            stable = True
+            for slot, angle in enumerate(YAW):
+                c, s = math.cos(angle), math.sin(angle)
+                rays = ((-ORIGIN[slot]*c-2*s, dx*c+s), (0, dy),
+                        (2*c-ORIGIN[slot]*s, dx*s-c))
+                spans = [sorted(((-.25-o)/v, (.25-o)/v)) for o, v in rays]
+                near, second, _ = sorted((p[0] for p in spans), reverse=True)
+                far = min(p[1] for p in spans)
+                if abs(near-far) < .003 or abs(near-second) < .003:
+                    stable = False
+                if near <= far:
+                    green = slot == 1 and near == spans[0][0] and rays[0][1] > 0
+                    color = GREEN if green else RED
+            if stable:
+                start = 4*(width*y+x)
+                check(pixels[start:start+4] == color, f"direct pixel {x},{y}")
+                colors.add(color)
+    check(colors == {RED, GREEN, BLUE}, "direct sample coverage")
+
+
+def execution(pub, detailed, capacity, busy):
+    """Check this plan's complete compute/copy projection, including initialization."""
+    record = pub["execution"]
+    expect(record["point"], pub["point"], "execution point")
+    passes = array(record["passes"], "execution passes")
+    dispatches = {}
+    copies = {}
+    dependencies = {}
+
+    def dispatch(name, *inputs, command=None, groups=1):
+        dispatches[name] = [[command or name, [groups, 1, 1]]]
+        dependencies[name] = inputs
+
+    # Only the first publication initializes storage. The tables are independent.
+    tables = []
+    if pub["sequence"] == 1:
+        for table in ("instances", "geometries", "materials", "material maps"):
+            clear = f"Clear scene table ({table})"
+            scatter = f"Scatter scene table ({table})"
+            dispatch(clear, command="Clear scene table")
+            dispatch(scatter, clear, command="Scatter scene table")
+            tables.append(scatter)
+        # 16 KiB, 16 bytes per clear record, 64 threads per group.
+        dispatch("Clear geometry", groups=16*1024//(16*64))
+        copies["Upload geometry"] = "Clear geometry"
+
+    dispatch("Clear compact work")
+    dispatch("Append work", "Clear compact work", *tables)
+    dispatch("Finalize work", "Append work")
+    diagnostics = "Append work"
+    if detailed:
+        dispatch("Clear fixed work")
+        dispatch("Build fixed work", "Clear fixed work", *tables)
+        if capacity:
+            dispatch("Clear work checks")
+            geometry = ["Upload geometry"] if pub["sequence"] == 1 else []
+            dispatch("Consume work", "Clear work checks", "Append work", "Finalize work",
+                     *geometry)
+            diagnostics = "Consume work"
+
+    # Copies read each resource's final writer. Consuming the list and bucket
+    # does not modify them. Diagnostics change hands only when consumption runs.
+    if not busy:
+        if detailed and capacity:
+            copies["Copy work checks"] = "Consume work"
+            copies["Copy compact work"] = "Append work"
+        if detailed:
+            copies["Copy fixed work"] = "Build fixed work"
+        copies["Copy work counts"] = "Append work"
+        copies["Copy work bucket"] = "Finalize work"
+        copies["Copy work diagnostics"] = diagnostics
+
+    order = {}
+    previous = -1
+    for p in passes:
+        name = p["name"]
+        check(type(name) is str and (name in dispatches or name in copies),
+              f"unexpected pass {name!r}")
+        check(name not in order, f"duplicate pass {name}")
+        index = uint(p["index"], name+" index")
+        check(index > previous, "pass order")
+        previous = order[name] = index
+        expect(p["copy"], name in copies, name+" copy")
+        expect(p["dispatches"], dispatches.get(name, []), name+" dispatches")
+    missing = (dispatches.keys() | copies.keys()) - order.keys()
+    check(not missing, f"Work dispatch or copy coverage: {sorted(missing)}")
+    for name, inputs in dependencies.items():
+        for source in inputs:
+            check(order[source] < order[name], f"{name} before {source}")
+    for name, source in copies.items():
+        check(order[source] < order[name], f"{name} before {source}")
+
+
+def schedule(data, mode, capacity, budget):
+    observed = mode != "plain"
+    detailed = mode == "capture"
+    pair = budget is not None
+    check(mode in ("plain", "statistics", "capture") and data["capture"] is observed and
+          (not pair or detailed), "mode")
+    if observed:
+        check(uint(capacity, "capacity") <= MAPS, "capacity")
+    else:
+        check(capacity is None and "admissions" not in data, "unexpected Work request")
+    purposes = ("first", "second", "recovered") if pair else ("view",)
+    pubs = array(data["publications"], "publications")
+    attempts = array(data["attempts"], "attempts")
+    expect(data["closed"], True, "closed")
+    check(len(pubs) == len(attempts) == len(purposes), "incomplete schedule")
+    points = [uint(p["point"], "publication point", 64) for p in pubs]
+    check(points == sorted(set(points)) and points[0] > 0, "completion order")
+    expect(data["completed"], points, "completion")
+    drains = [drain_record("pair", 2, points[1], 2, 2)] if pair else []
+    drains.append(drain_record("finish", len(pubs), points[-1], 2, len(pubs)))
+    expect(data["drained"], drains, "settlement")
+    out = data["output"]
+    source = 2 if pair else 1
+    check(uint(out["point"], "output point", 64) > points[-1], "output order")
+    check(uint(out["pitch"], "output pitch", 64) >= 64*4, "output pitch")
+    expect(out, dict(status="complete", file="written", point=out["point"], source=source,
+                     producer=points[source-1], color=pubs[source-1]["color"], pitch=out["pitch"]),
+           "direct output")
+    required = 48 + (16*MAPS + 112*capacity if detailed else 0)
+    limit = uint(budget, "budget", 64) if pair else 16*1024*1024
+    if pair:
+        expect(data["pairFits"], 2*required <= limit, "pair preflight")
+    else:
+        check("pairFits" not in data, "unexpected pair preflight")
+    check(limit >= required, "budget below one observation")
+    admissions = array(data.get("admissions", []), "admissions")
+    check(len(admissions) == (len(pubs) if observed else 0), "preflight count")
+    previous = 0
+    for n, (attempt, pub, purpose) in enumerate(zip(attempts, pubs, purposes), 1):
+        op = uint(attempt["operation"], "operation", 64)
+        check(op > previous, "operation order")
+        expect(attempt, dict(tick=1, purpose=purpose, desired=2, accepted=2, revision=6,
+               after=n-1, operation=op, result="submitted", sequence=n), f"attempt {n}")
+        first = n == 1
+        counts = [2, 2, 2, MAPS] if first else [0]*4
+        check(uint(pub["color"], "color", 64) > 0, "color revision")
+        expected = dict(sequence=n, revision=6, throughEdit=2, size=2, draws=12, triangles=24,
+                        counts=counts, bytes=sum(a*b for a, b in zip(counts, (112, 64, 48, 32))),
+                        geometryUploads=int(first), streamBytes=432 if first else 0)
+        for k, v in expected.items():
+            expect(pub[k], v, f"view {n} {k}")
+        busy = n == 2 and 2*required > limit
+        if observed:
+            execution(pub, detailed, capacity, busy)
+            graph, submission = array(pub["graph"], "graph")
+            check(op < uint(graph, "graph", 64) < uint(submission, "submission", 64), "graph order")
+            previous = submission
+            groups = int(n == 2)
+            expect(admissions[n-1], dict(after=n-1, capacity=capacity, required=required,
+                   budget=limit, maxGroups=2, bytes=required*groups, groups=groups, busy=busy),
+                   f"view {n} admission")
+        else:
+            check("execution" not in pub and "graph" not in pub, "unexpected graph")
+        state = ("budget-full" if busy else "available") if observed else "not-selected"
+        check(pub["work"] == state, f"view {n} expected {state}, got {pub['work']}")
+        if state == "available":
+            expect(pub["deliveredAfter"], 2 if pair and n <= 2 else n, "deliveredAfter")
+            expect(pub["worldToClip"], bits(1,0,0,0, 0,1,0,0, 0,0,0,-1, 0,-.26,.1,2),
+                   "worldToClip")
+            expect(pub["worldToView"], bits(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-.26,-2,1),
+                   "worldToView")
+            yield verify_result(data, pub, capacity, detailed)
+        else:
+            check(not {"result", "worldToClip", "worldToView", "deliveredAfter"}.intersection(pub),
+                  "spurious delivery")
+            yield None
+
+
+def snapshot(view, data, pub, items):
+    n = pub["sequence"]
+    at = f"view {n}"
+    scene, work = view["scene"], view["work"]
+    graph, submission = pub["graph"]
+    primary = dict(run=str(data["run"]), operation=str(data["attempts"][n-1]["operation"]),
+                   point=str(pub["point"]), graph=str(graph), submission=str(submission))
+    publication = dict(scene=str(data["scene"]), revision=str(pub["revision"]), sequence=str(n))
+    expect(view["primary"]["id"], primary, at+" snapshot identity")
+    expect(view["publication"], publication, at+" publication")
+    expect(scene["primary"], primary, at+" scene identity")
+    expect(scene["publication"], publication, at+" scene publication")
+    expect(view["color"], str(pub["color"]), at+" color")
+    expect(scene["uploadBytes"], str(pub["bytes"]), at+" uploadBytes")
+    expect(scene["uploadCounts"], list(map(str, pub["counts"])), at+" uploadCounts")
+    if data["output"]["source"] == n:
+        out = view["output"]
+        expect(out["producer"], primary, at+" producer")
+        expect(out["color"], view["color"], at+" output color")
+        check(view["presentation"] == "offscreen" and
+              decimal(out["id"]["point"], "output point") == data["output"]["point"] and
+              out["id"]["operation"] == primary["operation"] and
+              out["id"]["run"] == primary["run"], at+" output")
+        # The schedule already orders all primaries. Compare the sole output
+        # against every primary in this Run, including later views and Work gaps.
+        for index, field in enumerate(("graph", "submission")):
+            value = decimal(out["id"][field], at+" output "+field)
+            for other in data["publications"]:
+                check(value != other["graph"][index],
+                      f"{at} output {field} reuses view {other['sequence']} primary {field}")
+    else:
+        check(view["output"] is None and view["presentation"] == "none", at+" extra output")
+    binding = dict(instance=key(1), section=1, geometry=key(0), defaultMaterial=key(0),
+                   overrideMaterial=key(1), effectiveMaterial=key(1))
+    upload = dict(material=key(1), revision="6", sizeBytes="32", slot=7) if n == 1 else None
+    expect(scene["section"], dict(binding=binding, mapSlot=7, rasterEnabled=True,
+           objectToWorld=data["edits"][1]["transform"], firstTriangle=2, triangleCount=2,
+           indices=[4, 5, 6], position=POSITIONS[4], linearRgba=bits(0, 1, 0, 1), upload=upload),
+           at+" B1 inputs")
+    counts = None if items is None else dict(requested=MAPS, effective=len(items), primary=primary,
+                                              publication=publication)
+    expect(work, dict(state=pub["work"], first=0, limit=len(items or []), counts=counts,
+                      payload="available" if items else "absent", items=items or None),
+           at+" snapshot Work")
+    results = scene["results"]
+    expect(results["counts"], None if items is None else [2, 2, MAPS, 0], at+" snapshot counts")
+    selected = [1, 1, 1, 1]
+    if items and selected in items:
+        i = items.index(selected)
+        actual = pub["result"]["checks"][i]
+        expect(results["check"], dict(listIndex=i, instance=key(1), geometry=key(0),
+               material=key(1), section=1, mapSlot=7, firstTriangle=2, triangleCount=2,
+               indices=[4, 5, 6], localPosition=actual["local"], worldPosition=actual["world"]),
+               at+" B1 consumption")
+    else:
+        check(results["check"] is None, at+" B1 outside the prefix")
+
+
+def early_snapshot(early, view):
+    check(early["output"] is None and early["presentation"] == "none" and
+          decimal(early["cutoff"], "early cutoff") < decimal(view["cutoff"], "final cutoff"),
+          "early inputs")
+    expect(early["work"], dict(state="pending", first=0, limit=0, counts=None,
+           payload="absent", items=None), "early Work")
+    for k in ("primary", "publication", "color", "dictionary"):
+        expect(early[k], view[k], "early "+k)
+    pending = dict(before=None, after=None, check=None, counts=None)
+    expect(early["scene"], dict(view["scene"], results=pending), "early scene")
+
+
+def verify(root, mode, capacity=None, budget=None, reader=None):
+    data = json.loads((root / "replay.json").read_bytes())
+    reference = Path(__file__).resolve().parents[1] / "recipes/two-cubes.txt"
+    check((root / "recipe.txt").read_text() == reference.read_text(), "recording")
+    frozen(data)
+    lists = list(schedule(data, mode, capacity, budget))
+    direct(root)
+    expected = set()
+    if mode == "capture":
+        expected = {"early", *(f"view-{i+1}" for i in range(len(lists)))}
+    check({p.name for p in root.iterdir() if p.name == "early" or p.name.startswith("view-")}
+          == expected, "missing or extra snapshots")
+    views = []
+    for pub, items in zip(data["publications"], lists):
+        n = pub["sequence"]
+        if mode == "capture":
+            view = read(reader, root / f"view-{n}")["execution"]
+            snapshot(view, data, pub, items)
+            if n == 1:
+                early = read(reader, root / "early")["execution"]
+                early_snapshot(early, view)
+        summary = dict(sequence=n, state=pub["work"], point=pub["point"])
+        if "result" in pub:
+            summary["statistics"] = pub["result"]["statistics"]
+        if items is not None:
+            summary["consumed"] = [f"{'AB'[slot]}{face}" for slot, face, _, _ in items]
+            selected = view["scene"]["section"]
+            index = summary["consumed"].index("B1") if "B1" in summary["consumed"] else None
+            summary["B1"] = dict(object=data["edits"][1]["object"], binding=selected["binding"],
+                                 mapSlot=selected["mapSlot"], listIndex=index,
+                                 check=pub["result"]["checks"][index] if index is not None else None)
+        views.append(summary)
+    return dict(run=str(data["run"]), scene=str(data["scene"]), mode=mode, capacity=capacity,
+                geometryVersion=version(data["meshes"][0]), budget=budget, views=views)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("mode", choices=("plain", "capture", "statistics"))
+    parser.add_argument("capacity", type=int, nargs="?")
+    parser.add_argument("--budget", type=int, help="two outstanding views followed by recovery")
+    parser.add_argument("--reader", type=Path, help="trusted capture-reader.pyz")
+    args = parser.parse_args()
+    if args.mode == "capture" and not args.reader:
+        parser.error("Supply a trusted capture-reader.pyz")
+    try:
+        report = verify(args.root, args.mode, args.capacity, args.budget, args.reader)
+    except (ValueError, TypeError, KeyError, IndexError, OSError, struct.error) as error:
+        sys.exit(f"Verification failed: {error}")
+    print(json.dumps(report))
+    sys.exit(3 if any(v["state"] == "budget-full" for v in report["views"]) else 0)

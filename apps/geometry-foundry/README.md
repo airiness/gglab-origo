@@ -268,6 +268,77 @@ require cancellation settlement before retry. A terminal fault stops the run.
 An unresolved ownership deadline stops the process without unwinding borrowed
 GPU resources. Neither a missing output nor unavailable Work reverses a publication.
 
+### Two Cubes under pressure
+
+Reuse the offscreen build, adapter, executable, reader and fresh output root above.
+The one-tick recording freezes two half-metre cubes. Both bind the unit cube and
+only B overrides section 1 with green. The view draws all twelve sections directly.
+The capacity argument limits a separate compute list, with frustum culling off.
+
+```powershell
+$recipe = "$app/recipes/two-cubes.txt"
+$check = "$app/tools/check_pressure.py"
+foreach ($c in 0,1,5,6,7,8,11,12) {
+    & $exe $api $adapter two-cubes $recipe "$out/c$c" capture $c
+    if ($LASTEXITCODE) { throw "Replay failed for C=$c" }
+    python -I -B -S $check "$out/c$c" capture $c --reader $reader
+    if ($LASTEXITCODE) { throw "Inspection failed for C=$c" }
+}
+& $exe $api $adapter two-cubes $recipe "$out/stats" statistics 8
+python -I -B -S $check "$out/stats" statistics 8
+& $exe $api $adapter two-cubes $recipe "$out/direct" plain
+python -I -B -S $check "$out/direct" plain
+```
+
+Supply the expected mode and capacity independently of the run. Detailed
+(`capture`) keeps the fixed map, original list and position-matched checks in
+`replay.json`. Keep the entire output directory. The reader also checks the
+execution snapshots with the separately supplied reader. It traces B1 through
+its published instance, geometry, map slot, override, first triangle and vertex.
+A missing B1 outside the prefix is legal. World coordinates use an absolute
+tolerance of 0.00001 m per component. Keys, indices, source positions and
+input matrices use exact values. The fixed layout is checked for consistency
+with the fresh pool and B1 input proof. This cannot establish internal
+allocation order or unseen reservations.
+
+Use `geometryVersion` to compare the validated unit mesh across fresh Runs.
+It is the SHA-256 of compact JSON containing the original FP32 position
+words, indices, bounds and section ranges with default material slot and
+generation. Keep scene identity separate. The two bindings start at
+publication 1 and remain immutable through the last view. The report shows
+the selected B1 binding, map slot, list index and consumer check per available
+Detailed view. A null index means the prefix ended before B1. A refused
+observation carries no item or count verdict.
+
+With eight entries, either cube may take the first six slots. The other must
+contribute sections 0 and 1 in order. Expect 12 requested, 8 effective, 4
+dropped and overflow. At zero capacity the fixed reference and demand remain.
+Capacities above the twelve material mappings fail before submission.
+Statistics returns counts only. Plain omits Work. Direct pixels check the
+raster path independently of compute consumption.
+
+For paired views, append a byte budget to `capture C` and pass the same value
+as `--budget` to the checker. Both views submit before polling. The second
+provides the image, then a third exercises recovery after draining. The host
+predicts whether both observations fit before submitting. With two groups
+and 1,824 bytes, two 912-byte reads at C=6 fit. At C=12 each needs
+1,584 bytes, so expect the second readback to be refused. Repeat with 3,168
+bytes to admit both. The checker exits 3 for the expected observation gap,
+0 for complete requested coverage and 1 for invalid or missing evidence.
+
+The reader accounts for every recorded compute and copy pass, including
+first-view table and geometry initialization. Each copy must follow the
+last writer of its resource. Append produces the list and raw counts,
+Finalize writes the bucket and Consume writes checks and updates diagnostics.
+Without consumption, Append is the final diagnostics writer. Independent
+passes can move. An unknown pass or extra dispatch invalidates the evidence,
+including when the budget precludes Work copies. At zero capacity the
+replay still requires two empty arrays for the list and checks. The snapshot
+carries an absent item payload. IDs, counts and flags retain their JSON types.
+
+The CPU prefix, consumer and pass-order controls also run with
+`python -I -B -S "$app/tests/pressure_cases.py"` without a device.
+
 ## Geometry Storm
 
 Build the Windows host independently of Viewer and Hub. From a developer PowerShell

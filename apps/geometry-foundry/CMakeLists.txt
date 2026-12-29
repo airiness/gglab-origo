@@ -5,7 +5,7 @@ set_property(TARGET origo-foundry-simulation PROPERTY FOLDER "Apps/Geometry Foun
 origo_source_tree(origo-foundry-simulation .)
 
 add_executable(origo-foundry-replay Main.cpp
-    recipes/one-tick-lifetime.txt recipes/last-slot.txt recipes/rain.txt)
+    recipes/one-tick-lifetime.txt recipes/last-slot.txt recipes/rain.txt recipes/two-cubes.txt)
 target_link_libraries(origo-foundry-replay PRIVATE origo-foundry-simulation origo::geometry)
 origo_set_msvc_options(origo-foundry-replay)
 set_property(TARGET origo-foundry-replay PROPERTY FOLDER "Apps/Geometry Foundry")
@@ -88,7 +88,7 @@ set(offscreenSources Offscreen.cpp Offscreen.h SceneAdapter.cpp SceneAdapter.h
 if(WIN32 AND TARGET origo::render_session AND "app_entry" IN_LIST ORIGO_APP_COMPONENTS)
     include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
     set(host origo-foundry-offscreen)
-    add_executable(${host} ${offscreenSources} tools/check_offscreen.py)
+    add_executable(${host} ${offscreenSources} tools/check_offscreen.py tools/check_pressure.py)
     target_link_libraries(${host} PRIVATE origo-foundry-simulation origo::geometry
         origo::render_session origo::app_entry origo::shader nlohmann_json::nlohmann_json bcrypt)
     set_target_properties(${host} PROPERTIES FOLDER "Apps/Geometry Foundry"
@@ -125,7 +125,7 @@ endif()
 if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     add_executable(origo-foundry-submission-tests tests/SubmissionTests.cpp tests/check_damage.py
-        tests/check_attempts.py)
+        tests/check_attempts.py tests/pressure_cases.py)
     target_include_directories(origo-foundry-submission-tests PRIVATE .)
     target_link_libraries(origo-foundry-submission-tests PRIVATE origo::render_session)
     origo_set_msvc_options(origo-foundry-submission-tests)
@@ -134,7 +134,10 @@ if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_test(NAME origo-foundry-submission COMMAND origo-foundry-submission-tests)
     add_test(NAME origo-foundry-attempts COMMAND "${Python3_EXECUTABLE}" -I -B -S
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_attempts.py")
-    set_tests_properties(origo-foundry-submission origo-foundry-attempts PROPERTIES LABELS core)
+    add_test(NAME origo-foundry-pressure COMMAND "${Python3_EXECUTABLE}" -I -B -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/pressure_cases.py")
+    set_tests_properties(origo-foundry-submission origo-foundry-attempts origo-foundry-pressure
+        PROPERTIES LABELS core)
 else()
     origo_exclude_sources(tests/SubmissionTests.cpp)
 endif()

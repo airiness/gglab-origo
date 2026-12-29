@@ -37,7 +37,7 @@ namespace origo::foundry
                 m_History["publications"] = Json::array();
                 m_History["attempts"] = Json::array();
 #if ORIGO_FOUNDRY_CAPTURE
-                if (plan.observe)
+                if (plan.observe && plan.inspection == GeometryWorkInspection::Detailed)
                 {
                     m_Archive.emplace(m_Ids.Run());
                 }
@@ -80,6 +80,28 @@ namespace origo::foundry
                 View(world.tick, desired.size(), color, purpose);
             }
 
+            void TwoCubes(const World& world)
+            {
+                auto target = m_Adapter.Sample(world, {0, 1});
+                Require(target.size() == kCubes, "Expected two cubes");
+                // Both bind the unit mesh. Only the second overrides its -X face.
+                target.begin()->second.faceMaterial.reset();
+                Require(!m_Adapter.Apply(target, m_Session), "Cannot bind cubes");
+                if (m_Plan.pairBudget)
+                {
+                    // Deliberately leave the first readback charged. The second direct
+                    // image is useful even when its observation cannot be admitted.
+                    View(world.tick, kCubes, Color::Discard, "first");
+                    View(world.tick, kCubes, Color::Output, "second");
+                    Drain("pair");
+                    View(world.tick, kCubes, Color::Discard, "recovered");
+                }
+                else
+                {
+                    View(world.tick, kCubes, Color::Output, "view");
+                }
+            }
+
         private:
             void View(Tick tick, size_t desired, Color color, const char* purpose)
             {
@@ -92,7 +114,33 @@ namespace origo::foundry
                 {
                     request.bindingInputs = m_Adapter.Selection();
                     request.geometryWork =
-                        GeometryWorkRequest{GeometryWorkInspection::Detailed, false};
+                        GeometryWorkRequest{m_Plan.inspection, false, m_Plan.workCapacity};
+                    if (m_Plan.workCapacity)
+                    {
+                        request.includeGraphDiagnostics = true;
+                        const auto a = m_Session.InspectGeometryWork(view, *request.geometryWork);
+                        Require(a.requiredBytes && (a.admission == WorkAdmission::Available ||
+                                                    a.admission == WorkAdmission::Busy),
+                                "Work unavailable or exceeds the per-view budget");
+                        if (m_Plan.pairBudget && m_Points.empty())
+                        {
+                            // This plan allows a gap. Publish the prediction before either submit.
+                            const bool fits =
+                                *a.requiredBytes <= a.budget.maxOutstandingBytes / 2 &&
+                                a.budget.maxOutstandingGroups >= 2;
+                            m_History["pairFits"] = fits;
+                            std::cout << "both observations fit=" << fits << std::endl;
+                        }
+                        m_History["admissions"].push_back(
+                            {{"after", m_Session.GetState().sequence},
+                             {"capacity", a.capacity},
+                             {"required", *a.requiredBytes},
+                             {"budget", a.budget.maxOutstandingBytes},
+                             {"maxGroups", a.budget.maxOutstandingGroups},
+                             {"bytes", a.outstandingBytes},
+                             {"groups", a.outstandingGroups},
+                             {"busy", a.admission == WorkAdmission::Busy}});
+                    }
                 }
                 const auto edit = m_Adapter.LastEdit();
                 auto frame = Submit(tick, desired, purpose, [&](SceneExecution* execution)
@@ -110,6 +158,10 @@ namespace origo::foundry
                         ? "budget-full"
                         : "not-selected";
 #if ORIGO_FOUNDRY_CAPTURE
+                if (m_Plan.workCapacity)
+                {
+                    row["execution"] = WorkPasses(frame.publication);
+                }
                 if (m_Archive)
                 {
                     m_Archive->Add(m_Queue, frame, m_Execution.graph, edit);
@@ -341,15 +393,23 @@ namespace origo::foundry
                     row["deliveredAfter"] = m_Session.GetState().sequence;
                     row["worldToClip"] = Bits(work.worldToClip);
                     row["worldToView"] = Bits(work.view.worldToView);
-                    row["work"] = std::holds_alternative<GeometryWorkDetails>(work.value)
-                                      ? "available"
-                                      : "failed";
+                    row["work"] = std::holds_alternative<GeometryWorkFailure>(work.value)
+                                      ? "failed"
+                                      : "available";
                     if (row["work"] == "failed")
                     {
                         row["reason"] = "work-readback";
                     }
 #if ORIGO_FOUNDRY_CAPTURE
-                    m_Archive->Deliver(work);
+                    if (m_Plan.workCapacity)
+                    {
+                        row["result"] = WorkEvidence(work);
+                        row["result"]["run"] = m_Ids.Run();
+                    }
+                    if (m_Archive)
+                    {
+                        m_Archive->Deliver(work);
+                    }
 #endif
                 }
             }
@@ -429,7 +489,12 @@ namespace origo::foundry
         {
             using enum Host::Color;
             const auto& world = replay.GetWorld();
-            if (plan.name == "bindings")
+            if (plan.name == "two-cubes")
+            {
+                Advance(replay, 1, history);
+                host.TwoCubes(world);
+            }
+            else if (plan.name == "bindings")
             {
                 Advance(replay, kBirth, history);
                 Require(world.active.size() == 1, "Expected one live object at tick 121");
@@ -483,18 +548,20 @@ namespace origo::foundry
                      {"groups", plan.workGroups},
                      {"output", nullptr}};
         const bool slot = plan.name == "slot" || plan.name == "mapping" || plan.name == "expanded";
-        Require(slot || plan.name == "odd" || plan.name == "even" || plan.name == "bindings",
+        const auto smallCapacity = plan.name == "two-cubes" ? kCubes : 1u;
+        Require(slot || plan.name == "two-cubes" || plan.name == "odd" || plan.name == "even" ||
+                    plan.name == "bindings",
                 "Unknown plan");
         Require(replay.GetWorld().start.tickRate == 120 &&
-                    replay.GetWorld().start.capacity == (slot ? kBurst : 1u),
+                    replay.GetWorld().start.capacity == (slot ? kBurst : smallCapacity),
                 "Wrong recording for plan");
         Require(fs::create_directories(plan.destination), "Use a fresh output directory");
         std::ofstream copy(plan.destination / "recipe.txt", std::ios::binary);
         copy.exceptions(std::ios::badbit | std::ios::failbit);
         copy << bytes.str();
         copy.close();
-        const uint32_t instances = slot ? kBurst + (plan.name != "slot") : 1u;
-        const uint32_t maps = slot ? kBurst + (plan.name == "expanded") : 1u;
+        const uint32_t instances = slot ? kBurst + (plan.name != "slot") : smallCapacity;
+        const uint32_t maps = slot ? kBurst + (plan.name == "expanded") : smallCapacity;
         const SceneDesc desc{instances, 2, 2, maps * kSections};
         history["capacity"] = {desc.instanceCapacity, desc.materialMapCapacity};
         auto scene = Take(RenderScene::Create(desc));
@@ -502,8 +569,9 @@ namespace origo::foundry
         // Two cubes including directory and section records, plus Detailed readbacks.
         constexpr uint64_t kGeometryBytes = 16 * 1024;
         constexpr uint64_t kWorkBytes = 16 * 1024 * 1024;
-        auto session = Take(SceneSession::Create(device, scene, shaders, kGeometryBytes,
-                                                 {kWorkBytes, plan.workGroups}));
+        auto session =
+            Take(SceneSession::Create(device, scene, shaders, kGeometryBytes,
+                                      {plan.pairBudget.value_or(kWorkBytes), plan.workGroups}));
         Host host(plan, device, *session, adapter, history);
         std::exception_ptr failure;
         try

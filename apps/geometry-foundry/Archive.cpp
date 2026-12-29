@@ -60,6 +60,101 @@ namespace origo::foundry
         constexpr size_t kMegabyte = 1024 * 1024;
     }
 
+    Json WorkPasses(const render::ScenePublishReceipt& pub)
+    {
+        const auto* proof = std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+            &pub.graphDiagnostics);
+        if (!proof || !*proof || !(**proof).run.point)
+        {
+            return nullptr;
+        }
+        const auto& [graph, run, barriers] = **proof;
+        Json passes = Json::array();
+        for (auto id : run.passes)
+        {
+            const auto& pass = graph.passes.at(id);
+            if (pass.kind == rg::PassKind::Copy || pass.kind == rg::PassKind::Compute)
+            {
+                Json dispatches = Json::array();
+                for (const auto& command : run.commands)
+                {
+                    if (command.pass == id)
+                    {
+                        if (const auto* groups =
+                                std::get_if<std::array<uint32_t, 3>>(&command.arguments))
+                        {
+                            dispatches.push_back({command.name, *groups});
+                        }
+                    }
+                }
+                passes.push_back({{"index", id},
+                                  {"name", pass.name},
+                                  {"copy", pass.kind == rg::PassKind::Copy},
+                                  {"dispatches", std::move(dispatches)}});
+            }
+        }
+        return {{"point", run.point->GetValue()}, {"passes", std::move(passes)}};
+    }
+
+    // The snapshot carries one selected check. Keep the original, unsorted
+    // decoder arrays too, including the fixed reference on the zero-capacity path.
+    Json WorkEvidence(const render::GeometryWorkResult& work)
+    {
+        const auto& pub = work.publication;
+        Json result{
+            {"publication", {pub.sceneId, pub.sequence, pub.revision, pub.point.GetValue()}},
+            {"detailed", work.request.inspection == render::GeometryWorkInspection::Detailed},
+            {"culling", work.request.frustumCulling},
+            {"mapCapacity", work.materialMapCapacity},
+            {"capacity", work.capacity}};
+        auto* statistics = std::get_if<render::GeometryWorkStatistics>(&work.value);
+        if (const auto* data = std::get_if<render::GeometryWorkDetails>(&work.value))
+        {
+            statistics = &data->statistics;
+            const auto items = [](const auto& values)
+            {
+                Json rows = Json::array();
+                for (const auto& item : values)
+                {
+                    rows.push_back({item.instanceSlot, item.sectionIndex, item.instanceGeneration,
+                                    item.geometryGeneration});
+                }
+                return rows;
+            };
+            result["fixed"] = items(data->fixed);
+            result["list"] = items(data->list);
+            auto& checks = result["checks"] = Json::array();
+            for (const auto& c : data->checks)
+            {
+                checks.push_back({{"instance", {c.instanceSlot, c.instanceGeneration}},
+                                  {"geometry", {c.geometrySlot, c.geometryGeneration}},
+                                  {"section", c.sectionIndex},
+                                  {"map", c.mapSlot},
+                                  {"material", {c.materialSlot, c.materialGeneration}},
+                                  {"range", {c.firstTriangle, c.triangleCount}},
+                                  {"indices", {c.index0, c.index1, c.index2}},
+                                  {"status", c.status},
+                                  {"local", Bits(c.localPosition)},
+                                  {"world", Bits(c.worldPosition)}});
+            }
+        }
+        if (statistics)
+        {
+            const auto& s = *statistics;
+            result["statistics"] = {{"sequence", s.observedSequence},
+                                    {"tested", s.testedInstances},
+                                    {"passed", s.passedInstances},
+                                    {"requested", s.requestedCount},
+                                    {"effective", s.effectiveCount},
+                                    {"dropped", s.droppedCount},
+                                    {"overflow", s.overflow},
+                                    {"invalidInputs", s.invalidInputs},
+                                    {"numericFallbacks", s.numericFallbacks},
+                                    {"invalidWorkItems", s.invalidWorkItems}};
+        }
+        return result;
+    }
+
     Archive::Archive(uint64_t run)
         : m_Index(run,
                   {kMaxViews, 4 * kMaxViews, 64 * 1024, kMaxViews, kItems,

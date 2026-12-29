@@ -6,6 +6,9 @@
 
 namespace origo::foundry
 {
+    Json WorkPasses(const render::ScenePublishReceipt& pub);
+    Json WorkEvidence(const render::GeometryWorkResult& work);
+
     // Bounded to the short plans. Capture owns snapshots, Work and cutoff semantics.
     class Archive
     {

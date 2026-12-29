@@ -25,6 +25,8 @@ namespace origo::foundry
     inline constexpr uint32_t kFace = 1; // Q's -X face points towards the camera.
     inline constexpr uint32_t kBurst = 1024;
 
+    inline constexpr uint32_t kCubes = 2;
+
     struct Plan
     {
         std::string name;
@@ -33,6 +35,9 @@ namespace origo::foundry
         bool observe;
         size_t workGroups;
         bool output;
+        render::GeometryWorkInspection inspection = render::GeometryWorkInspection::Detailed;
+        std::optional<uint32_t> workCapacity{};
+        std::optional<uint64_t> pairBudget{};
     };
 
     template <typename T, typename... E>
