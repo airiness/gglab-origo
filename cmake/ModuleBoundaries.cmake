@@ -54,7 +54,8 @@ origo_check_links(origo-foundry-offscreen PRIVATE origo-foundry-simulation origo
 origo_check_links(origo_shader PRIVATE origo_core)
 origo_check_links(origo_profiling_api PUBLIC origo_core)
 origo_check_links(origo_profiling PUBLIC origo_profiling_api PRIVATE origo_core)
-origo_check_links(origo_rhi PUBLIC origo_core PRIVATE origo_rhi_vulkan origo_rhi_d3d12)
+origo_check_links(origo_rhi PUBLIC origo_core
+    PRIVATE origo_rhi_vulkan origo_rhi_d3d12 ${origoWindowNativeLink})
 origo_check_links(origo_rendergraph PUBLIC origo_core origo_rhi origo_profiling_api)
 origo_check_links(origo_render PUBLIC origo_core origo_math PRIVATE origo_shader origo_rendergraph)
 origo_check_links(origo_render_session PUBLIC origo_render origo_rhi origo_rendergraph

@@ -159,3 +159,88 @@ child exit 3 and no window work. Record `immediateRejected: true`, the reason
 and zero frames as a capability rejection. Query or shutdown failures fail
 the check. Only presented frames demonstrate presentation. These tests do
 not measure scanout.
+
+## Check an external Vulkan window provider
+
+This is an experimental source build. Use a separate provider project with a
+dedicated, disjoint input directory. Set `ORIGO_RHI_WINDOW=EXTERNAL`, enable
+Vulkan alone and append one local INTERFACE target to
+`ORIGO_RHI_WINDOW_PROVIDERS` before adding Origo. Keep the host, library and
+build outputs outside that input directory. Origo does not locate packages.
+
+Use canonical absolute paths and publish only the entry header through the
+default `FILE_SET HEADERS`. Set these properties on the interface target.
+
+| Property | Input |
+| --- | --- |
+| `PROVIDER_ROOT` | Dedicated directory containing exactly the four files below |
+| `PROVIDER_PLATFORM`, `PROVIDER_BACKEND` | Target system name and `Vulkan` |
+| `PROVIDER_ENTRY_HEADER` | Public platform entry taking a typed window value |
+| `PROVIDER_ENTRY_SOURCE` | Adapter compiled once by `origo_rhi` |
+| `PROVIDER_BORROW_HEADER` | Single private definition of `detail::WindowBorrow` |
+| `PROVIDER_VULKAN_SOURCE` | Platform extension name and surface operation compiled once by `origo_rhi_vulkan` |
+| `PROVIDER_VULKAN_INCLUDES`, `PROVIDER_VULKAN_DEFINITIONS` | Optional include directories and simple definitions for that operation only |
+| `PROVIDER_NATIVE_LINK` | Optional single imported static library target for the final link |
+
+Keep the two implementation sources beside the private header outside the
+public include directory. Use the instance backend's virtual operation on the
+owner thread. Borrow the window once by const reference for that call only.
+Keep the window and instance alive through surface destruction. A native leaf
+must declare the same `PROVIDER_PLATFORM`, one existing `IMPORTED_LOCATION`
+for all configurations and no configuration remapping or usage requirements.
+Use a normal private link from RHI. The host links the entry target and
+`origo::rhi`. Check the final map for the native reference and its definition.
+
+The controlled host must finish its target changes in a finite sequence of
+directory actions, including deferred calls. The final check runs when the
+top-level deferred queue drains. Leave the check registered and avoid a
+second callback that waits for the same empty queue. The selected native
+leaf must remain visible at the top level.
+
+Configure each source directory only once in the EXTERNAL build, even across
+different parents. CMake lists children by source path. Reusing one source
+directory with different binary directories makes the ownership check
+ambiguous, so even a clean repeated directory fails configuration. Test both
+orders with a helper that forwards an implementation source, then restore a
+single unrelated helper and check both implementation objects.
+
+CMake hides directory-local imports from a parent. The root and globally
+visible imports are checked directly. In an additional child directory that
+declares local imports, arrange to record their sources before scope exit.
+Engine directories register this check automatically through
+`origo_source_tree()` in external builds. For a host directory outside that
+registration, use this internal helper in the declaring scope.
+
+```cmake
+include("${ORIGO_SOURCE_DIR}/cmake/ExternalSurface.cmake")
+origo_watch_surface_inputs("${CMAKE_CURRENT_SOURCE_DIR}")
+```
+
+The child records its local imports when its own deferred queue drains. A
+local import without a record fails configuration. A helper may supply
+unrelated files. It must never forward an entry source, private header or
+platform operation through its interface. Test both direct and nested
+deferred link changes after import, with and without a native leaf. Check the
+restored final link and map. An operation that references an external symbol
+still needs its definition even when the leaf property is empty.
+
+Exercise both an embedding project with engine tests off and a separate Origo
+top-level build with `BUILD_TESTING=ON` and `ORIGO_BUILD_RENDERGRAPH=ON`.
+For the latter use `CMAKE_PROJECT_Origo_INCLUDE` to supply the targets at
+`project()` exit. Disable windowed applications and the Windows ABI probe.
+Inspect the compilation database, preprocessed definitions, actual includes,
+library members, final symbols and `ctest --show-only=json-v1` before running.
+
+| Window | Presentation / Win32 macros | Vulkan tests with a backend |
+| --- | --- | --- |
+| `NONE` | 0 / 0 | Offscreen instance rejection |
+| `WIN32` | 1 / 1 | Win32 creation, Vulkan presentation and native windows |
+| `EXTERNAL` | 1 / 0 | Vulkan presentation and the independent provider host |
+
+Keep the window contract tests, Mesh indirect contract and graph execution
+tests in each applicable engine build. Check missing and duplicate files,
+wrong target ownership, platform header leakage, altered link visibility and
+a missing native symbol. Restore the inputs and repeat the checks. Verify
+zero native window operations with presentation disabled. For a refusal-only
+provider, require the exact operation and error on repeated enabled calls.
+Use a real window implementation to check successful creation and release.
