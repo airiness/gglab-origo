@@ -1,0 +1,96 @@
+# Standalone scene
+
+Use PowerShell 7 (`pwsh`) in an x64 Visual Studio developer shell. Copy this
+directory to an application-owned location. Configure a fresh build per
+backend. Use an absolute path to a separate Origo source tree.
+The host adds Origo once with engine tests,
+built-in apps and window presentation off. It needs no test library.
+
+```powershell
+$origo = (Resolve-Path .).Path
+$run = Join-Path $origo ("build/tmp/" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+New-Item -ItemType Directory "$run/external/demo" -ErrorAction Stop | Out-Null
+@{ owner = $env:USERNAME; purpose = "Standalone scene"; status = "running"
+   updated = Get-Date -Format o } | ConvertTo-Json | Set-Content "$run/run.json"
+Copy-Item "$origo/src/render/tests/standalone" "$run/external/demo/client" -Recurse
+$client = "$run/external/demo/client"
+$backend = "cpu" # or vulkan or d3d12
+$build = "$run/$backend/build"
+$app = "$run/$backend/install"
+$options = @("-DORIGO_SOURCE_DIR=$origo", "-DBACKEND=$backend", "-DORIGO_RHI_WINDOW=NONE")
+if ($backend -eq "d3d12") { $options += "-DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON" }
+cmake -S $client -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @options
+if ($LASTEXITCODE) { throw "Configure failed" }
+cmake --build $build --target scene --verbose
+if ($LASTEXITCODE) { throw "Build failed" }
+cmake --install $build --prefix $app
+if ($LASTEXITCODE) { throw "Install failed" }
+```
+
+The CPU build requests only `origo::render`. Run `& "$app/scene.exe"` from
+another directory. Require exit zero, the foreign, in-use, capacity and stale
+ID rejections, a valid edit at revision 10 and successful release. Deleting
+Right invalidates its ID immediately. Its slot cannot be recycled before the
+deletion is published and retired.
+
+On Windows the GPU build requests `origo::render_session` and BCrypt.
+It builds the offline compiler or accepts a compatible host executable via
+`-DORIGO_SHADERC_EXECUTABLE=<absolute path>`. The build makes the Render
+programs for the chosen backend. Only the six direct raster containers named
+by `origo_deploy_scene_raster` go beside the installed executable in
+`SceneShaders`. D3D12 also needs the installed Agility directory. Do not add
+the build or tool directory to the runtime search path.
+
+Use the [RHI adapter and validation instructions](../../../rhi/tests/README.md#validation-evidence).
+Select the same device for both backends. Run with synchronization validation
+on Vulkan or the deployed Debug Layer on D3D12. Keep standard error for the
+layer and teardown checks. Run the following once with each value of
+`$observe` and compare the five RGBA files and business receipts. Diagnostics
+request the scene graph snapshot and compare its submitted draws with the
+receipt. The normal path uses a copy pass and no observation services.
+
+The checker reads `scene.log` as UTF-8. Windows PowerShell 5.1 writes UTF-16LE
+with `>`, which prevents the checker from recognizing frame and shutdown records.
+
+```powershell
+$adapter = Read-Host "Adapter UUID or luid:<16 hex digits>"
+$observe = $false
+$flags = @()
+if ($observe) { $flags += "--diagnostics" }
+$out = "$run/$backend/output-$observe"
+New-Item -ItemType Directory $out -ErrorAction Stop | Out-Null
+Push-Location $out
+try {
+    & "$app/scene.exe" $adapter @flags 2> stderr.log |
+        Set-Content -LiteralPath scene.log -Encoding utf8NoBOM -ErrorAction Stop
+    if ($LASTEXITCODE) { throw "See scene.log and stderr.log" }
+    python -B "$client/check.py" . @flags
+    if ($LASTEXITCODE) { throw "Scene result failed" }
+} finally { Pop-Location }
+```
+
+## Independent checks
+
+The identity view has a 90 degree vertical field of view. At depth four the
+two squares project to 24 pixels each. The checker uses top-left coordinates
+on the 128 by 96 linear RGBA8 output. It checks every pixel, allowing either
+adjacent color on the shared diagonal. Left stays red below and green above
+at (40, 54) and (40, 42).
+
+| Frame | Right at rows 54 and 42 | Expected upload |
+| --- | --- | --- |
+| 1 | Red and blue at x = 88 | One shared mesh and all tables |
+| 2 | Black at 88, red and blue at 112 | One instance |
+| 3 | Exactly the previous image with a new publication and color | None |
+| 4 | Red and green at 112 | One material mapping |
+| 5 | Black at 112 | One instance |
+
+For negative controls use separate copies of a passing output. Replace
+`2.rgba` with `1.rgba`, change only frame 2's scene identity, or substitute
+frame 2's imported color revision in frame 3. Require the checker to exit
+one at the affected pixel or field. Restore the original copy and require
+success. In separate installation copies omit `Geometry.orsc` or replace it
+with the other backend's file. Require exit one naming the unreadable or
+wrong program, no other errors, no frame receipt and no images in a new
+working directory. Restore the matching file and rerun in another fresh
+directory. Follow the repository's acceptance and cleanup rules.

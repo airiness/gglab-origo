@@ -136,6 +136,10 @@ endif()
 
 origo_source_tree(origo_render .)
 
+# The standalone host has its own top-level build, even with engine tests disabled.
+origo_exclude_sources(tests/standalone/Squares.h tests/standalone/Editing.cpp
+    tests/standalone/Win32Offscreen.cpp tests/standalone/Output.cpp tests/standalone/Output.h)
+
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
