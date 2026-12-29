@@ -22,6 +22,7 @@ namespace origo::hub
 
         constexpr std::pair<Choice, const char*> kChoices[] = {
             {Choice::Courtyard, "courtyard"},
+            {Choice::Storm, "geometry-storm"},
             {Choice::Overview, "overview"},
             {Choice::Reverse, "reverse"},
             {Choice::ReverseEdited, "reverse-edited"},

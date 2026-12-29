@@ -229,7 +229,7 @@ namespace origo::hub
         {
             request.animationTime = m_Seconds;
         }
-        if (IsConsole(request.choice))
+        if (IsConsole(request.choice) || request.choice == Choice::Storm)
         {
             request.diagnostics = false;
             request.work = WorkMode::None;
@@ -279,6 +279,11 @@ namespace origo::hub
         item(m_Shot, "fixed-shot", "Fixed shot");
         item(Choice::Fixture, "fixture", "Raster Fixture");
         y += kGroupGap;
+#if ORIGO_HUB_FOUNDRY
+        group("FOUNDRY", kGold);
+        item(Choice::Storm, "storm", "Geometry Storm");
+        y += kGroupGap;
+#endif
         group("CONSOLE", kGold);
         item(m_Console, "console", "GPU adapters");
         y += kGroupGap;
@@ -579,7 +584,8 @@ namespace origo::hub
         draw.AddRectFilled(At(x - 24, 76), At(right + 24, height - kPaneBottomInset),
                            IM_COL32(30, 36, 47, 255), 10);
         const bool console = IsConsole(m_Draft.choice);
-        const bool viewer = !console;
+        const bool storm = m_Draft.choice == Choice::Storm;
+        const bool viewer = !console && !storm;
         const auto art = At(right - 60, 118);
         if (viewer)
         {
@@ -589,7 +595,7 @@ namespace origo::hub
         {
             DrawTerminal(draw, art.x, art.y);
         }
-        Label(x, 94, console ? "CONSOLE" : "VIEWER", kGold);
+        Label(x, 94, storm ? "GEOMETRY FOUNDRY" : console ? "CONSOLE" : "VIEWER", kGold);
         Label(x, 113,
               console                  ? "GPU adapters"
               : IsShot(m_Draft.choice) ? "Fixed shot"
@@ -639,6 +645,10 @@ namespace origo::hub
         if (viewer)
         {
             bottom = ViewerFields(x, span, nextRow);
+        }
+        else if (storm)
+        {
+            Label(x, optionsTop, "Launch geometry, inspect a generation and save a replay.", kMint);
         }
         else if (console)
         {

@@ -1,0 +1,285 @@
+#include "Storm.h"
+
+#include <origo/geometry-foundry/Run.h>
+#include <origo/core/BinaryFile.h>
+#include <SceneRasterPrograms.h>
+#include <FoundryWorkPrograms.h>
+#include <ImGuiProgram.h>
+
+#include <array>
+#include <format>
+#include <thread>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+
+namespace origo::foundry
+{
+    std::string Digest(std::span<std::byte> bytes)
+    {
+        std::array<unsigned char, 32> hash{};
+        Require(bytes.size() <= ULONG_MAX &&
+                    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                               reinterpret_cast<PUCHAR>(bytes.data()),
+                               static_cast<ULONG>(bytes.size()), hash.data(),
+                               static_cast<ULONG>(hash.size())) == 0,
+                "SHA-256 failed");
+        std::string actual;
+        for (auto byte : hash)
+        {
+            actual += std::format("{:02x}", byte);
+        }
+        return actual;
+    }
+
+    namespace
+    {
+        using Bytes = std::vector<std::byte>;
+
+        void Verify(Bytes& bytes, const char* expected)
+        {
+            Require(Digest(bytes) == expected, "Unexpected deployed program digest");
+        }
+
+        template <typename Owner, typename Body>
+        void Use(Owner& owner, app::RunResult& result, Body body)
+        {
+            std::exception_ptr failed;
+            try
+            {
+                body();
+            }
+            catch (...)
+            {
+                failed = std::current_exception();
+            }
+            if (auto error = std::move(owner).Shutdown())
+            {
+                result.cleanupFailed = true;
+                result.error = rhi::FormatError(*error);
+                std::cerr << "Storm shutdown failed " << result.error << std::endl;
+            }
+            if (failed)
+                std::rethrow_exception(failed);
+            Require(!result.cleanupFailed, "Storm shutdown failed");
+        }
+
+        void Present(Storm& storm, app::Window& window, rhi::Device& device, rhi::Swapchain& chain,
+                     app::RunResult& result)
+        {
+            result.stage = "programs";
+            std::array<wchar_t, 32768> path{};
+            const auto size =
+                GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            Require(size && size < path.size(), "Missing executable directory");
+            const auto root = fs::path(path.data()).parent_path();
+            auto overlay = app::ReadImGuiShader(root / app::kImGuiProgram, "Storm");
+            Verify(overlay, app::kImGuiSha256);
+            const auto load = [&](const auto& programs)
+            {
+                std::array<Bytes, std::tuple_size_v<std::remove_cvref_t<decltype(programs)>>> bytes;
+                for (size_t i = 0; i < programs.size(); ++i)
+                {
+                    const auto source = root / "SceneShaders" / programs[i].filename;
+                    Require(fs::is_regular_file(source), "Missing " + source.string());
+                    bytes[i] = Check(core::ReadBinaryFile(source));
+                    Verify(bytes[i], programs[i].sha256);
+                }
+                return bytes;
+            };
+            auto [clear, scatter, probe, geometry, composite, clearGeometry] =
+                load(render::kSceneRasterPrograms);
+            auto [compact, append, finalize, fixed, build, checks, consume] = load(kWorkPrograms);
+            render::SceneShaderArtifacts programs{
+                clear,
+                scatter,
+                probe,
+                geometry,
+                composite,
+                clearGeometry,
+                render::CompactWorkShaders{
+                    compact, append, finalize,
+                    render::DetailedWorkShaders{fixed, build, checks, consume}}};
+            result.stage = "scene";
+            app::ImGuiSession ui(device, overlay);
+            ui.UploadFont();
+            constexpr uint64_t kGeometryBytes = 8 * 1024 * 1024;
+            constexpr uint64_t kInspectionBytes = 64 * 1024 * 1024;
+            auto session = Check(render::SceneSession::Create(
+                device, storm.stage->scene, programs, kGeometryBytes, {kInspectionBytes, 2}));
+            std::exception_ptr failed;
+            try
+            {
+                result.stage = "window";
+                window.Show();
+                storm.Draw(window, device, chain, ui, *session);
+            }
+            catch (...)
+            {
+                failed = std::current_exception();
+            }
+            // Drain even when the host failed after a successful scene submission.
+            const auto deadline = Clock::now() + std::chrono::seconds(15);
+            for (;;)
+            {
+                try
+                {
+                    storm.Collect(*session, true);
+                }
+                catch (...)
+                {
+                    if (!failed)
+                        failed = std::current_exception();
+                }
+                const auto closed = session->Close();
+                if (closed.canDestroy)
+                {
+                    if (closed.status != render::SceneCloseStatus::Closed)
+                        result.cleanupFailed = true;
+                    break;
+                }
+                if (Clock::now() > deadline)
+                {
+                    std::cerr << "Storm session did not settle" << std::endl;
+                    std::_Exit(EXIT_FAILURE);
+                }
+                std::this_thread::yield();
+            }
+            if (failed)
+                std::rethrow_exception(failed);
+            Require(!result.cleanupFailed, "Scene close fault");
+        }
+    }
+
+    app::RunResult Run(int argc, const char* const* argv)
+    {
+        app::RunResult result;
+        try
+        {
+            Launch launch;
+            auto backend =
+                ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+            std::optional<rhi::AdapterRequest> adapter;
+            for (int i = 1; i < argc; ++i)
+            {
+                const std::string_view key = argv[i];
+                const auto value = [&]()
+                {
+                    Require(++i < argc, "Missing argument");
+                    return argv[i];
+                };
+                if (key == "--backend")
+                {
+                    const std::string_view api = value();
+                    Require(api == "vulkan" || api == "d3d12", "Expected vulkan or d3d12");
+                    backend = api == "vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
+                }
+                else if (key == "--adapter")
+                {
+                    adapter = rhi::ParseAdapterRequest(value());
+                    Require(adapter.has_value(), "Invalid adapter");
+                }
+                else if (key == "--window-diagnostics")
+                    launch.diagnostics = true;
+                else if (key == "--paused")
+                    launch.paused = true;
+                else if (key == "--no-work")
+                    launch.observe = false;
+                else if (key == "--exit-at-end")
+                    launch.exitAtEnd = true;
+                else if (key == "--replay")
+                    launch.replay = value();
+                else if (key == "--out")
+                    launch.output = value();
+                else
+                    throw std::runtime_error("Unknown Geometry Storm argument");
+            }
+            Require(!launch.exitAtEnd || !launch.replay.empty(), "--exit-at-end needs --replay");
+            Storm storm(launch);
+            result.stage = "device";
+            result.backend = backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
+            app::Window window(
+                {L"OrigoGeometryFoundry", L"Geometry Storm", {1024, 640}, launch.diagnostics});
+            try
+            {
+                auto instance = Check(rhi::Instance::Create({backend, true}));
+                auto surface = Check(window.CreateSurface(instance));
+                const rhi::BindlessDesc bindings{1024, 16};
+                auto selection = rhi::SelectAdapters(
+                    Check(instance.EnumerateAdapters({&surface, bindings})), adapter);
+                auto device = Check(rhi::CreateOnSelectedAdapter<rhi::Device>(
+                    selection, "Geometry Storm",
+                    [&](const rhi::AdapterId& id)
+                    {
+                        return instance.CreateDevice(
+                            id, {.presentation = &surface, .bindless = bindings});
+                    }));
+                Use(device, result,
+                    [&]
+                    {
+                        const auto& info = device.GetAdapterInfo();
+                        result.adapter = info.name;
+                        std::cout << "Storm run=" << storm.run << " thread=" << GetCurrentThreadId()
+                                  << " backend=" << result.backend << " adapter=" << info.name;
+                        if (info.deviceUuid)
+                            std::cout << " uuid=" << rhi::FormatAdapterUuid(*info.deviceUuid);
+                        if (info.deviceLuid)
+                            std::cout << " luid=" << rhi::FormatAdapterLuid(*info.deviceLuid);
+                        if (info.driver)
+                            std::cout << " driver=" << info.driver->name << ' '
+                                      << info.driver->info;
+                        std::cout << std::endl;
+                        for (const auto& item : instance.GetBackendDetails())
+                            std::cout << item.label << ": " << item.value << '\n';
+                        for (const auto& item : info.backendDetails)
+                            std::cout << item.label << ": " << item.value << '\n';
+                        const auto extent = window.GetClientExtent();
+                        auto chain = Check(rhi::Swapchain::Create(
+                            device, device.GetGraphicsQueue(), surface,
+                            {{extent.width, extent.height}, rhi::PresentMode::Fifo}));
+                        Use(chain, result, [&] { Present(storm, window, device, chain, result); });
+                    });
+            }
+            catch (...)
+            {
+                result.threadQuit = window.HasThreadQuit();
+                throw;
+            }
+            result.threadQuit = window.HasThreadQuit();
+            std::cout << "Storm shutdown run=" << storm.run
+                      << " device=closed tick=" << storm.State().tick
+                      << " sequence=" << storm.sequence << " collected=" << storm.workSequence
+                      << std::endl;
+            // Closing the device settles submitted work, even for an incomplete replay.
+            result.cancelled = storm.replay && !storm.end;
+            if (result.cancelled)
+            {
+                std::cout << "Storm replay cancelled after " << storm.sequence << " of "
+                          << storm.planned << std::endl;
+            }
+            result.stage = "save";
+            if (!launch.output.empty())
+            {
+                if (storm.live && storm.State().tick)
+                    storm.SavePrefix(launch.output / "recording.txt");
+                storm.Log({{"closed", true},
+                           {"status", result.cancelled ? "cancelled" : "complete"},
+                           {"sequence", storm.sequence},
+                           {"tick", storm.State().tick},
+                           {"discardedSeconds", storm.discarded}});
+                storm.journal.close();
+                storm.checkpoints.close();
+            }
+            result.stage = result.cancelled ? "cancelled" : "complete";
+            result.exitCode = result.cancelled ? 130 : 0;
+        }
+        catch (const std::exception& error)
+        {
+            result.error = error.what();
+            std::cerr << "Storm " << result.stage << " failed: " << error.what() << std::endl;
+        }
+        return result;
+    }
+}

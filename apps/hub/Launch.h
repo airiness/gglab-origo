@@ -22,7 +22,8 @@ namespace origo::hub
         Fixture,
         List,
         Interactive,
-        Watch
+        Watch,
+        Storm
     };
 
     enum class WorkMode

@@ -105,6 +105,12 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo-foundry-tests", "origo::rhi", False),
             ("origo-foundry-submission-tests", "origo::render_session", True),
             ("origo-foundry-submission-tests", "origo_rhi_test_support", False),
+            ("origo-foundry-window", "origo::render_session", True),
+            ("origo-foundry-window", "origo_app_imgui", True),
+            ("origo-foundry-window", "origo-viewer-runtime", False),
+            ("origo-foundry-window", "origo_rhi_test_support", False),
+            ("origo-foundry-replay", "origo-foundry-window", False),
+            (host, "origo-foundry-window", False),
             (host, "origo::render_session", True),
             (host, "origo::app_entry", True),
             (host, "origo::app", False),
@@ -125,13 +131,14 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "set_property(TARGET ${OWNER} PROPERTY ${LINK_PROPERTY} ${DEPENDENCY})\n"
                 f'include("{(ROOT / "cmake/ModuleBoundaries.cmake").as_posix()}")\n', encoding="utf-8")
 
-            def configure(owner, dependency, valid, capture=True, io=True, bridge=True, public=False):
+            def configure(owner, dependency, valid, capture=True, io=True, bridge=True, public=False, window=False):
                 prop = "INTERFACE_LINK_LIBRARIES" if public else "LINK_LIBRARIES"
                 with self.subTest(owner=owner, dependency=dependency, capture=capture, io=io,
                                   bridge=bridge, prop=prop):
                     result = subprocess.run([
                         "cmake", "-S", root, "-B", root / "build", f"-DOWNER={owner}",
                         f"-DDEPENDENCY={dependency}", f"-DLINK_PROPERTY={prop}",
+                        f"-DORIGO_BUILD_FOUNDRY_WINDOW={window}",
                         f"-DORIGO_BUILD_CAPTURE={capture}", f"-DORIGO_BUILD_CAPTURE_IO={io}",
                         "-DORIGO_APP_COMPONENTS=" + ("app_entry;graph_capture" if bridge else "app_entry"),
                     ], capture_output=True, text=True, errors="replace")
@@ -141,6 +148,10 @@ class TestHeaderBoundaries(unittest.TestCase):
 
             for case in cases:
                 configure(*case)
+            configure("origo-hub-launch", "origo-foundry-window", False)
+            configure("origo-hub-launch", "origo-foundry-window", True, window=True)
+            configure("origo-hub-launch", "origo-foundry-window", False, window=True, public=True)
+            configure("origo-foundry-window", "origo_app_imgui", False, public=True)
             configure(host, "origo::render_session", False, public=True)
             for link in ("origo::graph_capture", "origo::capture_io"):
                 configure(host, link, True)
@@ -166,6 +177,11 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("apps/geometry-foundry/Main.cpp", "origo/geometry/ProceduralGeometry.h", None),
             ("apps/geometry-foundry/Main.cpp", "origo/rhi/Device.h", "geometry-foundry -> rhi"),
             ("apps/geometry-foundry/Main.cpp", "origo/render/RenderScene.h", "geometry-foundry -> render"),
+            ("apps/geometry-foundry/window/Storm.cpp", "origo/app/Window.h", None),
+            ("apps/geometry-foundry/window/Storm.cpp", "imgui.h", None),
+            ("apps/geometry-foundry/window/Storm.cpp", "origo/app/GraphCapture.h",
+             "foundry_window -> graph_capture"),
+            ("apps/geometry-foundry/Main.cpp", "origo/app/Window.h", "geometry-foundry -> app_window"),
             ("apps/geometry-foundry/Offscreen.h", "origo/app/ExecutionRun.h", None),
             ("apps/geometry-foundry/Offscreen.h", "origo/render/RenderScene.h", None),
             ("apps/geometry-foundry/Offscreen.h", "origo/rhi/Device.h", None),
@@ -315,6 +331,15 @@ class TestHeaderBoundaries(unittest.TestCase):
         private_test = rhi / "tests/bindless/DrawProbeSupport.h"
         public = rhi / "include/origo/rhi/Device.h"
         cases = (
+            (viewer, "WindowHost.cpp", "origo/geometry-foundry/Run.h",
+             "forbidden dependency viewer -> foundry_window"),
+            (Path("apps/hub"), "Launch.cpp", "origo/geometry-foundry/Run.h", None),
+            (Path("apps/hub"), "HubUi.cpp", "origo/geometry-foundry/Run.h",
+             "forbidden dependency hub -> foundry_window"),
+            (foundry, "window/Storm.cpp", "ViewerHost.h", "private"),
+            (foundry, "window/Storm.cpp", "origo/rhi/test/TestDevice.h", "test-only"),
+            (foundry, "Main.cpp", "window/Storm.h", "forbidden dependency geometry-foundry -> foundry_window"),
+            (foundry, "Offscreen.h", "window/Storm.h", "forbidden dependency foundry_offscreen -> foundry_window"),
             (foundry, "Main.cpp", "Offscreen.h", "forbidden dependency geometry-foundry -> foundry_offscreen"),
             (foundry, "World.h", "Output.h", "forbidden dependency foundry_simulation -> foundry_offscreen"),
             (foundry, "Replay.cpp", "Submission.h", "forbidden dependency foundry_simulation -> foundry_offscreen"),
@@ -347,7 +372,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             root = Path(directory)
             targets = dict.fromkeys((test_device, shader_abi, private_test, public), rhi)
             targets[viewer / "ViewerHost.h"] = viewer
-            for header in ("World.h", "Offscreen.h", "Output.h", "Submission.h"):
+            for header in ("include/origo/geometry-foundry/Run.h", "window/Storm.h", "World.h", "Offscreen.h", "Output.h", "Submission.h"):
                 targets[foundry / header] = foundry
             targets[graph / "ExecutionImpl.h"] = graph
             targets[render / "tests/support/include/origo/render/test/FixedWorkFixture.h"] = render

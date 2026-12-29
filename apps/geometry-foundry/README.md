@@ -267,3 +267,137 @@ recording or saving the image fails. A scene error may
 require cancellation settlement before retry. A terminal fault stops the run.
 An unresolved ownership deadline stops the process without unwinding borrowed
 GPU resources. Neither a missing output nor unavailable Work reverses a publication.
+
+## Geometry Storm
+
+Build the Windows host independently of Viewer and Hub. From a developer PowerShell
+at the repository root, use a fresh directory and the Ninja generator.
+
+```powershell
+$b = "build/storm"
+cmake -S . -B $b -G Ninja -DCMAKE_BUILD_TYPE=Develop -DBUILD_TESTING=OFF `
+    "-DCMAKE_USER_MAKE_RULES_OVERRIDE_CXX=$PWD/cmake/Develop.cmake" `
+    -DORIGO_BUILD_VIEWER=OFF -DORIGO_BUILD_FOUNDRY=ON -DORIGO_BUILD_FOUNDRY_WINDOW=ON `
+    -DORIGO_ENABLE_VULKAN=ON -DORIGO_ENABLE_D3D12=ON -DORIGO_BUILD_SHADERC=ON `
+    -DORIGO_BUILD_RENDERGRAPH=ON -DORIGO_BUILD_RENDER=ON -DORIGO_BUILD_PROFILING=ON
+cmake --build $b --target origo-foundry
+$exe = (Resolve-Path "$b/origo-foundry.exe").Path
+& $exe --backend vulkan --paused --out "$b/live"
+```
+
+For [device verification](../../TESTING.md#acceptance) use `--adapter <UUID-or-luid:hex>`
+to select one adapter. For D3D12 use `--backend d3d12` and deploy the Debug Layer
+with `ORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON` for local validation. Keep `SceneShaders/`,
+`DevtoolsOverlay/` and (for D3D12) `D3D12/` beside the executable. Program digests
+are checked before showing the window. Use `--window-diagnostics` for a nonactivating
+window and per-publication console output. The [Hub](../hub/README.md) entry is
+optional. The CPU and offscreen executables do not link the window library.
+
+### Create and inspect
+
+Start unpaused for continuous simulation. Click between the panels to emit at the
+ray intersection with the horizontal plane 0.5 m above the grid. Dragging cancels
+the click. Both endpoints must belong to the viewport, even on a short move.
+Leaving the viewport, losing capture before release, focus changes and swapchain
+rebuilds invalidate an unfinished gesture. Adjust the shape, burst, rate, lift and spread. **Start / update rain**
+commits the current parameters and starts the rate. **Stop rain** stops future
+emissions. **Clear survivors** removes living objects on the next tick.
+Paused commands retain their order. Press Space or use **Pause** and **Resume**.
+**Step one tick** advances one tick and stays paused. The live host limits
+catch-up to four ticks per display and discards excess elapsed time.
+
+For a small investigation start with `--paused` at the default window size.
+
+1. Drag across the grid and release. Choose **Single cube preset**, click the center
+   once and step. One object appears.
+2. Switch to **Inspect**, click the center and use **Bookmark**. The CPU pick tests
+   published transforms, local bounds and triangles. The nearest hit wins, with
+   stable object and section order for exact ties. The right panel shows the
+   preceding publication and the latest delivered Detailed result with its sequence.
+3. Clear and step. Launch a burst from the panel and step again. The bookmarked
+   object has died. Its slot can be reused with a new generation. **Recall bookmark**
+   restores the historical selection. A stale query never resolves to its successor.
+4. Start rain, step twice, stop rain and step once. Click **Save replay**. Close
+   after the last step. The button writes a complete prefix in the working directory.
+   An `--out` directory must be new. It receives the final recording and comparison
+   material on clean exit. Step through queued input before saving or closing.
+
+Recovery tracks the last transient admission, the first tick with only persistent
+survivors and the first successful publication after draining. An object is transient
+if it has a lifetime limit, positive gravity or downward velocity. Only measured
+reclamation counts establish recycling. No timing recovery threshold is assumed.
+
+### Repeat and compare
+
+```powershell
+$app = "apps/geometry-foundry"
+& $exe --backend vulkan --replay "$b/live/recording.txt" --out "$b/repeat" --exit-at-end
+python -I -B -S "$app/tools/compare_storm.py" "$b/live" "$b/repeat"
+python -I -B -S "$app/tests/check_storm.py" "$b/live" "$b/repeat"
+```
+
+The second check expects the six ticks above, including the center hit. Add
+`--controls <new-directory>` to check whole-instance block permutations and
+deliberately damage section order, selected inputs and stale bindings. Use a new
+output directory per attempt. Replay creates a new Run. Keep the `.views` file
+with the CPU recording. It binds the canonical events to the published ticks and
+client extents, including repeated paused views. A different extent fails replay.
+A scheduled replay saves the full validated plan before the first view, its SHA-256
+and the planned publication count. A CPU recording alone uses one view per tick
+starting at zero. Its recorded plan count includes that initial view. Window recipes
+support capacities from 1 through 8,192. Use a fixed viewport. The camera and
+geometry palette belong to this build. UI focus, selection and wall time are local
+to each visit.
+
+Closing a replay before its last planned view returns 130, even if the world has
+already reached its final tick. The host still settles the output and pending Work.
+The final journal row records the actual publication sequence, resource closure and
+a separate completion or cancellation status. The reader verifies the sequence
+against the original plan. Older live recordings with their plan remain readable.
+A legacy replay without a plan or explicit per-tick mode cannot establish completion.
+
+To check early exits, start the same scheduled replay twice. Close once on reaching
+the last tick and once one view before the end. Use a recording with paused repeats
+at the end. Pass each resulting directory as `--cancelled <directory>` alongside
+`--controls` in the second check. The checks also change the terminal status and
+declared count independently of the sealed plan.
+
+`ticks.txt` contains the complete CPU checkpoints. `journal.jsonl` connects stable
+object IDs to instance and mesh generations, publication and output points, UI draw
+counts, pick inputs and Detailed section consumption. The reader checks the selected
+section using the submitted column-major transform and first indexed vertex.
+`--no-work` disables Detailed observation. Use `--allow-disabled` to compare only
+world and publication evidence in this case. Use `--prefix <saved.txt.views>` only
+for a shorter button save followed by extra paused displays of the same last tick.
+The reader reports the first differing input line, checkpoint or publication. It
+checks contiguous, complete instance blocks with local sections in ascending order
+from zero before allowing whole-block permutations. Every live Detailed selection
+must match exactly one consumed section of the original binding. The reader
+requires complete presented outputs. Compare
+pixels separately at the same tick and extent outside the panels with matching
+selection markers. The journal does not contain screenshots.
+
+### Small controlled comparisons
+
+Use a profiling-enabled build for scene counters. These diagnostic samples check
+counts. Recording every section and serializing each frame affect throughput and
+storage. The host waits for its preceding graphics point before reuse and drains
+outstanding observations before device shutdown.
+
+```powershell
+python -I -B -S "$app/tests/storm_cases.py" write "$b/inputs"
+foreach ($case in "still","one","moving","none","half","all","peak") {
+    & $exe --backend vulkan --replay "$b/inputs/$case.txt" --exit-at-end --out "$b/cases/$case/record"
+    if ($LASTEXITCODE) { throw "Storm failed for $case" }
+}
+python -I -B -S "$app/tests/storm_cases.py" check "$b/cases"
+```
+
+Four six-section cubes move in groups of zero, one or four. Replacement cases
+warm eight slots, drain four and replace zero, two or four moving instances at T4.
+The peak case adds 28 short-lived cubes at T3 and returns to the same four survivors
+as **one** at T5. Include that deletion publication in recovery. Compare table
+bytes, mapping visits, consumed sections and survivors through T8.
+`editUs` measures scene edits and edit logging. `prepareUs` includes that interval
+through view submission and counter collection. Both include instrumentation and
+exclude presentation. They do not establish device time or steady-state cost.

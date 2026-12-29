@@ -4,6 +4,9 @@
 
 #include <origo/rhi/RhiError.h>
 #include <origo/viewer/Run.h>
+#if ORIGO_HUB_FOUNDRY
+#include <origo/geometry-foundry/Run.h>
+#endif
 
 #include <format>
 #include <stdexcept>
@@ -31,7 +34,9 @@ namespace origo::hub
 
     const char* ApplicationName(Choice choice)
     {
-        return IsConsole(choice) ? "Console" : "Viewer";
+        return choice == Choice::Storm ? "Geometry Foundry"
+               : IsConsole(choice)     ? "Console"
+                                       : "Viewer";
     }
 
     bool IsShot(Choice choice)
@@ -44,6 +49,8 @@ namespace origo::hub
     {
         switch (choice)
         {
+        case Choice::Storm:
+            return "Geometry Storm";
         case Choice::Courtyard:
             return "Courtyard";
         case Choice::Overview:
@@ -86,6 +93,12 @@ namespace origo::hub
         }
         switch (request.choice)
         {
+        case Choice::Storm:
+            if (background || request.diagnostics)
+            {
+                args.emplace_back("--window-diagnostics");
+            }
+            return command;
         case Choice::Courtyard:
             args.emplace_back("--courtyard");
             if (request.animationTime)
@@ -126,6 +139,10 @@ namespace origo::hub
 
     std::string Command::Error() const
     {
+        if (request.choice == Choice::Storm)
+        {
+            return ORIGO_HUB_FOUNDRY ? "" : "Geometry Foundry is unavailable in this build";
+        }
         if (IsConsole(request.choice))
         {
             return Available(request.backend) ? "" : "Console backend unavailable";
@@ -161,6 +178,14 @@ namespace origo::hub
         }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
+        if (request.choice == Choice::Storm)
+        {
+#if ORIGO_HUB_FOUNDRY
+            return foundry::Run(argc, argv.data());
+#else
+            throw std::logic_error(Error());
+#endif
+        }
         return viewer::Run(argc, argv.data(), app::RunMode::WindowOnly);
     }
 

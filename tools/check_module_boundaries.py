@@ -35,6 +35,9 @@ PRODUCTION_DEPENDENCIES = {
     "capture": {"core"},
     "math": {"core"},
     "geometry": {"math"},
+    "foundry_window": {"core", "math", "geometry", "foundry_simulation", "app_entry",
+                       "app_window", "app_pacing", "window_submission", "app", "imgui",
+                       "render", "rhi", "rendergraph", "platform"},
     "foundry_simulation": {"core", "math"},
     "foundry_offscreen": {"core", "geometry", "foundry_simulation", "app_entry", "render",
                           "rhi", "shader", "graph_capture", "capture"},
@@ -65,6 +68,9 @@ def layer(module, path):
         return "profiling_api"
     if module.name == "devtools" and path.stem == "ProfileInspection":
         return "profile_inspection"
+    if module.name == "geometry-foundry" and (
+            path.parent == module / "window" or path == module / "include/origo/geometry-foundry/Run.h"):
+        return "foundry_window"
     if module.name == "geometry-foundry" and path.stem in {"World", "Replay"}:
         return "foundry_simulation"
     if module.name == "geometry-foundry" and path.parent == module and path.stem in {
@@ -183,6 +189,9 @@ def check_includes(root, files):
                 elif ((files[target] != module or source in public_files) and target not in public_files
                       and target not in shared_test_files):
                     visibility = "private"
+                elif (target == Path("apps/geometry-foundry/include/origo/geometry-foundry/Run.h")
+                      and module != files[target] and source != Path("apps/hub/Launch.cpp")):
+                    visibility = f"forbidden dependency {owner} -> foundry_window"
                 elif (allowed is not None and (dependency := layer(files[target], target)) != owner
                       and dependency not in allowed):
                     visibility = f"forbidden dependency {owner} -> {dependency}"

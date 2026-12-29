@@ -10,6 +10,48 @@ target_link_libraries(origo-foundry-replay PRIVATE origo-foundry-simulation orig
 origo_set_msvc_options(origo-foundry-replay)
 set_property(TARGET origo-foundry-replay PROPERTY FOLDER "Apps/Geometry Foundry")
 origo_source_tree(origo-foundry-replay .)
+set(stormSources window/Storm.cpp window/Storm.h window/StormScene.cpp window/StormUi.cpp
+    window/Win32Storm.cpp)
+set(entryHeader include/origo/geometry-foundry/Run.h)
+if(ORIGO_BUILD_FOUNDRY_WINDOW)
+    include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
+    add_library(origo-foundry-window STATIC)
+    target_sources(origo-foundry-window PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${entryHeader}
+        PRIVATE ${stormSources})
+    target_link_libraries(origo-foundry-window PUBLIC origo::app_entry PRIVATE origo-foundry-simulation
+        origo::geometry origo::render_session origo::app_imgui origo::window_submission
+        nlohmann_json::nlohmann_json bcrypt)
+    target_include_directories(origo-foundry-window PRIVATE .)
+    origo_set_msvc_options(origo-foundry-window)
+    origo_source_tree(origo-foundry-window .)
+    add_executable(origo-foundry window/Main.cpp DeployWork.cmake
+        tools/compare_storm.py tests/storm_cases.py tests/check_storm.py)
+    target_link_libraries(origo-foundry PRIVATE origo-foundry-window)
+    set_target_properties(origo-foundry origo-foundry-window PROPERTIES FOLDER "Apps/Geometry Foundry")
+    origo_set_msvc_options(origo-foundry)
+    origo_source_tree(origo-foundry .)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-foundry)
+    endif()
+    origo_deploy_scene_raster(origo-foundry)
+    origo_deploy_imgui(origo-foundry)
+    get_property(root TARGET origo::render PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
+    set(directory "${CMAKE_CURRENT_BINARY_DIR}/storm-work/$<CONFIG>")
+    set(manifest "${directory}/FoundryWorkPrograms.h")
+    target_include_directories(origo-foundry-window PRIVATE "${directory}"
+        "${CMAKE_CURRENT_BINARY_DIR}/origo-foundry-imgui/$<CONFIG>"
+        "${CMAKE_CURRENT_BINARY_DIR}/origo-foundry-raster/$<CONFIG>")
+    add_custom_target(origo-foundry-work
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${root}/SceneShaders"
+            "-DDESTINATION=$<TARGET_FILE_DIR:origo-foundry>/SceneShaders" "-DMANIFEST=${manifest}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/DeployWork.cmake"
+        BYPRODUCTS "${manifest}" VERBATIM)
+    add_dependencies(origo-foundry-work origo_render-bytecode)
+    add_dependencies(origo-foundry-window origo-foundry-work origo-foundry-imgui
+        origo-foundry-scene-raster)
+else()
+    origo_exclude_sources(${stormSources} ${entryHeader} window/Main.cpp)
+endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_executable(origo-foundry-tests tests/SimulationTests.cpp tests/Reference.cpp tests/Reference.h

@@ -35,6 +35,15 @@ namespace origo::hub
                     const auto command = MakeCommand(request);
                     Require(command.Preview() == expected && command.Error().empty(), expected);
                 };
+                request.choice = Choice::Storm;
+#if ORIGO_HUB_FOUNDRY
+                const std::string storm = std::string("origo-foundry.exe --backend ") + name;
+                check(Choice::Storm, storm);
+                Require(MakeCommand(request, true).Preview() == storm + " --window-diagnostics",
+                        "Storm did not inherit the background request");
+#else
+                Require(!MakeCommand(request).Error().empty(), "Unavailable window accepted");
+#endif
                 check(Choice::Courtyard, viewer + " --courtyard");
                 request.animationTime = 2.5;
                 check(Choice::Courtyard, viewer + " --courtyard --animation-time 2.5");

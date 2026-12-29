@@ -9,7 +9,7 @@ in one Visual Studio debug session. Breakpoints in Hub and Viewer work on the sa
    If Visual Studio remembers another startup project, select **origo-hub** first.
 2. Double-click **Courtyard** to explore the scene, or select a mode, adjust its settings
    and click **Run**.
-3. Close the Viewer window to return to Hub. Choose another mode or close Hub to end
+3. Close the application window to return to Hub. Choose another mode or close Hub to end
    the session.
 
 | Mode | What it opens |
@@ -17,6 +17,7 @@ in one Visual Studio debug session. Breakpoints in Hub and Viewer work on the sa
 | Courtyard | The interactive scene, playing or paused at a chosen time in seconds. |
 | Fixed shot | Overview, Reverse or Reverse Edited without the editing panel. |
 | Raster Fixture | Two instances with editable transforms and section colors. |
+| Geometry Storm (optional) | [Geometry Foundry](../geometry-foundry/README.md#geometry-storm) opens its own interactive window. |
 | GPU adapters | A console that lists devices once, accepts commands or refreshes every two seconds. |
 
 Hub limits its own window to 60 Hz and pauses drawing while minimized. Each window owns
@@ -50,6 +51,10 @@ device availability. Viewer checks presentation support when it opens its window
 Run `origo-hub.exe` directly after the [Windows build](../../README.md#quick-start).
 Both Windows presets enable Hub. For a custom Windows build, enable `ORIGO_BUILD_HUB`
 and the windowed Viewer. Building `origo-hub` also builds the standalone Viewer.
+Enable both `ORIGO_BUILD_FOUNDRY` and `ORIGO_BUILD_FOUNDRY_WINDOW` for Geometry Storm.
+Hub then builds its standalone executable for **Copy Command** and calls the window
+entry in process for **Run**. Each visit starts with an empty world and a fresh
+selection. Saved Foundry requests remain unavailable when this option is off.
 
 | Option | Effect |
 |---|---|
