@@ -37,6 +37,10 @@ namespace origo::render
         // With a light, all raster-enabled geometry must have vertex normals.
         // Without a light, draw material base colors directly.
         std::optional<SceneDirectionalLight> directionalLight{};
+        // Optional application pass before export. Draw one full-screen triangle into linear
+        // RGBA8 with no depth or pass constants. Push one uint32_t sampled texture index at
+        // byte zero for the fragment shader. Keep the pipeline alive through settlement.
+        std::optional<rhi::GraphicsPipelineHandle> colorPass{};
     };
 
     // Total heap slots, including reserved slots and the session's resident table views.

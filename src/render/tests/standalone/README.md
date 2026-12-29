@@ -94,3 +94,38 @@ with the other backend's file. Require exit one naming the unreadable or
 wrong program, no other errors, no frame receipt and no images in a new
 working directory. Restore the matching file and rerun in another fresh
 directory. Follow the repository's acceptance and cleanup rules.
+
+## Application color pass
+
+For a separate Windows run, set `$backend` to `vulkan` or `d3d12` and add
+`$options += "-DSCENE_COLOR_PASS=ON"` before configuring a new build above.
+Use the same install and PowerShell 7 run steps with `check_color.py` in
+place of `check.py`. Run with and without diagnostics in fresh directories.
+The application links `origo::shader` and builds its own program with
+`origo_add_shaders`. Install `Project/SwapChannels.orsc` alongside the six
+scene programs. Neither a compiler nor a window is needed to run it.
+
+This experiment uses the direct raster path. The application supplies
+`SceneViewDesc::colorPass`, a borrowed graphics pipeline on the same device.
+Keep it alive through cancellation or GPU completion. Its vertex shader
+generates one full-screen triangle from vertex IDs. Use a linear RGBA8
+target, opaque writes, no depth and a four-byte push range at offset zero.
+Render binds the sampled geometry color there for the fragment shader.
+The extra draw uses one sampled view and a transient RGBA8 texture. Omitting
+the pipeline writes geometry directly to the exported color. An explicitly
+invalid handle must fail. Both paths use the same output graph.
+
+With lighting off and both squares stationary, require red, blue, red at
+(40, 54) and (88, 54), green throughout at (40, 42) and blue, red, blue at
+(88, 42). Require alpha 255 there and 153 at the clear pixel (0, 0). Compare
+all bytes after swapping only red and blue, then require the original image
+again. With diagnostics, trace the recorded draw bindings and the exported
+producer. The output draw must sample the imported color and its whole range
+on every frame, including runs without scene diagnostics.
+
+In a fresh installation copy, remove the project program or replace only
+that file with the opposite backend's program. Require one original frame,
+an error naming the missing or incompatible program and exit one. Restore
+the file and rerun all three frames. In a copy of successful output, replace
+`2.rgba` with `1.rgba` and require rejection at (40, 54). Keep the default
+five-frame run as a separate regression.

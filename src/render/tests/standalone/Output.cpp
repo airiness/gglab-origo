@@ -104,12 +104,17 @@ namespace standalone
                                     }}});
         graph.Export(write.version, {rg::Usage::HostRead}, rows);
         const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
-        const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
+        const auto& initial = plan.GetResources()[source.resource].initial;
+        const auto& ranges = initial.ranges;
+        const rg::ResourceRange fullColor = rg::TextureRange{};
         auto& queue = device.GetGraphicsQueue();
         const auto& pub = frame.publication;
         Require(producer && queue.Owns(*producer) && queue.Owns(pub.point) &&
                     producer->GetValue() == pub.point.GetValue() && ranges.size() == 1 &&
-                    ranges.front().contentRevision == frame.color.GetContentRevision(),
+                    ranges.front().contentRevision == frame.color.GetContentRevision() &&
+                    initial.borrowedRange == fullColor && ranges.front().range == fullColor &&
+                    ranges.front().layout == rhi::ImageLayout::ShaderReadOnly &&
+                    initial == source.state.get().GetSnapshot(),
                 "Composite imported the wrong scene color");
         auto batch = Take(rg::RecordOffscreen(plan, device, imports, callbacks));
         const auto submitted = Submit(batch);
@@ -135,6 +140,21 @@ namespace standalone
                     host.GetLastUse()->GetValue() == point.GetValue() &&
                     color.GetLastUse()->GetValue() == point.GetValue(),
                 "Incomplete composite or readback");
+        // A declared import is insufficient. Follow the actual composite draw's attachment
+        // and descriptor back to the plan, then check the sampled owner's last use.
+        const auto& draw = run.commands.front();
+        const auto& accesses = plan.GetPasses()[draw.pass].accesses;
+        Require(draw.accesses.size() == 2, "Unexpected composite bindings");
+        const auto& attachment = accesses.at(draw.accesses[0]);
+        const auto& sampled = accesses.at(draw.accesses[1]);
+        const auto lastUse = source.state.get().GetLastUse();
+        Require(attachment.output && attachment.output->resource == texture.GetResourceIndex() &&
+                    sampled.input.resource == source.resource &&
+                    sampled.use.usage == rg::Usage::Sampled && sampled.sources.size() == 1 &&
+                    sampled.sources[0].range == fullColor &&
+                    sampled.sources[0].importedRevision == ranges.front().contentRevision &&
+                    lastUse && queue.Owns(*lastUse) && lastUse->GetValue() == point.GetValue(),
+                "Composite did not consume the imported version");
         auto mapping =
             Take(device.MapReadback(buffer.GetHandle(), submitted.readbacks.front().record));
         std::ofstream image(std::to_string(pub.sequence) + ".rgba", std::ios::binary);
@@ -145,6 +165,11 @@ namespace standalone
             image.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         }
         image.close();
+        std::cout << "consume sequence=" << pub.sequence << " source=" << source.resource
+                  << " sample=" << sampled.input.resource << "/" << sampled.input.version
+                  << " state=" << initial.stateRevision
+                  << " revision=" << *sampled.sources[0].importedRevision << " range=color:0+1:0+1"
+                  << " lastUse=" << lastUse->GetValue() << '\n';
         std::cout << "frame sequence=" << pub.sequence << " scene=" << pub.sceneId
                   << " revision=" << pub.revision << " color=" << frame.color.GetContentRevision()
                   << " point=" << pub.point.GetValue() << " producer=" << producer->GetValue()

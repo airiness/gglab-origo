@@ -246,6 +246,10 @@ namespace origo::render::detail
     {
         const auto& view = prepared.GetView();
         const auto extent = view.extent;
+        if (view.colorPass == rhi::GraphicsPipelineHandle{})
+        {
+            return SceneError{SceneErrorKind::InvalidScene, "prepare scene color", "colorPass"};
+        }
         std::vector<NormalColumns> normalMatrices;
         if (view.directionalLight)
         {
@@ -284,12 +288,38 @@ namespace origo::render::detail
                                                                rhi::TextureFormat::D32Float,
                                                                rhi::TextureUsage::DepthAttachment});
 
+        // Only the selected color crosses the submission boundary. Geometry writes directly
+        // into that lease unless the application needs to sample it first.
+        const auto drawTarget =
+            view.colorPass ? graph.CreateTexture("Geometry Color", image.desc) : colorInput;
         const auto pass = graph.AddPass("Geometry Pass", rg::PassKind::Graphics);
         const auto output =
-            graph.UseAttachment(pass, colorInput, {}, {.clearColor = view.clearColor});
+            graph.UseAttachment(pass, drawTarget, {}, {.clearColor = view.clearColor});
         static_cast<void>(graph.UseAttachment(pass, depth, {rg::TextureAspect::Depth},
                                               {.store = rhi::AttachmentStoreOp::Discard}));
-        graph.Export(output.version, kSampleColor, {});
+        auto finalColor = output.version;
+        if (view.colorPass)
+        {
+            const auto process = graph.AddPass("Process scene color", rg::PassKind::Graphics);
+            const auto sampled =
+                graph.Read(process, output.version, kSampleColor, rg::TextureRange{});
+            const auto processed = graph.UseAttachment(process, colorInput, {}, {});
+            const std::array bindings{
+                rg::ViewBinding{sampled, rhi::DescriptorKind::SampledTexture, 0}};
+            passes.Add(bindings.size(),
+                       {process, rg::GraphicsCallback{
+                                     [bindings, extent, color = processed.token,
+                                      pipeline = *view.colorPass](rg::GraphicsContext& commands)
+                                     {
+                                         const uint32_t index = 0;
+                                         static_cast<void>(commands.Draw(
+                                             color, pipeline, DrawArguments(extent, 3),
+                                             {.push = core::Bytes(index), .views = bindings},
+                                             "Process scene color"));
+                                     }}});
+            finalColor = processed.version;
+        }
+        graph.Export(finalColor, kSampleColor, {});
         if (instances.empty())
         {
             return std::monostate{};

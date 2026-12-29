@@ -1,6 +1,10 @@
 #include "Output.h"
 #include "Squares.h"
 
+#if defined(SCENE_COLOR_PASS)
+#include "ColorPass.h"
+#endif
+
 #include <SceneRasterPrograms.h>
 #include <origo/core/BinaryFile.h>
 #include <origo/rhi/Instance.h>
@@ -20,14 +24,18 @@ namespace
     using namespace standalone;
     namespace rhi = origo::rhi;
 
-    auto LoadPrograms()
+    auto ApplicationDirectory()
     {
         // Maximum extended Windows path including the terminator.
         std::array<wchar_t, 32768> path{};
         const auto length =
             GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         Require(length && length < path.size(), "Cannot locate executable");
-        const auto root = std::filesystem::path(path.data()).parent_path() / "SceneShaders";
+        return std::filesystem::path(path.data()).parent_path();
+    }
+
+    auto LoadPrograms(const std::filesystem::path& root)
+    {
         std::array<std::vector<std::byte>, render::kSceneRasterPrograms.size()> files;
         for (size_t i = 0; i < files.size(); ++i)
         {
@@ -54,6 +62,7 @@ namespace
         return files;
     }
 
+#if !defined(SCENE_COLOR_PASS)
     void Draw(rhi::Device& device, render::SceneSession& session, bool observe)
     {
         auto frame = Take(
@@ -99,6 +108,8 @@ namespace
                   << " padding=" << raster.geometryPaddingBytes
                   << " clear=" << raster.geometryClearBytes << " diagnostics=" << observe << '\n';
     }
+
+#endif
 
     void Close(render::SceneSession& session, rhi::Queue& queue)
     {
@@ -153,7 +164,12 @@ namespace
                   << (strategy == rhi::BindlessStrategy::VulkanMutableV1 ? "VulkanMutableV1"
                                                                          : "D3d12DirectV1")
                   << '\n';
-        const auto& [clear, scatter, probe, geometry, composite, reset] = LoadPrograms();
+        const auto root = ApplicationDirectory();
+        const auto& [clear, scatter, probe, geometry, composite, reset] =
+            LoadPrograms(root / "SceneShaders");
+#if defined(SCENE_COLOR_PASS)
+        rhi::OwnedGraphicsPipeline pipeline;
+#endif
         Squares pair;
         // One directory entry and one aligned mesh with two sections.
         constexpr uint64_t kGeometryBudgetBytes = 4096;
@@ -162,6 +178,9 @@ namespace
             kGeometryBudgetBytes));
         try
         {
+#if defined(SCENE_COLOR_PASS)
+            RunColorPass(device, *session, pipeline, root, observe);
+#else
             Draw(device, *session, observe);
             Require(!pair.scene.SetTransform(pair.right, Place(4)), "Cannot move Right");
             Draw(device, *session, observe);
@@ -171,6 +190,7 @@ namespace
             Draw(device, *session, observe);
             Require(!pair.scene.SetRasterEnabled(pair.right, false), "Cannot hide Right");
             Draw(device, *session, observe);
+#endif
         }
         catch (...)
         {
