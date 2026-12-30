@@ -1,6 +1,22 @@
 # Running Origo checks
 
-Run from the repository root. For example, in PowerShell:
+Choose the smallest check that can expose the failure. Reuse compatible incremental
+build trees. Give each run separate output.
+
+| When | What to check |
+|---|---|
+| During development | Build the affected target and select relevant [Core](#core) cases. For documentation alone, check the diff, links and instructions. |
+| At feature completion | Cover the affected consumers, backends, failures and recovery with relevant Core and [Extended](#extended) checks. Include required pre-merge checks. |
+| At a milestone, platform qualification or baseline change | Follow [Acceptance](#acceptance) for the required candidate, configurations and devices. |
+
+Check risky changes early, especially multi-queue synchronization, resource lifetime,
+public interfaces and layouts, presentation, deployed binaries and known serious
+regressions. Reuse results only while the behavior, dependencies, inputs, environment,
+artifact identity and criteria still match and no new evidence contradicts them.
+Record the original scope. A new commit alone does not invalidate results or qualify
+a new binary.
+
+For a full build, run from the repository root in PowerShell.
 
 ```powershell
 $build = "build/windows-vs2026-x64"
@@ -21,8 +37,8 @@ If `CMAKE_CXX_FLAGS_DEVELOP` is already cached as empty, use a fresh build direc
 
 ## Core
 
-Run the affected contracts, regressions and short device paths during development.
-Choose one command. Add `-N` to inspect the selection without running it.
+Filter by name or label for the affected behavior. The first command runs all of Core.
+Add `-N` to inspect the selection without running it.
 
 ```powershell
 ctest @tests -L '^core$'
@@ -39,7 +55,7 @@ than an `origo-render-` prefix.
 
 ## Extended
 
-Run the relevant checks when changing a module, toolchain or platform and before merging.
+Select the extra cases for affected modules, toolchains and platforms.
 Extended adds native queue and swapchain scenarios, capacity and rejection cases, shader
 compiler checks, and GPU synchronization tests. Use a Windows desktop session for swapchains.
 
@@ -56,8 +72,9 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
 
 | Area | Checks |
 |---|---|
-| C++, Slang or module boundaries | `python tools/check_format.py`, `python tools/check_module_boundaries.py` |
-| Python checks and runners | Run `python -B -m unittest discover -s <directory>` separately for `tools/tests`, `src/rhi/tests`, `src/app/tests/graphs` and `apps/viewer/tests`. Check the discovered count in each directory. |
+| C++ or Slang | Run `python tools/check_format.py` before handoff. |
+| Module boundaries or dependencies | Check include and link direction and run `python tools/check_module_boundaries.py`. |
+| Python checks and runners | Run `python -B -m unittest discover -s <directory>` in turn for each affected suite (`tools/tests`, `src/rhi/tests`, `src/app/tests/graphs`, `apps/viewer/tests`). Check the count in each selected directory. |
 | Dependencies, options or public headers | [Consumer builds](.github/workflows/consumer-builds.yml), including `python tools/check_reader_only.py` on Linux; verify affected standalone backend and module combinations (Profiling, RenderScene, RenderGraph, Math). |
 | Shader toolchain or compute readback | [Shader tests](src/shader/tests/README.md) (offline containers, shared layout, incremental recovery, `WriteBuffer` GPU readback) |
 | RHI, queues, bindings, swapchains or Win32 lifecycle | [RHI tests](src/rhi/tests/README.md#choose-a-check) (offscreen recipes, DrawTriangle and graph timing, timestamps, Bindless probes, swapchain and window checks) |
@@ -83,7 +100,7 @@ Also run the affected checks outside CTest. Detailed module recipes live in thei
 
 ## Acceptance
 
-For delivery, device qualification or baseline changes, check the required build options and
+For stage delivery, device qualification or baseline changes, check the required build options and
 registered test inventory on the candidate. For a full regression with no skips, run this
 **instead of** running Core and Extended separately:
 
@@ -117,3 +134,5 @@ first difference. Missing capabilities, layers, references, skipped cases and un
 remain open. Offscreen evidence covers only offscreen output. Follow the milestone's
 additional window, scene, scale, performance and memory requirements; measure performance
 on fixed workloads with warm-up and repeated samples, separately from regression wall time.
+Preserve each acceptance run and verify the archive against the originals as described in
+[the storage rules](AGENTS.md#build-and-verification-storage).
