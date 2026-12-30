@@ -49,10 +49,13 @@ namespace origo::foundry
         }
     }
 
-    StormScene::StormScene(uint32_t capacity, bool pressure, Frustum* frustum)
-        : scene(Check(render::RenderScene::Create(frustum ? render::SceneDesc{3, 2, 1, kSpatialMaps}
-                                                  : pressure ? render::SceneDesc{2, 2, 2, kMaps}
-                                                             : Capacity(capacity)))),
+    StormScene::StormScene(uint32_t capacity, bool pressure, Frustum* frustum,
+                           uint32_t overrideSection)
+        : scene(Check(render::RenderScene::Create(
+              frustum    ? render::SceneDesc{3, 2, 1, kSpatialMaps}
+              : pressure ? render::SceneDesc{capacity, 2, 2, capacity * kFaces}
+                         : Capacity(capacity)))),
+          m_OverrideSection(overrideSection),
           m_Meshes{geometry::MakePlane(1, 1).value(), geometry::MakeCube(1).value(),
                    geometry::MakeSphere(0.5f, 32, 16).value(),
                    geometry::MakeCylinder(0.5f, 1, 32).value(),
@@ -153,7 +156,8 @@ namespace origo::foundry
             const auto geometry =
                 m_Geometry.at(static_cast<size_t>(object->shape)).at(object->material);
             const auto transform = Transform(*object);
-            const render::MaterialOverride face{1, m_Override.value_or(render::MaterialId{})};
+            const render::MaterialOverride face{m_OverrideSection,
+                                                m_Override.value_or(render::MaterialId{})};
             const auto instance = Check(scene.CreateInstance(
                 {geometry, transform, true, {&face, m_Override && id == 2 ? 1u : 0u}}));
             active.emplace(id, Binding{instance, geometry, transform, sequence});

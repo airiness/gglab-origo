@@ -526,6 +526,24 @@ int main(int argc, char** argv)
             return 0;
         }
         Require(argc == 1, "Expected no arguments, --turnover or --compare reference actual");
+        const auto crossing = ReadRecipe("constant-work.txt");
+        test::CheckAgainstReference(crossing);
+        Replay replay(crossing);
+        while (!replay.IsComplete())
+        {
+            replay.Step();
+            const auto& world = replay.GetWorld();
+            const auto* b = world.Find(2);
+            Require(world.Find(1) && (b != nullptr) == (world.tick < 35) &&
+                        (world.Find(3) != nullptr) == (world.tick == 36),
+                    "Wrong membership");
+            if (b)
+                Require(b->current.orientation.w == 1.0 && b->current.orientation.y == 0.0,
+                        "Aligned cube rotated");
+            if (world.tick == 25)
+                Require(glm::length(b->current.position - glm::dvec3(5.8, 1.2152, -4)) < 1e-9,
+                        "Wrong crossing point");
+        }
         CheckOneTick();
         CheckRateAndReplay();
         CheckLiveRecording();

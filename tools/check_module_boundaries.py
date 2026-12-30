@@ -37,10 +37,11 @@ PRODUCTION_DEPENDENCIES = {
     "geometry": {"math"},
     "foundry_window": {"core", "math", "geometry", "foundry_simulation", "app_entry",
                        "app_window", "app_pacing", "window_submission", "app", "imgui",
-                       "render", "rhi", "rendergraph", "platform"},
+                       "render", "rhi", "rendergraph", "platform", "foundry_archive"},
+    "foundry_archive": {"core", "render", "rhi", "graph_capture", "capture"},
     "foundry_simulation": {"core", "math"},
     "foundry_offscreen": {"core", "geometry", "foundry_simulation", "app_entry", "render",
-                          "rhi", "shader", "graph_capture", "capture"},
+                          "rhi", "shader", "graph_capture", "capture", "foundry_archive"},
     "geometry-foundry": {"core", "math", "geometry", "foundry_simulation"},
     "platform": {"core"},
     "shader": {"core"},
@@ -71,10 +72,12 @@ def layer(module, path):
     if module.name == "geometry-foundry" and (
             path.parent == module / "window" or path == module / "include/origo/geometry-foundry/Run.h"):
         return "foundry_window"
+    if module.name == "geometry-foundry" and path in (module / "Archive.h", module / "Archive.cpp"):
+        return "foundry_archive"
     if module.name == "geometry-foundry" and path.stem in {"World", "Replay"}:
         return "foundry_simulation"
     if module.name == "geometry-foundry" and path.parent == module and path.stem in {
-            "Archive", "Offscreen", "Output", "SceneAdapter", "Submission", "Win32Offscreen"}:
+            "Offscreen", "Output", "SceneAdapter", "Submission", "Win32Offscreen"}:
         return "foundry_offscreen"
     if module.name == "app":
         if path.stem in {"Run", "ExecutionRun"}:

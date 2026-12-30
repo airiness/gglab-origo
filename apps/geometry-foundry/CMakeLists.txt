@@ -6,14 +6,16 @@ origo_source_tree(origo-foundry-simulation .)
 
 add_executable(origo-foundry-replay Main.cpp
     recipes/one-tick-lifetime.txt recipes/last-slot.txt recipes/rain.txt recipes/two-cubes.txt
-    recipes/empty.txt recipes/outside.txt recipes/ten-cubes.txt)
+    recipes/empty.txt recipes/outside.txt recipes/ten-cubes.txt recipes/constant-work.txt)
 target_link_libraries(origo-foundry-replay PRIVATE origo-foundry-simulation origo::geometry)
 origo_set_msvc_options(origo-foundry-replay)
 set_property(TARGET origo-foundry-replay PROPERTY FOLDER "Apps/Geometry Foundry")
 origo_source_tree(origo-foundry-replay .)
 set(stormSources window/Storm.cpp window/Storm.h window/StormScene.cpp window/StormUi.cpp
     window/Win32Storm.cpp window/Pressure.cpp window/PressureUi.cpp window/Pressure.h
-    window/Frustum.h window/Frustum.cpp window/FrustumUi.cpp)
+    window/Frustum.h window/Frustum.cpp window/FrustumUi.cpp
+    window/Study.h window/Study.cpp window/StudyUi.cpp)
+set(studyCapture window/Win32StudyPipe.cpp window/StudyPipe.h)
 set(entryHeader include/origo/geometry-foundry/Run.h)
 if(ORIGO_BUILD_FOUNDRY_WINDOW)
     include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
@@ -23,15 +25,27 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
     target_link_libraries(origo-foundry-window PUBLIC origo::app_entry PRIVATE origo-foundry-simulation
         origo::geometry origo::render_session origo::app_imgui origo::window_submission
         nlohmann_json::nlohmann_json bcrypt)
+    if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
+        target_sources(origo-foundry-window PRIVATE Archive.h Archive.cpp ${studyCapture})
+        target_link_libraries(origo-foundry-window PRIVATE origo::graph_capture origo::capture_io advapi32)
+        target_compile_definitions(origo-foundry-window PRIVATE ORIGO_FOUNDRY_CAPTURE=1)
+    else()
+        target_compile_definitions(origo-foundry-window PRIVATE ORIGO_FOUNDRY_CAPTURE=0)
+        origo_exclude_sources(${studyCapture})
+    endif()
     target_include_directories(origo-foundry-window PRIVATE .)
     origo_set_msvc_options(origo-foundry-window)
     origo_source_tree(origo-foundry-window .)
     add_executable(origo-foundry window/Main.cpp DeployWork.cmake
         tools/compare_storm.py tools/pressure_window.py tests/storm_cases.py tests/check_storm.py
         tests/check_window_pressure.py tools/frustum_window.py tools/frustum_reference.py tests/frustum_cases.py
-        tests/check_frustum.py)
+        tests/check_frustum.py tools/study_access.py tools/study_reference.py tools/constant_work.py
+        tests/constant_cases.py tests/check_study.py)
     if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME origo-foundry-constant-work COMMAND "${Python3_EXECUTABLE}" -I -B -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/constant_cases.py")
+        set_tests_properties(origo-foundry-constant-work PROPERTIES LABELS core)
         foreach(scope core extended)
             add_test(NAME origo-foundry-frustum-${scope} COMMAND "${Python3_EXECUTABLE}" -I -B -S
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/frustum_cases.py" ${scope})
@@ -62,7 +76,7 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
     add_dependencies(origo-foundry-window origo-foundry-work origo-foundry-imgui
         origo-foundry-scene-raster)
 else()
-    origo_exclude_sources(${stormSources} ${entryHeader} window/Main.cpp)
+    origo_exclude_sources(${studyCapture} ${stormSources} ${entryHeader} window/Main.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)

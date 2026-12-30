@@ -5,7 +5,10 @@
 Run `.\open-vs.bat foundry` at the repository root. Press **F5** to start
 [Geometry Storm](#geometry-storm). Choose **Work Under Pressure** in its emitter panel
 to open the [interactive Two Cubes experiment](#work-under-pressure), or choose
-[Beyond the Frustum](#beyond-the-frustum) to investigate culling. The filter also includes `origo-foundry-replay`,
+[Beyond the Frustum](#beyond-the-frustum) to investigate culling. Choose
+[Constant Effective Work](#constant-effective-work) in the investigation panel
+to follow a moving object through culling, removal and slot reuse.
+The filter also includes `origo-foundry-replay`,
 `origo-foundry-offscreen` and **Tests/Geometry Foundry**. Build those targets
 separately as needed. The window does not build the replay tools or tests.
 
@@ -613,6 +616,149 @@ python -I -B -S "$f/tests/check_frustum.py" "$b/space" "$b/space/repeat" "$b/pla
 python -I -B -S "$f/tests/frustum_cases.py" core
 python -I -B -S "$f/tests/frustum_cases.py" extended
 ```
+
+## Constant Effective Work
+
+Start Geometry Storm independently or through Hub. Use **Constant Effective
+Work** in the right panel. The host records a short flight and opens a
+read-only timeline. Each row selects the submitted population and its original
+list. Drag **Raw position** to compare the item with its consumer. **Follow**
+jumps to the selected section when it survived truncation. Confirm the old
+owner with **Bookmark: B at crossing**, then switch to **New owner**. Each
+selection uses that publication's object and instance generation. Follow the
+original scene and slot through vacancies. **New owner** selects the first
+published successor, which need not be in the final view. On a vacant row
+the panel labels the resident as context. A moving owner keeps its original
+mapping range until removal. The offline reader also reconstructs slot
+history for older recordings, without changing their recorded section.
+
+The flight runs at 60 Hz. Two unit cubes share one six-section geometry.
+The recording uses `configure-aligned` to disable random initial yaw. Existing
+`configure` events still sample yaw. A stays inside. B starts inside at T1,
+passes beyond the right plane by T25 and touches the ground at T35. T36 is
+a separate allocation after collection. The first three views can all consume
+six sections for different reasons. At T1 the other block's starting position
+is unknown. At T25 B still has a published binding. At T35 it has none.
+The direct image and the Work consumer are independent.
+
+The independent entry uses a square client. A rectangular window compensates
+horizontal scale in the view matrix to keep the same clip-space test. The
+reader checks the delivered matrices. Use the square entry for an identity
+view. Use `--paused` to hold each of the first three pictures until **Enter**.
+The last picture gives way to the timeline. Closing early cancels the plan.
+
+Build the window as described below. Include `graph_capture` in
+`ORIGO_APP_COMPONENTS` with Capture and Capture IO enabled for snapshots.
+Also build `origo-capture-mcp` and `origo-capture-reader`. Use a fresh output
+path for each Run. Without `--out`, the window prints its generated
+`Foundry/work-<Run>` directory relative to the working directory.
+
+```powershell
+$app = "apps/geometry-foundry"
+$exe = (Resolve-Path "$b/origo-foundry.exe").Path
+$base = @("--constant-work","--backend",$api,"--adapter",$adapter)
+& $exe @base --out "$out/pair" --paused
+$repeat = @("--replay","$out/pair/recording.txt","--exit-at-end")
+& $exe @base @repeat --capacity 12 --allow-gap --out "$out/gap"
+& $exe @base @repeat --work-budget 3168 --out "$out/six"
+& $exe @base @repeat --work-budget 3168 --capacity 12 --out "$out/full"
+& $exe @base @repeat --collect-after-removal --out "$out/late"
+& $exe @base @repeat --no-work --out "$out/direct"
+& $exe @base --rain --exit-at-end --out "$out/rain"
+```
+
+Use **Replay C=6** and **Replay C=12** for new Runs with the same events
+and 3,168 B. The panel points to both submissions at the first effective
+count or coverage change. **Budget gap** allows the second observation to
+fail admission. The two submissions before the first collection need 1,824 B
+at C=6 and 3,168 B at C=12. Without `--allow-gap`, a short budget fails before
+device creation. With it, the rejected observation has no Work copies.
+The dispatches still execute. A new Run can collect fresh evidence, never
+repair an old gap. Matching coverage alone cannot attribute timing changes.
+`--no-work` retains the direct path and omits the entire Work request.
+
+**Collect after removal** moves the unpolled pair to T25 and T35. Compare
+`early` with `view-2` to see the same publication before output and after
+delivery. The default pair freezes `view-1` early instead. No extra image or
+GPU lease is retained. **Crossing rain** uses two waves of 32 moving cubes,
+M=198 and a separate 9,120 B pair budget. Repeat with `--rain` and that
+recording. These are bounded investigations of four or seven publications.
+
+### Share a crossing
+
+Select **Share bookmark** after settlement or pass `--share-bookmark` at
+launch. Copy the exact endpoint from the window or stdout. The local named
+pipe grants one immutable crossing to the current Windows logon and user.
+The endpoint pins application, process, session, backend, Run and device
+generation. No operation moves the user's cursor. **Revoke** retires the
+endpoint. A new grant or Run needs a fresh client. `--restricted` denies
+access even with an explicit grant. Already delivered copies stay readable.
+
+```powershell
+$adapterTool = "$b/capture-mcp.pyz"
+$access = @("$app/tools/study_access.py",$adapterTool,$endpoint,"$out/pair")
+python -I -B -S @access --mode shared_selection
+python -I -B -S @access --mode open_snapshot
+python -I -B @access --mode mcp --reports "$out/pair/reports"
+```
+
+The last command is a launch specification for a local MCP stdio client.
+Use the [Capture SDK environment](../../src/devtools/capture/mcp.md) or
+use `-S` for the bounded synchronous stdio subset. Both call the same
+grant checks and Capture tools. Only use trusted local adapter code.
+`shared_selection` and `open_snapshot` take no arguments. Omit `--reports`
+for read-only access without a return directory. To return a finding, call
+`write_report` with the open handle and the five Capture report fields.
+**Open report** in the same Run validates the saved identity and evidence
+and returns to the old B. The report is separate from the host's journal.
+
+### Return both sides of the first difference
+
+For a complete two-cube investigation, use **Share T1** to replace the
+crossing grant with a separate first-view endpoint. The ordinary launch
+flag shares only the crossing. Each endpoint grants exactly one selection.
+Use the fresh endpoint and matching Run directory in both clients.
+
+~~~powershell
+$first = @("$app/tools/study_access.py",$adapterTool,$endpoint,$run,"--first")
+python -I -B -S @first --mode open_snapshot
+python -I -B @first --mode mcp --reports "$run/reports"
+~~~
+
+Call the MCP tools described above and return an independent T1 report.
+Choose **Open T1** to validate and pin the finding. **Replay C=12** starts
+a new Run, with the old endpoint retired. Share T1 again, launch new clients
+with the new endpoint and path, then return the second report. **Open pair**
+rechecks both reports before displaying the findings at T1. An invalid
+report leaves the cursor in place. Neither a gap nor a disabled observation
+can supply the complete pair. Original T25 reports remain separate.
+
+### Recheck a relocated investigation
+
+Close the window and copy the complete Run directories. No device or live
+endpoint is needed. The adapter archive also provides the shared Python reader.
+
+```powershell
+$reader = "$app/tools/constant_work.py"
+python -I -B -S $reader "$out/six" "$out/full" --reader $adapterTool
+python -I -B -S $reader "$out/pair" "$out/gap" --reader $adapterTool
+python -I -B -S $reader $left $right --reader $adapterTool --first-reports
+python -I -B -S "$app/tests/check_study.py" "$out/full" $adapterTool
+python -I -B -S "$b/capture-reader.pyz" $report --open-report --selection "$out/pair/bookmark.json"
+```
+
+The first command checks each original order and same-position consumer
+before comparing Runs. The second reports the first coverage gap and returns
+3. The third command takes the two independently reported Run directories.
+A complete investigation returns 0. Missing required files, incompatible
+versions or contradictions return 1. Direct-only and Capture-disabled plans
+return 3 for incomplete joint evidence. Inspect the raw journal for costs,
+edits and delivery positions. The comparison lists the first difference in
+delivery position separately from coverage and counts. For a recorded sweep
+with pair, gap, late and rain subdirectories containing record directories,
+append *--sweep PATH* to check_study.py. Supply *--reports LEFT RIGHT* there
+to exercise damaged T1 reports on copies of both sides. Work alone cannot explain a pixel. Use a
+separate image tied to the original presentation for pixel questions.
 
 ## Geometry Storm
 

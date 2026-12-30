@@ -43,9 +43,10 @@ namespace origo::foundry
         {
             std::string action;
             input >> action;
-            if (action == "configure")
+            if (action == "configure" || action == "configure-aligned")
             {
                 Payload p;
+                p.randomYaw = action == "configure";
                 std::string shape;
                 input >> shape;
                 const auto it = std::ranges::find(kShapes, shape);
@@ -95,7 +96,8 @@ namespace origo::foundry
             << ' ';
         if (const auto* p = std::get_if<Payload>(&intent.action))
         {
-            out << "configure " << kShapes.at(static_cast<size_t>(p->shape)) << ' '
+            out << (p->randomYaw ? "configure " : "configure-aligned ")
+                << kShapes.at(static_cast<size_t>(p->shape)) << ' '
                 << static_cast<int>(p->randomMaterial) << ' ' << p->lifetime << ' ' << p->size
                 << ' ' << p->radius << ' ' << p->gravity << ' ' << p->origin << ' ' << p->velocity
                 << ' ' << p->spread << ' ' << p->speedSpread << ' ' << p->spin;

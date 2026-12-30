@@ -108,7 +108,11 @@ namespace origo::foundry
     {
         std::string replaySource;
         std::string schedule;
-        if (options.replay.empty())
+        if (options.study)
+        {
+            study = std::make_unique<Study>(*this, replaySource, schedule);
+        }
+        else if (options.replay.empty())
         {
             if (options.frustum)
             {
@@ -170,6 +174,8 @@ namespace origo::foundry
                 Require(data.at("recording") == source.str(),
                         "Schedule belongs to another recording");
                 planned = targets.size();
+                Require(!data.contains("schema") || data.at("schema") != "foundry.constant-work/1",
+                        "Use --constant-work to replay this investigation");
                 if (data.contains("frustum"))
                 {
                     auto bodies = Frustum::Start();
@@ -201,8 +207,8 @@ namespace origo::foundry
                     "Missing spatial schedule");
             replay.emplace(std::move(recording));
         }
-        stage = std::make_unique<StormScene>(State().start.capacity, pressure.has_value(),
-                                             frustum.get());
+        stage = std::make_unique<StormScene>(State().start.capacity, pressure.has_value() || study,
+                                             frustum.get(), study ? Study::kSection : 1);
         if (!options.output.empty())
         {
             Require(fs::create_directories(options.output), "Choose a new output directory");
@@ -214,6 +220,10 @@ namespace origo::foundry
                            {"capacity", State().start.capacity},
                            {"observe", options.observe},
                            {"mode", "live"}};
+            if (study)
+            {
+                header["study"] = Json::parse(schedule);
+            }
             if (frustum)
             {
                 header["frustum"] = {{"version", 1}, {"maps", kSpatialMaps}};
@@ -386,6 +396,10 @@ namespace origo::foundry
     {
         const bool measured = journal.is_open() && stage->scene.BeginWorkCounts();
         const auto result = session.Poll();
+        if (study && !study->sealed)
+            Log({{"poll", sequence},
+                 {"deliveries", result.geometryWork.size()},
+                 {"closing", closing}});
         if (measured)
         {
             const auto counts = stage->scene.EndWorkCounts();
@@ -399,6 +413,11 @@ namespace origo::foundry
                         publication.sequence > workSequence && publication.sequence <= sequence,
                     "Wrong observation owner");
             workSequence = publication.sequence;
+            if (study)
+            {
+                study->Deliver(*this, work, closing);
+                continue;
+            }
             if (frustum)
             {
                 frustum->Deliver(*this, work, closing);
@@ -473,6 +492,9 @@ namespace origo::foundry
             for (const auto& event : window.PumpEvents())
             {
                 app::FeedImGuiInput(ImGui::GetIO(), event);
+                if (const auto* key = std::get_if<platform::KeyChanged>(&event);
+                    study && paused && key && key->pressed && key->key == platform::Key::Enter)
+                    step = true;
                 if (std::holds_alternative<platform::WindowCloseRequested>(event) ||
                     std::holds_alternative<platform::WindowThreadQuit>(event))
                     close = true;
@@ -524,7 +546,14 @@ namespace origo::foundry
                 Finish(queue, outputPoint);
                 return;
             }
-            if (end && !frustum)
+            // Pause on the already presented image. A step consumes exactly one
+            // target and never inserts a collection inside the budget pair.
+            if (study && paused && sequence && !end && !step && !output.NeedsRebuild())
+            {
+                window.WaitForEvents();
+                continue;
+            }
+            if (end && !frustum && !study)
             {
                 Finish(queue, outputPoint);
                 Collect(session, false);
@@ -564,9 +593,16 @@ namespace origo::foundry
             }
             pacer.OnFrameStarted(now);
             Finish(queue, outputPoint);
-            if (end || !pressure || !pressure->plan.defer)
+            // Both capacities use the same pair. The optional late-collection
+            // plan moves the pair to the crossing and the removal, without
+            // ever retaining a color, skipping completion, or waiting on Work.
+            if (end || (study ? sequence != (options.afterRemoval ? 2u : 1u)
+                              : !pressure || !pressure->plan.defer))
             {
-                Collect(session, false);
+                if (!study || !study->sealed)
+                    Collect(session, false);
+                if (study && end)
+                    study->Seal(*this);
             }
             if (output.Acquire())
                 continue;
@@ -578,12 +614,12 @@ namespace origo::foundry
             try
             {
                 const std::array extent{size.width, size.height};
-                if (!end && !targets.empty())
+                if (!end && !study && !targets.empty())
                     Require(extents.at(sequence) == extent, "Replay viewport differs");
                 Frame(ui, info.extent);
                 // A scene color lease is single-use. Once settled, show the investigation
                 // independently of the measured scene and its observation schedule.
-                if (frustum && !frustum->publish)
+                if ((frustum && !frustum->publish) || (study && end))
                 {
                     rg::Graph graph;
                     const auto target = graph.ImportAcquiredTexture(
@@ -610,6 +646,8 @@ namespace origo::foundry
                     }
                     continue;
                 }
+                if (study)
+                    step = false;
                 Advance();
                 Json edits = Json::array();
                 const auto before = Clock::now();
@@ -620,7 +658,11 @@ namespace origo::foundry
                 }
                 const auto edited = Clock::now();
                 render::SceneViewRequest request{view};
-                if (frustum)
+                if (study)
+                {
+                    study->Prepare(*this, session, request);
+                }
+                else if (frustum)
                 {
                     frustum->Prepare(*this, request, edits);
                 }
@@ -633,11 +675,11 @@ namespace origo::foundry
                     request.geometryWork = render::GeometryWorkRequest{
                         render::GeometryWorkInspection::Detailed, false};
                 }
-                if (!pressure && !frustum)
+                if (!pressure && !frustum && !study)
                 {
                     request.bindingInputs = stage->Inspect();
                 }
-                auto submitted = session.SubmitView(request);
+                auto submitted = session.SubmitView(request, study ? study->Primary() : nullptr);
                 const auto counts = counted ? stage->scene.EndWorkCounts() : std::nullopt;
                 const auto micros =
                     std::chrono::duration<double, std::micro>(Clock::now() - before).count();
@@ -659,7 +701,11 @@ namespace origo::foundry
                 if (drained && !recovery)
                     recovery = sequence;
                 Json pressureView;
-                if (frustum)
+                if (study)
+                {
+                    pressureView = study->Record(*this, queue, *frame);
+                }
+                else if (frustum)
                 {
                     pressureView = frustum->Record(*this, *frame);
                 }
@@ -695,6 +741,8 @@ namespace origo::foundry
                         {"pick", Inspect(*stage)},
                         {"extent", {size.width, size.height}},
                         {"workStatus", static_cast<int>(frame->geometryWorkStatus)}};
+                    if (study)
+                        row["study"] = std::move(pressureView);
                     if (frustum)
                     {
                         row["frustum"] = std::move(pressureView);
@@ -756,9 +804,14 @@ namespace origo::foundry
                 Require(ranges.size() == 1 &&
                             ranges[0].contentRevision == frame->color.GetContentRevision(),
                         "Wrong color revision");
-                outputPoint = output.Submit(compiled, imports, callbacks);
+                outputPoint = output.Submit(compiled, imports, callbacks, nullptr, nullptr,
+                                            study ? study->Output() : nullptr);
+                if (study)
+                    study->Bind(*this, queue, *frame);
                 const auto status = Settle(output);
                 Require(status.has_value(), "Missing presentation result");
+                if (study)
+                    study->Present(sequence, *status);
                 Log({{"output", sequence},
                      {"producer", producer->GetValue()},
                      {"point", outputPoint->GetValue()},

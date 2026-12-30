@@ -278,7 +278,7 @@ def direct(root, case):
     check(colors == {RED, GREEN, BLUE}, "direct sample coverage")
 
 
-def execution(pub, detailed, capacity, busy, case=TWO):
+def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry_bytes=16*1024):
     """Check this plan's complete compute/copy projection, including initialization."""
     record = pub["execution"]
     expect(record["point"], pub["point"], "execution point")
@@ -296,20 +296,27 @@ def execution(pub, detailed, capacity, busy, case=TWO):
         return (count + threads - 1)//threads
 
     tables = []
-    if pub["sequence"] == 1:
-        for table in ("instances", "geometries", "materials", "material maps"):
+    if updates is not None:
+        expect(len(array(updates, "scene updates")), 4, "table count")
+    if pub["sequence"] == 1 or updates is not None:
+        for i, table in enumerate(("instances", "geometries", "materials", "material maps")):
             clear = f"Clear scene table ({table})"
             scatter = f"Scatter scene table ({table})"
-            dispatch(clear, command="Clear scene table",
-                     groups=groups(case.maps) if table == "material maps" else 1)
-            if case.origins or table in ("geometries", "materials"):
-                dispatch(scatter, clear, command="Scatter scene table")
+            initial = pub["sequence"] == 1
+            if initial:
+                dispatch(clear, command="Clear scene table",
+                         groups=groups(case.maps) if table == "material maps" else 1)
+            count = (uint(updates[i], "updates") if updates is not None
+                     else int(bool(case.origins) or table in ("geometries", "materials")))
+            if count:
+                dispatch(scatter, *([clear] if initial else []),
+                         command="Scatter scene table", groups=groups(count))
                 tables.append(scatter)
-            else:
+            elif initial:
                 tables.append(clear)
-        if case.tested:
-            # 16 KiB, 16 bytes per clear record, 64 threads per group.
-            dispatch("Clear geometry", groups=16*1024//(16*64))
+        if pub["sequence"] == 1 and case.tested:
+            # 16 bytes per clear record, 64 threads per group.
+            dispatch("Clear geometry", groups=geometry_bytes//(16*64))
             copies["Upload geometry"] = "Clear geometry"
 
     dispatch("Clear compact work", groups=groups(max(capacity, 1)))

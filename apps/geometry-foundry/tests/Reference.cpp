@@ -121,7 +121,7 @@ namespace origo::foundry::test
                     p,
                     origin,
                     velocity,
-                    2 * std::numbers::pi * Sample(seed, key, kRotation, 0),
+                    p.randomYaw ? 2 * std::numbers::pi * Sample(seed, key, kRotation, 0) : 0.,
                     p.spin * (2 * Sample(seed, key, kRotation, 1) - 1),
                     shape,
                     material};

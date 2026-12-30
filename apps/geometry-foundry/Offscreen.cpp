@@ -39,7 +39,7 @@ namespace origo::foundry
 #if ORIGO_FOUNDRY_CAPTURE
                 if (plan.observe && plan.inspection == GeometryWorkInspection::Detailed)
                 {
-                    m_Archive.emplace(m_Ids.Run());
+                    m_Archive.emplace(m_Ids.Run(), kBurst * kSections);
                 }
 #endif
             }

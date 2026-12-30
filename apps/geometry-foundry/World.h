@@ -47,6 +47,7 @@ namespace origo::foundry
         double spread = 0;
         double speedSpread = 0;
         double spin = 0; // Maximum absolute radians per second.
+        bool randomYaw = true;
     };
 
     struct Burst

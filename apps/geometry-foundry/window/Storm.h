@@ -3,6 +3,7 @@
 #include "Replay.h"
 #include "Pressure.h"
 #include "Frustum.h"
+#include "Study.h"
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/app/Window.h>
@@ -62,6 +63,14 @@ namespace origo::foundry
         bool exitAtEnd = false;
         bool pressure = false;
         bool frustum = false;
+        bool study = false;
+        bool rain = false;
+        bool allowGap = false;
+        bool afterRemoval = false;
+        bool share = false;
+        bool restricted = false;
+        Json previous;
+        uint32_t capacity = 6;
         uint64_t budget = kPairBudget;
     };
 
@@ -88,7 +97,8 @@ namespace origo::foundry
     class StormScene
     {
     public:
-        explicit StormScene(uint32_t capacity, bool pressure, Frustum* frustum);
+        explicit StormScene(uint32_t capacity, bool pressure, Frustum* frustum,
+                            uint32_t overrideSection = 1);
         void BindSecond(bool uneven, uint64_t sequence, Json& edits);
         render::RenderScene scene;
         std::map<ObjectId, Binding> active;
@@ -102,6 +112,7 @@ namespace origo::foundry
         void Published(const render::ScenePublishReceipt& receipt);
 
     private:
+        uint32_t m_OverrideSection;
         std::optional<render::MaterialId> m_Override;
         std::array<geometry::ProceduralGeometry, 5> m_Meshes;
         std::array<std::array<render::GeometryId, 4>, 5> m_Geometry;
@@ -125,6 +136,7 @@ namespace origo::foundry
                   app::ImGuiSession& ui, render::SceneSession& session);
         void Seal(bool cancelled);
         std::optional<Launch> next;
+        std::unique_ptr<Study> study;
         std::optional<Pressure> pressure;
         std::unique_ptr<Frustum> frustum;
         Launch options;

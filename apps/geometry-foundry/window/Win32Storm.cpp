@@ -107,14 +107,19 @@ namespace origo::foundry
             ui.UploadFont();
             constexpr uint64_t kGeometryBytes = 8 * 1024 * 1024;
             constexpr uint64_t kInspectionBytes = 64 * 1024 * 1024;
-            auto session = Check(render::SceneSession::Create(
-                device, storm.stage->scene, programs, kGeometryBytes,
-                {storm.pressure ? storm.pressure->budget : kInspectionBytes, 2}));
+            auto session = Check(
+                render::SceneSession::Create(device, storm.stage->scene, programs, kGeometryBytes,
+                                             {storm.study      ? storm.options.budget
+                                              : storm.pressure ? storm.pressure->budget
+                                                               : kInspectionBytes,
+                                              2}));
             std::exception_ptr failed;
             try
             {
                 result.stage = "window";
                 window.Show();
+                if (storm.study)
+                    storm.study->backend = result.backend == "Vulkan" ? "vulkan" : "d3d12";
                 storm.Draw(window, device, chain, ui, *session);
             }
             catch (...)
@@ -156,6 +161,8 @@ namespace origo::foundry
 
     void Storm::Seal(bool cancelled)
     {
+        if (study && !cancelled)
+            study->Seal(*this);
         if (!options.output.empty())
         {
             if (live && State().tick)
@@ -178,6 +185,7 @@ namespace origo::foundry
         try
         {
             Launch launch;
+            bool budgetSet = false;
             auto backend =
                 ORIGO_RHI_HAS_VULKAN ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12;
             std::optional<rhi::AdapterRequest> adapter;
@@ -210,12 +218,30 @@ namespace origo::foundry
                 {
                     launch.frustum = true;
                 }
+                else if (key == "--constant-work")
+                    launch.study = true;
+                else if (key == "--rain")
+                    launch.rain = true;
+                else if (key == "--allow-gap")
+                    launch.allowGap = true;
+                else if (key == "--collect-after-removal")
+                    launch.afterRemoval = true;
+                else if (key == "--share-bookmark")
+                    launch.share = true;
+                else if (key == "--restricted")
+                    launch.restricted = true;
+                else if (key == "--capacity")
+                {
+                    const std::string_view capacity = value();
+                    Require(capacity == "6" || capacity == "12", "Expected C=6 or 12");
+                    launch.capacity = capacity == "6" ? 6 : 12;
+                }
                 else if (key == "--work-budget")
                 {
                     const std::string_view amount = value();
                     Require(amount == "1824" || amount == "3168", "Expected 1824 or 3168 bytes");
                     launch.budget = amount == "1824" ? kPairBudget : kFullBudget;
-                    launch.pressure = true;
+                    budgetSet = true;
                 }
                 else if (key == "--paused")
                     launch.paused = true;
@@ -230,15 +256,25 @@ namespace origo::foundry
                 else
                     throw std::runtime_error("Unknown Geometry Storm argument");
             }
-            Require(!launch.exitAtEnd || !launch.replay.empty(), "--exit-at-end needs --replay");
+            if (budgetSet && !launch.study)
+                launch.pressure = true;
+            Require(launch.study ||
+                        !(launch.rain || launch.share || launch.allowGap || launch.afterRemoval ||
+                          launch.restricted || launch.capacity != 6),
+                    "Investigation options require --constant-work");
+            Require(!launch.study || !(launch.pressure || launch.frustum), "Choose one experiment");
+            Require(!launch.exitAtEnd || launch.study || !launch.replay.empty(),
+                    "--exit-at-end needs a plan");
             Require(!(launch.pressure && launch.frustum), "Choose one experiment");
             Require(!(launch.pressure || launch.frustum) || launch.replay.empty(),
                     "Replay owns its Work plan");
             std::optional<Storm> current(std::in_place, launch);
             result.stage = "device";
             result.backend = backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
-            app::Window window(
-                {L"OrigoGeometryFoundry", L"Geometry Storm", {1024, 640}, launch.diagnostics});
+            app::Window window({L"OrigoGeometryFoundry",
+                                L"Geometry Storm",
+                                {current->study ? 720u : 1024u, current->study ? 720u : 640u},
+                                launch.diagnostics});
             try
             {
                 auto instance = Check(rhi::Instance::Create({backend, true}));
@@ -290,7 +326,9 @@ namespace origo::foundry
                                     auto next = *current->next;
                                     current->Seal(false);
                                     current.emplace(next);
-                                    std::cout << (current->frustum ? "Frustum" : "Pressure")
+                                    std::cout << (current->study     ? "Constant work"
+                                                  : current->frustum ? "Frustum"
+                                                                     : "Pressure")
                                               << " run=" << current->run << std::endl;
                                 }
                             });

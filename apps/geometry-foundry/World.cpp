@@ -62,7 +62,7 @@ namespace origo::foundry
                 p.randomMaterial ? static_cast<uint32_t>(sample(Channel::Material, 0) * kColors)
                                  : 0u;
             const auto velocity = p.velocity + p.speedSpread * offset(Channel::Velocity);
-            const auto yaw = sample(Channel::Rotation, 0) * 2 * std::numbers::pi;
+            const auto yaw = p.randomYaw ? sample(Channel::Rotation, 0) * 2 * std::numbers::pi : 0.;
             const Pose initial{p.origin + p.spread * offset(Channel::Position),
                                glm::angleAxis(yaw, glm::dvec3(0, 1, 0))};
             const double spin = p.spin * (2 * sample(Channel::Rotation, 1) - 1);

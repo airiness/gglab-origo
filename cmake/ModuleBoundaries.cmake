@@ -38,16 +38,19 @@ origo_check_links(origo_geometry PUBLIC origo_math)
 origo_check_links(origo-geometry-tests PRIVATE origo_geometry)
 origo_check_links(origo-foundry-simulation PUBLIC origo_math)
 origo_check_links(origo-foundry-replay PRIVATE origo-foundry-simulation origo_geometry)
+set(foundryCaptureLinks)
+set(foundryLiveLinks)
+if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
+    set(foundryCaptureLinks origo_graph_capture origo_capture_io)
+    set(foundryLiveLinks advapi32)
+endif()
 origo_check_links(origo-foundry-window PUBLIC origo_app_entry
     PRIVATE origo-foundry-simulation origo_geometry origo_render_session origo_app_imgui
-        origo_window_submission nlohmann_json nlohmann_json::nlohmann_json bcrypt)
+        origo_window_submission nlohmann_json nlohmann_json::nlohmann_json bcrypt
+        ${foundryCaptureLinks} ${foundryLiveLinks})
 origo_check_links(origo-foundry PRIVATE origo-foundry-window)
 origo_check_links(origo-foundry-tests PRIVATE origo-foundry-simulation)
 origo_check_links(origo-foundry-submission-tests PRIVATE origo_render_session)
-set(foundryCaptureLinks)
-if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
-    set(foundryCaptureLinks origo_graph_capture origo_capture_io)
-endif()
 origo_check_links(origo-foundry-offscreen PRIVATE origo-foundry-simulation origo_geometry
     origo_render_session origo_app_entry origo_shader nlohmann_json nlohmann_json::nlohmann_json
     bcrypt ${foundryCaptureLinks})

@@ -77,9 +77,11 @@ namespace origo::foundry
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.06f, 0.095f, 0.15f, 1});
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.12f, 0.27f, 0.33f, 1});
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.16f, 0.41f, 0.47f, 1});
-        if (frustum || pressure)
+        if (frustum || pressure || study)
         {
-            if (frustum)
+            if (study)
+                study->Controls(*this);
+            else if (frustum)
             {
                 frustum->Controls(*this);
             }
@@ -188,6 +190,9 @@ namespace origo::foundry
         Panel("Investigation", io.DisplaySize.x - kRail - 16, 535);
         ImGui::TextColored(kMint, replay ? "REPLAY" : paused ? "PAUSED" : "LIVE");
         ImGui::Separator();
+        if (live && !pending && Button("Constant Effective Work"))
+            next = Launch{
+                .diagnostics = options.diagnostics, .observe = options.observe, .study = true};
         ImGui::Text("Tick        %llu", world.tick);
         ImGui::Text("Living      %zu", world.active.size());
         ImGui::Text("Peak        %llu", peak);

@@ -2,12 +2,24 @@
 
 #include <origo/app/GraphCapture.h>
 #include <origo/capture/Package.h>
+#include <origo/core/Require.h>
+
+#include <algorithm>
+#include <bit>
+#include <fstream>
+#include <set>
 
 namespace origo::foundry
 {
     namespace
     {
         using namespace capture;
+        using core::Require;
+
+        template <typename T> auto Bits(const T& value)
+        {
+            return std::bit_cast<std::array<uint32_t, sizeof(T) / sizeof(float)>>(value);
+        }
 
         template <typename Tag> ObjectKey Key(render::SceneObjectId<Tag> id)
         {
@@ -56,8 +68,75 @@ namespace origo::foundry
 
         constexpr size_t kMaxViews = 8;
         constexpr uint32_t kSlice = 1024; // execution-snapshot item limit per package.
-        constexpr size_t kItems = kBurst * kSections;
         constexpr size_t kMegabyte = 1024 * 1024;
+    }
+
+    Json ReadFinding(const fs::path& root, const Json& grant)
+    {
+        const auto& selection = grant.at("selection");
+        const auto dir = root / "reports" /
+                         ("origo-report-" + selection.at("primary").at("run").get<std::string>() +
+                          "-" + selection.at("revision").get<std::string>());
+        const auto path = dir / "report.json";
+        Require(fs::is_directory(fs::symlink_status(dir.parent_path())) &&
+                    fs::is_directory(fs::symlink_status(dir)) &&
+                    fs::is_regular_file(fs::symlink_status(path)) && fs::hard_link_count(path) == 1,
+                "Missing or linked report");
+        constexpr size_t kReportBytes = 16 * 1024;
+        const auto size = fs::file_size(path);
+        Require(size && size <= kReportBytes, "Invalid report size");
+        std::string bytes(static_cast<size_t>(size), '\0');
+        std::ifstream input(path, std::ios::binary);
+        Require(input.read(bytes.data(), static_cast<std::streamsize>(size)) &&
+                    input.peek() == std::char_traits<char>::eof() && bytes.find('\0') == bytes.npos,
+                "Invalid report file");
+        std::vector<std::set<std::string>> keys;
+        const auto doc = Json::parse(
+            bytes,
+            [&](int depth, Json::parse_event_t event, Json& node)
+            {
+                // The deepest field is selection.section.instance.generation.
+                Require(depth <= 4, "Invalid report depth");
+                if (event == Json::parse_event_t::object_start)
+                    keys.emplace_back();
+                else if (event == Json::parse_event_t::object_end)
+                    keys.pop_back();
+                else if (event == Json::parse_event_t::key)
+                    Require(keys.back().insert(node.get<std::string>()).second, "Duplicate field");
+                return true;
+            });
+        Require(doc.size() == 8 && doc.at("schema") == "origo.investigation/1" &&
+                    doc.at("selection").dump() == selection.dump(),
+                "Wrong report selection");
+
+        // ReadPackage verifies the execution bytes, format and evidence references.
+        // The manifest digest was pinned when this exact selection was frozen.
+        const auto package = capture::ReadPackage(dir / "evidence");
+        const auto& evidence = package.evidence.at(0);
+        const auto& snapshot = std::get<capture::ArchivedExecution>(evidence.description);
+        const Json source{{"packageId", package.id},
+                          {"profile", package.profile},
+                          {"manifestSha256", package.manifestSha256},
+                          {"evidenceId", evidence.id},
+                          {"cutoff", std::to_string(package.cutoff.value)},
+                          {"cutoffDomain", package.cutoff.domain}};
+        Require(doc.at("source").dump() == source.dump() &&
+                    source.at("manifestSha256") == grant.at("manifestSha256") &&
+                    source.at("cutoff") == grant.at("cutoff") && snapshot.scene &&
+                    snapshot.scene->section && snapshot.row.submission.output &&
+                    (selection.at("revision") == "1" ||
+                     snapshot.row.submission.work == Delivery::Available),
+                "Report does not match the frozen execution");
+        constexpr size_t kFieldBytes = 1024;
+        for (const auto* name : {"author", "ruleVersion", "finding", "limits", "nextExperiment"})
+        {
+            const auto value = doc.at(name).get<std::string>();
+            Require(
+                value.size() <= kFieldBytes && value.find_first_not_of(' ') != value.npos &&
+                    std::ranges::none_of(value, [](unsigned char c) { return c < 32 || c == 127; }),
+                "Invalid report text");
+        }
+        return doc;
     }
 
     Json WorkPasses(const render::ScenePublishReceipt& pub)
@@ -155,11 +234,12 @@ namespace origo::foundry
         return result;
     }
 
-    Archive::Archive(uint64_t run)
+    Archive::Archive(uint64_t run, size_t items, uint64_t earlySequence)
         : m_Index(run,
-                  {kMaxViews, 4 * kMaxViews, 64 * 1024, kMaxViews, kItems,
-                   kMaxViews * kItems * sizeof(WorkItem), kMaxViews * sizeof(SceneEvidence)},
-                  {1, 2, 2, kSlice, kMegabyte})
+                  {kMaxViews, 4 * kMaxViews, 64 * 1024, kMaxViews, items,
+                   kMaxViews * items * sizeof(WorkItem), kMaxViews * sizeof(SceneEvidence)},
+                  {1, 2, 2, kSlice, kMegabyte}),
+          m_EarlySequence(earlySequence)
     {
     }
 
@@ -201,7 +281,8 @@ namespace origo::foundry
         }
         Require(m_Index.Append(row, &scene) && m_Views.emplace(pub.sequence, row).second,
                 "Cannot index view");
-        if (!m_Early && row.work == Delivery::Pending)
+        if (!m_Early && row.work == Delivery::Pending &&
+            (!m_EarlySequence || pub.sequence == m_EarlySequence))
         {
             m_Early = Freeze(m_Index, primary.id, {});
         }
@@ -259,12 +340,19 @@ namespace origo::foundry
 
     void Archive::Bind(const rhi::Queue& queue, rhi::SyncPoint point,
                        const rg::ExecutionObservation& output, uint64_t sequence, uint64_t producer,
-                       uint64_t color)
+                       uint64_t color, bool window)
     {
         auto& row = m_Views.at(sequence);
         const auto graph = app::CaptureGraph(queue, point, output, nullptr).value();
-        Require(row.BindOutput(graph, producer, color, false) && m_Index.Update(row),
+        Require(row.BindOutput(graph, producer, color, window) && m_Index.Update(row),
                 "Wrong output producer");
+    }
+
+    void Archive::Present(uint64_t sequence, capture::Presentation result)
+    {
+        auto& row = m_Views.at(sequence);
+        Require(row.output && row.Present(row.output->id, result) && m_Index.Update(row),
+                "Missing presentation receipt");
     }
 
     void Archive::Save(const fs::path& directory)
