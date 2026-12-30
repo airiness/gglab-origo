@@ -359,6 +359,50 @@ carries an absent item payload. IDs, counts and flags retain their JSON types.
 The CPU prefix, consumer and pass-order controls also run with
 `python -I -B -S "$app/tests/pressure_cases.py"` without a device.
 
+### Capacity and dispatch boundaries
+
+The same console host supports the following independent one-tick inputs.
+Choose the case and capacity before reading a result. Pass the case to the
+reader with `--case` (`two-cubes` by default). Use a fresh output directory
+for each invocation. Both the host and reader reject capacities above M.
+
+| Case | Recording | M | Detailed expectation |
+|---|---|---|---|
+| `uneven` | two-cubes.txt | 12 | A has six sections. B binds the smaller cube with its last two faces in one section. R=11. At C=7 accept A0..5 B0 or B0..4 A0..1. At C=12 check all eleven items and the cleared tail. |
+| `empty` | empty.txt | 12 | No instances. There is no section selection. |
+| `disabled` | two-cubes.txt | 12 | Two instances with raster disabled. B1 still has published inputs. Both tested and passed are zero. |
+| `outside` | outside.txt | 12 | Two enabled cubes wholly beyond the right plane. Only this case enables the existing Work culling option. Expect two tested, none passed and twelve direct draws. |
+| `ten-cubes` | ten-cubes.txt | 66 | Ten shared six-section cubes, R=60. The eight additional cubes are offscreen with culling disabled. C=63, 64 and 65 each yield E=60. |
+
+```powershell
+foreach ($job in 'uneven 7','uneven 12','empty 8','disabled 8','outside 8',
+                  'ten-cubes 63','ten-cubes 64','ten-cubes 65') {
+    $case, $c = $job.Split(' ')
+    $inputName = if ($case -in 'uneven','disabled') { 'two-cubes' } else { $case }
+    $dir = "$out/$case-$c"
+    & $exe $api $adapter $case "$app/recipes/$inputName.txt" $dir capture $c
+    if ($LASTEXITCODE) { throw "Replay failed for $job" }
+    python -I -B -S $check $dir capture $c --case $case --reader $reader
+    if ($LASTEXITCODE) { throw "Inspection failed for $job" }
+}
+```
+
+For additional cases the report includes both geometry versions and the
+recorded `consumeGroups` for each observed publication. A present dispatch
+uses 64 threads per group and covers C, so expect X=1, 1, 2 in the ten-cube
+sweep. At C>0 the empty and disabled views clear the checks without a
+consumer dispatch. The outside view dispatches the consumer with zero
+effective items. All three still deliver counts and a cleared fixed map.
+Detailed evidence keeps M fixed entries and C list and check entries.
+Only the original first E entries belong in the capture payload. Verify
+the zero suffix separately. Counts alone cannot certify consumption.
+
+To exercise refusal, request `capture 67` for `ten-cubes` or `capture 13`
+for `two-cubes`. Expect a nonzero exit before device selection and no
+record directory. Repeat at 65 or 12 with a new destination. Each Run
+stands alone. A larger result cannot supply missing items from a truncated
+or unobserved view. The prefix does not identify unseen reservations.
+
 ## Geometry Storm
 
 Build the Windows host independently of Viewer and Hub. From a developer PowerShell

@@ -122,7 +122,7 @@ try
     Require(argc >= 7, "Expected vulkan|d3d12 adapter case recipe destination mode [options]");
     const std::string_view mode = argv[6];
     Plan plan{argv[3], argv[4], argv[5], mode != "plain", mode == "limited" ? 1u : 8u, true};
-    if (plan.name == "two-cubes")
+    if (plan.IsPressure())
     {
         plan.workGroups = 2;
         Require((mode == "plain" && argc == 7) || (mode == "statistics" && argc == 8) ||
@@ -131,7 +131,7 @@ try
         if (plan.observe)
         {
             plan.workCapacity = Number<uint32_t>(argv[7]);
-            Require(*plan.workCapacity <= kCubes * kSections, "Capacity exceeds the material map");
+            Require(*plan.workCapacity <= plan.PressureMaps(), "Capacity exceeds the material map");
         }
         if (mode == "statistics")
         {

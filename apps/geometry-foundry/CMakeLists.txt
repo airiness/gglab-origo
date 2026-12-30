@@ -5,7 +5,8 @@ set_property(TARGET origo-foundry-simulation PROPERTY FOLDER "Apps/Geometry Foun
 origo_source_tree(origo-foundry-simulation .)
 
 add_executable(origo-foundry-replay Main.cpp
-    recipes/one-tick-lifetime.txt recipes/last-slot.txt recipes/rain.txt recipes/two-cubes.txt)
+    recipes/one-tick-lifetime.txt recipes/last-slot.txt recipes/rain.txt recipes/two-cubes.txt
+    recipes/empty.txt recipes/outside.txt recipes/ten-cubes.txt)
 target_link_libraries(origo-foundry-replay PRIVATE origo-foundry-simulation origo::geometry)
 origo_set_msvc_options(origo-foundry-replay)
 set_property(TARGET origo-foundry-replay PROPERTY FOLDER "Apps/Geometry Foundry")

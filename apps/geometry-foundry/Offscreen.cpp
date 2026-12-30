@@ -80,25 +80,24 @@ namespace origo::foundry
                 View(world.tick, desired.size(), color, purpose);
             }
 
-            void TwoCubes(const World& world)
+            void Pressure(const World& world)
             {
-                auto target = m_Adapter.Sample(world, {0, 1});
-                Require(target.size() == kCubes, "Expected two cubes");
-                // Both bind the unit mesh. Only the second overrides its -X face.
-                target.begin()->second.faceMaterial.reset();
+                const auto target = m_Adapter.Sample(world);
+                const auto count = m_Plan.name == "empty" ? 0u : m_Plan.PressureSlots();
+                Require(target.size() == count, "Unexpected cube count");
                 Require(!m_Adapter.Apply(target, m_Session), "Cannot bind cubes");
                 if (m_Plan.pairBudget)
                 {
                     // Deliberately leave the first readback charged. The second direct
                     // image is useful even when its observation cannot be admitted.
-                    View(world.tick, kCubes, Color::Discard, "first");
-                    View(world.tick, kCubes, Color::Output, "second");
+                    View(world.tick, count, Color::Discard, "first");
+                    View(world.tick, count, Color::Output, "second");
                     Drain("pair");
-                    View(world.tick, kCubes, Color::Discard, "recovered");
+                    View(world.tick, count, Color::Discard, "recovered");
                 }
                 else
                 {
-                    View(world.tick, kCubes, Color::Output, "view");
+                    View(world.tick, count, Color::Output, "view");
                 }
             }
 
@@ -110,11 +109,11 @@ namespace origo::foundry
                                          .extent = kExtent,
                                          .clearColor = {0, 0, 1, 1}};
                 SceneViewRequest request{view};
-                if (m_Plan.observe && m_Adapter.Size())
+                if (m_Plan.observe && (m_Adapter.Size() || m_Plan.IsPressure()))
                 {
                     request.bindingInputs = m_Adapter.Selection();
-                    request.geometryWork =
-                        GeometryWorkRequest{m_Plan.inspection, false, m_Plan.workCapacity};
+                    request.geometryWork = GeometryWorkRequest{
+                        m_Plan.inspection, m_Plan.name == "outside", m_Plan.workCapacity};
                     if (m_Plan.workCapacity)
                     {
                         request.includeGraphDiagnostics = true;
@@ -489,10 +488,10 @@ namespace origo::foundry
         {
             using enum Host::Color;
             const auto& world = replay.GetWorld();
-            if (plan.name == "two-cubes")
+            if (plan.IsPressure())
             {
                 Advance(replay, 1, history);
-                host.TwoCubes(world);
+                host.Pressure(world);
             }
             else if (plan.name == "bindings")
             {
@@ -548,8 +547,8 @@ namespace origo::foundry
                      {"groups", plan.workGroups},
                      {"output", nullptr}};
         const bool slot = plan.name == "slot" || plan.name == "mapping" || plan.name == "expanded";
-        const auto smallCapacity = plan.name == "two-cubes" ? kCubes : 1u;
-        Require(slot || plan.name == "two-cubes" || plan.name == "odd" || plan.name == "even" ||
+        const auto smallCapacity = plan.IsPressure() ? plan.PressureSlots() : 1u;
+        Require(slot || plan.IsPressure() || plan.name == "odd" || plan.name == "even" ||
                     plan.name == "bindings",
                 "Unknown plan");
         Require(replay.GetWorld().start.tickRate == 120 &&
@@ -562,10 +561,11 @@ namespace origo::foundry
         copy.close();
         const uint32_t instances = slot ? kBurst + (plan.name != "slot") : smallCapacity;
         const uint32_t maps = slot ? kBurst + (plan.name == "expanded") : smallCapacity;
-        const SceneDesc desc{instances, 2, 2, maps * kSections};
+        const SceneDesc desc{instances, 2, 2,
+                             plan.IsPressure() ? plan.PressureMaps() : maps * kSections};
         history["capacity"] = {desc.instanceCapacity, desc.materialMapCapacity};
         auto scene = Take(RenderScene::Create(desc));
-        SceneAdapter adapter(scene, history);
+        SceneAdapter adapter(scene, history, plan);
         // Two cubes including directory and section records, plus Detailed readbacks.
         constexpr uint64_t kGeometryBytes = 16 * 1024;
         constexpr uint64_t kWorkBytes = 16 * 1024 * 1024;

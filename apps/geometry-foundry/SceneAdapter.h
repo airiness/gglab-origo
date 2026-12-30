@@ -33,7 +33,7 @@ namespace origo::foundry
     class SceneAdapter
     {
     public:
-        SceneAdapter(render::RenderScene& scene, Json& history);
+        SceneAdapter(render::RenderScene& scene, Json& history, const Plan& plan);
         Target Warmup() const;
         Target Sample(const World& world, Appearance appearance = {}) const;
         std::optional<render::SceneError> Apply(const Target& target,
@@ -52,6 +52,7 @@ namespace origo::foundry
 
         render::RenderScene& m_Scene;
         Json& m_History;
+        const Plan& m_Plan;
         std::array<render::MaterialId, 2> m_Materials;
         std::array<render::GeometryId, 2> m_Geometries;
         std::map<ObjectId, Binding> m_Accepted;

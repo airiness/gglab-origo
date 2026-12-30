@@ -6,14 +6,16 @@ namespace origo::foundry
 {
     namespace
     {
+        constexpr ObjectId kSecondCube = 2;
+
         Json Material(std::optional<render::MaterialId> id)
         {
             return id ? Identity(*id) : Json(nullptr);
         }
     }
 
-    SceneAdapter::SceneAdapter(render::RenderScene& scene, Json& history)
-        : m_Scene(scene), m_History(history)
+    SceneAdapter::SceneAdapter(render::RenderScene& scene, Json& history, const Plan& plan)
+        : m_Scene(scene), m_History(history), m_Plan(plan)
     {
         const std::array colors{glm::vec4{1, 0, 0, 1}, glm::vec4{0, 1, 0, 1}};
         for (size_t i = 0; i < colors.size(); ++i)
@@ -34,6 +36,16 @@ namespace origo::foundry
             {
                 sections.push_back(
                     {section.firstTriangle, section.triangleCount, m_Materials.front()});
+            }
+            if (i == 1 && plan.name == "uneven")
+            {
+                // Combine the last two faces without changing the index stream.
+                const auto tail = sections.back();
+                sections.pop_back();
+                sections.back().triangleCount += tail.triangleCount;
+            }
+            for (const auto& section : sections)
+            {
                 record["sections"].push_back(
                     {section.firstTriangle, section.triangleCount, Identity(m_Materials.front())});
             }
@@ -78,8 +90,14 @@ namespace origo::foundry
             {
                 material = m_Materials.at(*appearance.faceMaterial);
             }
-            result.emplace(object.id, Desired{glm::mat4(transform),
-                                              m_Geometries.at(appearance.mesh), material});
+            const bool selected = m_Plan.IsPressure() && object.id == kSecondCube;
+            const size_t mesh = selected && m_Plan.name == "uneven" ? 1 : appearance.mesh;
+            if (selected)
+            {
+                material = m_Materials.at(1);
+            }
+            result.emplace(object.id,
+                           Desired{glm::mat4(transform), m_Geometries.at(mesh), material});
         }
         return result;
     }
@@ -90,7 +108,9 @@ namespace origo::foundry
         {
             return {};
         }
-        return render::SceneSection{m_Accepted.rbegin()->second.instance, kFace};
+        const auto& binding =
+            m_Plan.IsPressure() ? m_Accepted.at(kSecondCube) : m_Accepted.rbegin()->second;
+        return render::SceneSection{binding.instance, kFace};
     }
 
     std::optional<render::SceneError> SceneAdapter::Apply(const Target& target,
@@ -142,7 +162,7 @@ namespace origo::foundry
             }
             if (value.geometry != wanted.geometry)
             {
-                // Both pool geometries have the same six faces. Replace overrides atomically.
+                // Replace overrides atomically when changing the mesh.
                 const render::MaterialOverride face{
                     kFace, wanted.faceMaterial.value_or(render::MaterialId{})};
                 if (auto error = m_Scene.SetInstanceGeometry(
@@ -181,8 +201,10 @@ namespace origo::foundry
             }
             const render::MaterialOverride face{kFace,
                                                 wanted.faceMaterial.value_or(render::MaterialId{})};
-            auto result = m_Scene.CreateInstance(
-                {wanted.geometry, wanted.transform, true, {&face, wanted.faceMaterial ? 1u : 0u}});
+            auto result = m_Scene.CreateInstance({wanted.geometry,
+                                                  wanted.transform,
+                                                  m_Plan.name != "disabled",
+                                                  {&face, wanted.faceMaterial ? 1u : 0u}});
             if (auto* error = std::get_if<render::SceneError>(&result))
             {
                 auto& row = m_History["rejections"].emplace_back(
@@ -202,6 +224,10 @@ namespace origo::foundry
                 m_Accepted.emplace(id, Binding{std::get<render::InstanceId>(result), wanted});
             Require(inserted, "Duplicate object");
             record("create", id, it->second);
+            if (m_Plan.name == "disabled")
+            {
+                m_History["edits"].back()["rasterEnabled"] = false;
+            }
         }
         return {};
     }

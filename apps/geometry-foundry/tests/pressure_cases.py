@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_offscreen import key
-from check_pressure import bits, blocks, execution, schedule, snapshot, verify_result
+from check_pressure import CASES, bits, blocks, execution, schedule, snapshot, verify_result
 
 
 def reject(label, action, reason=None):
@@ -222,8 +222,8 @@ def second_output(run, graph, submission):
     section = dict(binding=binding, mapSlot=7, rasterEnabled=True, upload=None,
                    objectToWorld=transform, firstTriangle=2, triangleCount=2,
                    indices=[4, 5, 6], position=bits(-.5, -.5, -.5), linearRgba=bits(0, 1, 0, 1))
-    scene = dict(primary=primary, publication=publication, section=section, uploadBytes="0",
-                 uploadCounts=["0"]*4, results=dict(check=None, counts=None))
+    scene = dict(primary=primary, publication=publication, section=section, inputs="available",
+                 uploadBytes="0", uploadCounts=["0"]*4, results=dict(check=None, counts=None))
     work = dict(state="budget-full", first=0, limit=0, counts=None, payload="absent", items=None)
     view = dict(scene=scene, work=work, publication=publication, primary=dict(id=primary),
                 presentation="offscreen", color="1", output=dict(id=output, producer=primary, color="1"))
@@ -242,5 +242,59 @@ second_output(92, "10", "11")
 # Graph and submission identifiers have separate scopes.
 second_output(92, "3", "8")
 
+# A has six sections. B has five. In particular B-first may end at A1,
+# while the same capacity in the opposite order ends at B0.
+short = (6, 5)
+for count in (0, 1, 4, 5, 6, 7, 10, 11):
+    for order in ("0123456789a", "6789a012345"):
+        blocks(rows(order[:count]), count, short)
+for bad in ("6789ab0", "6789012", "0123678", "6789a67", "0123457", "6789a10"):
+    reject("unequal "+bad, lambda: blocks(rows(bad), 7, short))
+
+# A cleared capacity tail is not part of the consumed prefix.
+unwritten = dict(status=0, instance=[0, 0], geometry=[0, 0], material=[0, 0], map=0,
+                 section=0, range=[0, 0], indices=[0]*3, local=[0]*4, world=[0]*4)
+for plan, tested in (("empty", 0), ("disabled", 0), ("outside", 2)):
+    case = CASES[plan]
+    no_work = dict(original, capacity=1, fixed=[[0]*4]*12, list=[[0]*4], checks=[unwritten],
+                   culling=plan=="outside", statistics=dict(original["statistics"], tested=tested,
+                   passed=0, requested=0, effective=0, dropped=0, overflow=0))
+
+    def no_demand(payload):
+        pub = dict(sequence=1, revision=6, point=17, result=payload)
+        if verify_result(data, pub, 1, True, case) != []:
+            raise AssertionError("empty prefix expected")
+
+    no_demand(no_work)
+    for field, piece in (("list", "list tail"), ("checks", "check tail"), ("fixed", "fixed map")):
+        damaged = deepcopy(no_work)
+        damaged[field][0] = original[field][0]
+        reject(field, lambda: no_demand(damaged), piece)
+    reject("trimmed capacity", lambda: no_demand(dict(no_work, list=[])), "list length")
+    reject("wrong tested", lambda: no_demand(dict(no_work, statistics=dict(
+           no_work["statistics"], tested=1))), "counters")
+    no_demand(no_work)
+
+# All ten blocks fit. The command width is a property of capacity, not E.
+ten = CASES["ten-cubes"]
+reverse_blocks = [[slot, face, 1, 1] for slot in reversed(range(10)) for face in range(6)]
+blocks(reverse_blocks, 60, (6,)*10)
+reject("duplicate final block", lambda: blocks(reverse_blocks[:54]+reverse_blocks[:6],
+                                                60, (6,)*10))
+for capacity, expected_groups in ((63, 1), (64, 1), (65, 2)):
+    pub = projection(full, False)
+    nodes = {p["name"]: p for p in pub["execution"]["passes"]}
+    for name in ("Clear scene table (material maps)", "Clear fixed work"):
+        nodes[name]["dispatches"][0][1][0] = 2
+    for name in ("Clear compact work", "Clear work checks", "Consume work"):
+        nodes[name]["dispatches"][0][1][0] = expected_groups
+    execution(pub, True, capacity, False, ten)
+    dispatch = nodes["Consume work"]["dispatches"][0][1]
+    dispatch[0] = 3 - expected_groups
+    reject("wrong group count", lambda: execution(pub, True, capacity, False, ten),
+           "Consume work dispatches")
+    dispatch[0] = expected_groups
+    execution(pub, True, capacity, False, ten)
+
 verify(original)
-print("Two Cubes CPU prefix, consumer, pass dependencies, types, identities and recovery passed")
+print("Capacity sweep prefixes, tails, dispatches, consumption, identities and recovery passed")

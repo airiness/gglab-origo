@@ -26,6 +26,8 @@ namespace origo::foundry
     inline constexpr uint32_t kBurst = 1024;
 
     inline constexpr uint32_t kCubes = 2;
+    inline constexpr uint32_t kDispatchCubes = 10;
+    inline constexpr uint32_t kDispatchMaps = (kDispatchCubes + 1) * kSections;
 
     struct Plan
     {
@@ -38,6 +40,19 @@ namespace origo::foundry
         render::GeometryWorkInspection inspection = render::GeometryWorkInspection::Detailed;
         std::optional<uint32_t> workCapacity{};
         std::optional<uint64_t> pairBudget{};
+
+        bool IsPressure() const
+        {
+            return name == "two-cubes" || name == "uneven" || name == "empty" ||
+                   name == "disabled" || name == "outside" || name == "ten-cubes";
+        }
+
+        uint32_t PressureSlots() const { return name == "ten-cubes" ? kDispatchCubes : kCubes; }
+        uint32_t PressureMaps() const
+        {
+            // Leave six mappings free to vary list capacity across a 64-thread boundary.
+            return name == "ten-cubes" ? kDispatchMaps : kCubes * kSections;
+        }
     };
 
     template <typename T, typename... E>
