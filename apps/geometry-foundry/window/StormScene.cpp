@@ -49,14 +49,20 @@ namespace origo::foundry
         }
     }
 
-    StormScene::StormScene(uint32_t capacity, bool pressure)
-        : scene(Check(render::RenderScene::Create(pressure ? render::SceneDesc{2, 2, 2, kMaps}
-                                                           : Capacity(capacity)))),
+    StormScene::StormScene(uint32_t capacity, bool pressure, Frustum* frustum)
+        : scene(Check(render::RenderScene::Create(frustum ? render::SceneDesc{3, 2, 1, kSpatialMaps}
+                                                  : pressure ? render::SceneDesc{2, 2, 2, kMaps}
+                                                             : Capacity(capacity)))),
           m_Meshes{geometry::MakePlane(1, 1).value(), geometry::MakeCube(1).value(),
                    geometry::MakeSphere(0.5f, 32, 16).value(),
                    geometry::MakeCylinder(0.5f, 1, 32).value(),
                    geometry::MakeTorus(0.375f, 0.125f, 48, 20).value()}
     {
+        if (frustum)
+        {
+            frustum->Create(scene);
+            return;
+        }
         if (pressure)
         {
             const auto red = Check(scene.CreateMaterial({{1, 0, 0, 1}}));

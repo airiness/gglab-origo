@@ -36,86 +36,86 @@ namespace origo::foundry
             return {id.GetSlot(), id.GetGeneration()};
         }
 
-        Json Proof(const render::SceneBindingInputs& v)
-        {
-            const auto& binding = v.binding;
-            return {{"sequence", v.sequence},
-                    {"revision", v.revision},
-                    {"instance", Key(binding.target.instance)},
-                    {"section", binding.target.sectionIndex},
-                    {"geometry", Key(binding.geometry)},
-                    {"material", Key(binding.effectiveMaterial)},
-                    {"default", Key(binding.defaultMaterial)},
-                    {"override",
-                     binding.overrideMaterial ? Key(*binding.overrideMaterial) : Json(nullptr)},
-                    {"map", v.mapSlot},
-                    {"range", {v.firstTriangle, v.triangleCount}},
-                    {"indices", v.indices},
-                    {"vertex", Words(v.position)},
-                    {"matrix", Words(v.objectToWorld)},
-                    {"color", Words(v.linearRgba)}};
-        }
-
-        Json Items(const std::vector<render::GeometryWorkItem>& items)
-        {
-            auto rows = Json::array();
-            for (const auto& item : items)
-            {
-                rows.push_back({item.instanceSlot, item.sectionIndex, item.instanceGeneration,
-                                item.geometryGeneration});
-            }
-            return rows;
-        }
-
-        Json Evidence(const render::GeometryWorkResult& work, const WorkSample& sample)
-        {
-            const auto& p = work.publication;
-            Json result{
-                {"publication", {p.sceneId, p.sequence, p.revision, p.point.GetValue()}},
-                {"mapCapacity", work.materialMapCapacity},
-                {"capacity", work.capacity},
-                {"culling", work.request.frustumCulling},
-                {"detailed", work.request.inspection == render::GeometryWorkInspection::Detailed}};
-            if (!sample.stats)
-            {
-                result["failure"] = sample.error;
-                return result;
-            }
-            const auto& s = *sample.stats;
-            result["statistics"] = {{"sequence", s.observedSequence},
-                                    {"tested", s.testedInstances},
-                                    {"passed", s.passedInstances},
-                                    {"requested", s.requestedCount},
-                                    {"effective", s.effectiveCount},
-                                    {"dropped", s.droppedCount},
-                                    {"overflow", s.overflow},
-                                    {"invalidInputs", s.invalidInputs},
-                                    {"numericFallbacks", s.numericFallbacks},
-                                    {"invalidWorkItems", s.invalidWorkItems}};
-            if (sample.details)
-            {
-                const auto& data = *sample.details;
-                result["fixed"] = Items(data.fixed);
-                result["list"] = Items(data.list);
-                auto& checks = result["checks"] = Json::array();
-                for (const auto& c : data.checks)
-                {
-                    checks.push_back({{"instance", {c.instanceSlot, c.instanceGeneration}},
-                                      {"geometry", {c.geometrySlot, c.geometryGeneration}},
-                                      {"section", c.sectionIndex},
-                                      {"map", c.mapSlot},
-                                      {"material", {c.materialSlot, c.materialGeneration}},
-                                      {"range", {c.firstTriangle, c.triangleCount}},
-                                      {"indices", {c.index0, c.index1, c.index2}},
-                                      {"status", c.status},
-                                      {"local", Words(c.localPosition)},
-                                      {"world", Words(c.worldPosition)}});
-                }
-            }
-            return result;
-        }
     }
 
+    Json SectionProof(const render::SceneBindingInputs& v)
+    {
+        const auto& binding = v.binding;
+        return {
+            {"sequence", v.sequence},
+            {"revision", v.revision},
+            {"instance", Key(binding.target.instance)},
+            {"section", binding.target.sectionIndex},
+            {"geometry", Key(binding.geometry)},
+            {"material", Key(binding.effectiveMaterial)},
+            {"default", Key(binding.defaultMaterial)},
+            {"override", binding.overrideMaterial ? Key(*binding.overrideMaterial) : Json(nullptr)},
+            {"map", v.mapSlot},
+            {"range", {v.firstTriangle, v.triangleCount}},
+            {"indices", v.indices},
+            {"vertex", Words(v.position)},
+            {"matrix", Words(v.objectToWorld)},
+            {"color", Words(v.linearRgba)}};
+    }
+
+    static Json Items(const std::vector<render::GeometryWorkItem>& items)
+    {
+        auto rows = Json::array();
+        for (const auto& item : items)
+        {
+            rows.push_back({item.instanceSlot, item.sectionIndex, item.instanceGeneration,
+                            item.geometryGeneration});
+        }
+        return rows;
+    }
+
+    Json WorkEvidence(const render::GeometryWorkResult& work, const WorkSample& sample)
+    {
+        const auto& p = work.publication;
+        Json result{
+            {"publication", {p.sceneId, p.sequence, p.revision, p.point.GetValue()}},
+            {"mapCapacity", work.materialMapCapacity},
+            {"capacity", work.capacity},
+            {"culling", work.request.frustumCulling},
+            {"detailed", work.request.inspection == render::GeometryWorkInspection::Detailed}};
+        if (!sample.stats)
+        {
+            result["failure"] = sample.error;
+            return result;
+        }
+        const auto& s = *sample.stats;
+        result["statistics"] = {{"sequence", s.observedSequence},
+                                {"tested", s.testedInstances},
+                                {"passed", s.passedInstances},
+                                {"requested", s.requestedCount},
+                                {"effective", s.effectiveCount},
+                                {"dropped", s.droppedCount},
+                                {"overflow", s.overflow},
+                                {"invalidInputs", s.invalidInputs},
+                                {"numericFallbacks", s.numericFallbacks},
+                                {"invalidWorkItems", s.invalidWorkItems}};
+        if (sample.details)
+        {
+            const auto& data = *sample.details;
+            result["fixed"] = Items(data.fixed);
+            result["list"] = Items(data.list);
+            auto& checks = result["checks"] = Json::array();
+            for (const auto& c : data.checks)
+            {
+                checks.push_back({{"instance", {c.instanceSlot, c.instanceGeneration}},
+                                  {"geometry", {c.geometrySlot, c.geometryGeneration}},
+                                  {"section", c.sectionIndex},
+                                  {"map", c.mapSlot},
+                                  {"material", {c.materialSlot, c.materialGeneration}},
+                                  {"range", {c.firstTriangle, c.triangleCount}},
+                                  {"indices", {c.index0, c.index1, c.index2}},
+                                  {"status", c.status},
+                                  {"local", Words(c.localPosition)},
+                                  {"world", Words(c.worldPosition)}});
+            }
+        }
+        return result;
+    }
     LiveRecording Pressure::TwoCubes()
     {
         LiveRecording cubes({120, 2, 0, 2});
@@ -283,7 +283,7 @@ namespace origo::foundry
                 {"required", required},
                 {"outstanding", outstanding},
                 {"bindings", std::move(bindings)},
-                {"proof", inputs ? Proof(*inputs) : Json(nullptr)}};
+                {"proof", inputs ? SectionProof(*inputs) : Json(nullptr)}};
     }
 
     void Pressure::Deliver(Storm& storm, const render::GeometryWorkResult& work, bool closing)
@@ -336,7 +336,7 @@ namespace origo::foundry
         }
         if (storm.journal.is_open())
         {
-            auto result = Evidence(work, *it);
+            auto result = WorkEvidence(work, *it);
             result["run"] = storm.run;
             storm.Log({{"work", it->sequence},
                        {"selected", it->selected ? Json(*it->selected) : Json(nullptr)},

@@ -1,4 +1,4 @@
-"""Compare completed Geometry Storm or Work Under Pressure window recordings."""
+"""Compare completed Geometry Foundry window recordings."""
 
 import argparse
 from collections import Counter
@@ -122,8 +122,12 @@ def read(directory):
     rows = (directory / "journal.jsonl").read_text(encoding="utf-8").splitlines()
     meta, *records, close = map(json.loads, rows)
     require(meta["capacity"] == int(capacity) and meta["run"], "Start")
-    if "pressure" in meta:
-        from pressure_window import verify_history, verify_schedule
+    if "pressure" in meta or "frustum" in meta:
+        require(not ("pressure" in meta and "frustum" in meta), "Conflicting experiments")
+        if "frustum" in meta:
+            from frustum_window import verify_history, verify_schedule
+        else:
+            from pressure_window import verify_history, verify_schedule
         views, work = verify_history(meta, records, close, text, objects)
         check_schedule(directory, meta, close, views, text, int(end), f'run {meta["run"]}')
         verify_schedule(meta, views, json.loads((directory / "recording.txt.views").read_bytes()))
@@ -194,6 +198,17 @@ def read(directory):
     return dict(meta, text=text, objects=objects, steps=checkpoints, views=views, work=work)
 
 
+def check_targets(schedule, views, at):
+    from check_pressure import expect, uint
+    for i, v in enumerate(views, 1):
+        uint(v["tick"], f"{at} tick {i}", 64)
+        size = v["extent"]
+        require(type(size) is list and len(size) == 2 and all(uint(x, "dimension") for x in size),
+                f"{at}: viewport {i}")
+    expect(schedule["ticks"], [v["tick"] for v in views], at+" schedule ticks")
+    expect(schedule["extents"], [v["extent"] for v in views], at+" schedule extents")
+
+
 def check_schedule(directory, meta, close, views, text, end, at):
     sidecar = directory / "recording.txt.views"
     mode = meta.get("mode")
@@ -203,9 +218,16 @@ def check_schedule(directory, meta, close, views, text, end, at):
         require("status" not in close and sidecar.is_file(), f"{at}: missing original plan")
     else:
         require(close.get("status") == "complete", f"{at}: unfinished run")
+    if mode in ("scheduled", "perTick"):
+        require(type(meta.get("planned")) is int, f"{at}: publication count")
     if mode == "perTick":
         require(not sidecar.exists() and meta.get("planned") == end + 1 == len(views)
-                and all(v["tick"] == i for i, v in enumerate(views)), f"{at}: per-tick schedule")
+                and all(type(v["tick"]) is int and v["tick"] == i for i, v in enumerate(views)),
+                f"{at}: per-tick schedule")
+        for v in views:
+            size = v["extent"]
+            require(type(size) is list and len(size) == 2 and
+                    all(type(x) is int and 0 < x < 2**32 for x in size), f"{at}: viewport")
         return
     require(mode in (None, "live", "scheduled") and sidecar.is_file(), f"{at}: missing schedule")
     raw = sidecar.read_bytes()
@@ -214,8 +236,8 @@ def check_schedule(directory, meta, close, views, text, end, at):
                 f"{at}: schedule identity")
         require(meta.get("planned") == len(views), f"{at}: publication count")
     schedule = json.loads(raw)
-    require(schedule["recording"] == text and schedule["ticks"] == [v["tick"] for v in views]
-            and schedule["extents"] == [v["extent"] for v in views], f"{at}: schedule")
+    require(schedule["recording"] == text, f"{at}: schedule")
+    check_targets(schedule, views, at)
 
 
 def compare(left, right, allow_disabled=False, prefix=None):
@@ -230,33 +252,40 @@ def compare(left, right, allow_disabled=False, prefix=None):
         for line, (x, y) in enumerate(zip_longest(a, b), 1):
             require(x == y, f"{runs} {field} line {line}: {x} vs {y}")
     pressure = "pressure" in left
+    spatial = "frustum" in left
+    require(left.get("frustum") == right.get("frustum"), f"{runs} spatial experiment")
     require(left.get("pressure") == right.get("pressure"), f"{runs} experiment or budget")
     coverage = Counter()
     if pressure:
         from pressure_window import compare_view, verify_schedule
+    if spatial:
+        from frustum_window import compare_view, verify_schedule
     views = left["views"]
     if prefix is not None:
         schedule = json.loads(prefix.read_text(encoding="utf-8"))
         length = len(schedule["ticks"])
         require(0 < length <= len(views), f"{runs} invalid prefix")
         views = views[:length]
-        if pressure:
+        if pressure or spatial:
             verify_schedule(left, views, schedule)
-        require(schedule["recording"] == left["text"] and
-                schedule["ticks"] == [v["tick"] for v in views] and
-                schedule["extents"] == [v["extent"] for v in views], f"{runs} foreign prefix")
+        require(schedule["recording"] == left["text"], f"{runs} foreign prefix")
+        check_targets(schedule, views, runs+" prefix")
     for seq, (a, b) in enumerate(zip_longest(views, right["views"]), 1):
         require(a and b, f"{runs} missing sequence {seq}")
         at = f'{runs} scenes {a["scene"]}/{b["scene"]} sequence {seq} T{a["tick"]}/{b["tick"]}'
+        if spatial:
+            x, y = a["frustum"]["plan"], b["frustum"]["plan"]
+            for key in sorted(x):
+                require(x[key] == y[key], f"{at}: plan.{key} {x[key]} vs {y[key]}")
         for key in ("tick", "extent", "revision", "live", "peak", "edits", "tables", "upload",
                     "draws", "lastEmission", "drained", "recovery"):
             require(a.get(key) == b.get(key), f"{at}: {key}")
-        if pressure:
+        if pressure or spatial:
             coverage[compare_view(a, b, left, right, observe, at)] += 1
         elif observe and a["live"]:
             for key in ("capacity", "tested", "passed", "requested", "effective", "items"):
                 require(left["work"][seq][key] == right["work"][seq][key], f"{at}: Work {key}")
-    if pressure:
+    if pressure or spatial:
         return f'{runs}: {len(views)} publications, Work coverage {dict(coverage)}'
     return f'{runs}: {len(views)} publications, Work {"matched" if observe else "omitted"}'
 

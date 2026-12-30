@@ -206,6 +206,10 @@ namespace origo::foundry
                 {
                     launch.pressure = true;
                 }
+                else if (key == "--frustum")
+                {
+                    launch.frustum = true;
+                }
                 else if (key == "--work-budget")
                 {
                     const std::string_view amount = value();
@@ -227,7 +231,9 @@ namespace origo::foundry
                     throw std::runtime_error("Unknown Geometry Storm argument");
             }
             Require(!launch.exitAtEnd || !launch.replay.empty(), "--exit-at-end needs --replay");
-            Require(!launch.pressure || launch.replay.empty(), "Replay owns its Work plan");
+            Require(!(launch.pressure && launch.frustum), "Choose one experiment");
+            Require(!(launch.pressure || launch.frustum) || launch.replay.empty(),
+                    "Replay owns its Work plan");
             std::optional<Storm> current(std::in_place, launch);
             result.stage = "device";
             result.backend = backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
@@ -284,7 +290,8 @@ namespace origo::foundry
                                     auto next = *current->next;
                                     current->Seal(false);
                                     current.emplace(next);
-                                    std::cout << "Pressure run=" << current->run << std::endl;
+                                    std::cout << (current->frustum ? "Frustum" : "Pressure")
+                                              << " run=" << current->run << std::endl;
                                 }
                             });
                     });

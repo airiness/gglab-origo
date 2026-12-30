@@ -2,6 +2,7 @@
 
 #include "Replay.h"
 #include "Pressure.h"
+#include "Frustum.h"
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/app/Window.h>
@@ -60,6 +61,7 @@ namespace origo::foundry
         bool observe = true;
         bool exitAtEnd = false;
         bool pressure = false;
+        bool frustum = false;
         uint64_t budget = kPairBudget;
     };
 
@@ -86,7 +88,7 @@ namespace origo::foundry
     class StormScene
     {
     public:
-        explicit StormScene(uint32_t capacity, bool pressure);
+        explicit StormScene(uint32_t capacity, bool pressure, Frustum* frustum);
         void BindSecond(bool uneven, uint64_t sequence, Json& edits);
         render::RenderScene scene;
         std::map<ObjectId, Binding> active;
@@ -117,12 +119,14 @@ namespace origo::foundry
         void Frame(app::ImGuiSession& ui, rhi::Extent2D size);
         void Collect(render::SceneSession& session, bool closing);
         void SavePrefix(const fs::path& path) const;
+        void SaveRequested();
         void Log(const Json& item);
         void Draw(app::Window& window, rhi::Device& device, rhi::Swapchain& chain,
                   app::ImGuiSession& ui, render::SceneSession& session);
         void Seal(bool cancelled);
         std::optional<Launch> next;
         std::optional<Pressure> pressure;
+        std::unique_ptr<Frustum> frustum;
         Launch options;
         uint64_t run;
         std::optional<LiveRecording> live;

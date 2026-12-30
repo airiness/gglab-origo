@@ -110,7 +110,13 @@ namespace origo::foundry
         std::string schedule;
         if (options.replay.empty())
         {
-            if (options.pressure)
+            if (options.frustum)
+            {
+                frustum = std::make_unique<Frustum>();
+                live.emplace(Frustum::Start());
+                paused = step = true;
+            }
+            else if (options.pressure)
             {
                 pressure.emplace().budget = options.budget;
                 if (!options.observe)
@@ -164,7 +170,19 @@ namespace origo::foundry
                 Require(data.at("recording") == source.str(),
                         "Schedule belongs to another recording");
                 planned = targets.size();
-                if (data.contains("pressure"))
+                if (data.contains("frustum"))
+                {
+                    auto bodies = Frustum::Start();
+                    bodies.Step();
+                    std::ostringstream original;
+                    Save(original, bodies.Stop());
+                    Require(!data.contains("pressure") && original.str() == source.str() &&
+                                targets.front() == 1,
+                            "Invalid spatial recording");
+                    frustum = std::make_unique<Frustum>();
+                    frustum->LoadPlan(data.at("frustum"), targets.size());
+                }
+                else if (data.contains("pressure"))
                 {
                     std::ostringstream original;
                     auto cubes = Pressure::TwoCubes();
@@ -179,9 +197,12 @@ namespace origo::foundry
             }
             Require(options.replay.extension() != ".pressure" || pressure,
                     "Missing pressure schedule");
+            Require(options.replay.extension() != ".frustum" || frustum,
+                    "Missing spatial schedule");
             replay.emplace(std::move(recording));
         }
-        stage = std::make_unique<StormScene>(State().start.capacity, pressure.has_value());
+        stage = std::make_unique<StormScene>(State().start.capacity, pressure.has_value(),
+                                             frustum.get());
         if (!options.output.empty())
         {
             Require(fs::create_directories(options.output), "Choose a new output directory");
@@ -193,6 +214,10 @@ namespace origo::foundry
                            {"capacity", State().start.capacity},
                            {"observe", options.observe},
                            {"mode", "live"}};
+            if (frustum)
+            {
+                header["frustum"] = {{"version", 1}, {"maps", kSpatialMaps}};
+            }
             if (pressure)
             {
                 header["pressure"] = {
@@ -244,11 +269,40 @@ namespace origo::foundry
         {
             schedule["pressure"] = pressure->Schedule();
         }
+        if (frustum)
+        {
+            schedule["frustum"] = frustum->Schedule();
+        }
         file << schedule;
         file.close();
         file.open(path);
         file << stream.str();
         file.close();
+    }
+
+    void Storm::SaveRequested()
+    {
+        if (!save)
+        {
+            return;
+        }
+        save = false;
+        const auto stem = (frustum    ? "frustum-"
+                           : pressure ? "pressure-"
+                                      : "storm-") +
+                          std::to_string(run) + "-" + std::to_string(sequence);
+        const auto extension = frustum ? ".frustum" : pressure ? ".pressure" : ".txt";
+        auto path = stem + extension;
+        for (uint32_t i = 1; fs::exists(path) || fs::exists(path + ".views"); ++i)
+        {
+            path = stem + "-" + std::to_string(i) + extension;
+        }
+        SavePrefix(path);
+        notice = path;
+        if (next)
+        {
+            next->replay = path;
+        }
     }
 
     void Storm::Queue(const Intent& intent)
@@ -345,6 +399,11 @@ namespace origo::foundry
                         publication.sequence > workSequence && publication.sequence <= sequence,
                     "Wrong observation owner");
             workSequence = publication.sequence;
+            if (frustum)
+            {
+                frustum->Deliver(*this, work, closing);
+                continue;
+            }
             if (pressure)
             {
                 pressure->Deliver(*this, work, closing);
@@ -424,7 +483,7 @@ namespace origo::foundry
                     if (button->pressed)
                     {
                         press.reset();
-                        if (live && !pressure && InViewport(point))
+                        if (live && !pressure && !frustum && InViewport(point))
                         {
                             press = point;
                         }
@@ -465,7 +524,7 @@ namespace origo::foundry
                 Finish(queue, outputPoint);
                 return;
             }
-            if (end)
+            if (end && !frustum)
             {
                 Finish(queue, outputPoint);
                 Collect(session, false);
@@ -505,7 +564,7 @@ namespace origo::foundry
             }
             pacer.OnFrameStarted(now);
             Finish(queue, outputPoint);
-            if (!pressure || !pressure->plan.defer)
+            if (end || !pressure || !pressure->plan.defer)
             {
                 Collect(session, false);
             }
@@ -519,17 +578,53 @@ namespace origo::foundry
             try
             {
                 const std::array extent{size.width, size.height};
-                if (!targets.empty())
+                if (!end && !targets.empty())
                     Require(extents.at(sequence) == extent, "Replay viewport differs");
                 Frame(ui, info.extent);
+                // A scene color lease is single-use. Once settled, show the investigation
+                // independently of the measured scene and its observation schedule.
+                if (frustum && !frustum->publish)
+                {
+                    rg::Graph graph;
+                    const auto target = graph.ImportAcquiredTexture(
+                        "Investigation",
+                        {size.width, size.height, info.format, rhi::TextureUsage::ColorAttachment},
+                        {});
+                    const auto clear =
+                        graph.AddPass("Investigation background", rg::PassKind::Graphics);
+                    const auto background = graph.UseAttachment(
+                        clear, target, {}, {.clearColor = {.012f, .02f, .04f, 1}});
+                    overlay = ui.GetRenderer().AddDrawPass(
+                        {graph, imports, callbacks}, background.version, info.format, info.extent,
+                        *ImGui::GetDrawData(), "Investigation controls");
+                    Require(overlay.has_value(), "Missing investigation");
+                    graph.Export(overlay->output.version, {rg::Usage::Present}, rg::TextureRange{});
+                    auto compiled = Check(graph.Compile({.attachmentLoadStore = true}));
+                    outputPoint = output.Submit(compiled, imports, callbacks);
+                    Require(Settle(output).has_value(), "Missing investigation output");
+                    SaveRequested();
+                    if (!next && !ImGui::IsAnyItemActive())
+                    {
+                        // Frozen investigations need no continuous scene or busy redraw.
+                        window.WaitForEvents(100);
+                    }
+                    continue;
+                }
                 Advance();
                 Json edits = Json::array();
                 const auto before = Clock::now();
                 const bool counted = journal.is_open() && stage->scene.BeginWorkCounts();
-                stage->Apply(world, sequence + 1, edits);
+                if (!frustum)
+                {
+                    stage->Apply(world, sequence + 1, edits);
+                }
                 const auto edited = Clock::now();
                 render::SceneViewRequest request{view};
-                if (pressure)
+                if (frustum)
+                {
+                    frustum->Prepare(*this, request, edits);
+                }
+                else if (pressure)
                 {
                     pressure->Prepare(*this, session, request, edits);
                 }
@@ -538,7 +633,7 @@ namespace origo::foundry
                     request.geometryWork = render::GeometryWorkRequest{
                         render::GeometryWorkInspection::Detailed, false};
                 }
-                if (!pressure)
+                if (!pressure && !frustum)
                 {
                     request.bindingInputs = stage->Inspect();
                 }
@@ -564,7 +659,11 @@ namespace origo::foundry
                 if (drained && !recovery)
                     recovery = sequence;
                 Json pressureView;
-                if (pressure)
+                if (frustum)
+                {
+                    pressureView = frustum->Record(*this, *frame);
+                }
+                else if (pressure)
                 {
                     pressureView = pressure->Record(*this, *frame);
                 }
@@ -574,6 +673,8 @@ namespace origo::foundry
                 }
                 drawn = frame->raster.draws;
                 uploaded = pub.uploadBytes;
+                const bool terminalPressure =
+                    pressure && replay && sequence == planned && !options.exitAtEnd;
                 if (journal.is_open())
                 {
                     Json row = {
@@ -594,9 +695,17 @@ namespace origo::foundry
                         {"pick", Inspect(*stage)},
                         {"extent", {size.width, size.height}},
                         {"workStatus", static_cast<int>(frame->geometryWorkStatus)}};
+                    if (frustum)
+                    {
+                        row["frustum"] = std::move(pressureView);
+                    }
                     if (pressure)
                     {
                         row["pressure"] = std::move(pressureView);
+                        if (terminalPressure)
+                        {
+                            row["terminalPanel"] = true;
+                        }
                     }
                     if (counted && counts)
                         row["counts"] = Counts(*counts);
@@ -609,6 +718,22 @@ namespace origo::foundry
                     if (stage->bookmark)
                         row["bookmark"] = stage->bookmark->id;
                     Log(row);
+                }
+                if (terminalPressure)
+                {
+                    // Compose the final overlay with the final color, exactly once.
+                    // An unobserved publication has nothing to wait for here.
+                    if (frame->geometryWorkStatus ==
+                        render::GeometryWorkObservationStatus::Submitted)
+                    {
+                        std::optional ready{pub.point};
+                        Finish(queue, ready);
+                        Collect(session, false);
+                        Require(workSequence == sequence, "Missing final Work delivery");
+                    }
+                    pressure->pinned.reset();
+                    end = true;
+                    Frame(ui, info.extent);
                 }
                 rg::Graph graph;
                 auto target = graph.ImportAcquiredTexture(
@@ -652,19 +777,7 @@ namespace origo::foundry
                               << " ui=" << overlay->drawCount
                               << " output=" << outputPoint->GetValue() << std::endl;
                 }
-                if (save)
-                {
-                    save = false;
-                    const auto path = (pressure ? "pressure-" : "storm-") + std::to_string(run) +
-                                      "-" + std::to_string(sequence) +
-                                      (pressure ? ".pressure" : ".txt");
-                    SavePrefix(path);
-                    notice = path;
-                    if (next)
-                    {
-                        next->replay = path;
-                    }
-                }
+                SaveRequested();
                 if (replay && replay->IsComplete() && sequence == planned)
                 {
                     end = true;

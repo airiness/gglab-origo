@@ -4,7 +4,8 @@
 
 Run `.\open-vs.bat foundry` at the repository root. Press **F5** to start
 [Geometry Storm](#geometry-storm). Choose **Work Under Pressure** in its emitter panel
-to open the [interactive Two Cubes experiment](#work-under-pressure). The filter also includes `origo-foundry-replay`,
+to open the [interactive Two Cubes experiment](#work-under-pressure), or choose
+[Beyond the Frustum](#beyond-the-frustum) to investigate culling. The filter also includes `origo-foundry-replay`,
 `origo-foundry-offscreen` and **Tests/Geometry Foundry**. Build those targets
 separately as needed. The window does not build the replay tools or tests.
 
@@ -473,6 +474,12 @@ and its `repeat` subdirectory. When switching from Storm with `--out`, use
 the `pressure` subdirectory as the original. Without `--out`, save the plan
 and run it twice with distinct output paths to compare the two new Runs.
 
+When the window remains open at the end, the last output includes the settled
+read-only panel for that publication, even on a one-view schedule. For an
+admitted observation the host waits for the last producer before composing that
+output. The journal marks this last view with `terminalPanel`. Unobserved views
+and unattended `--exit-at-end` replay do not need this wait.
+
 ```powershell
 $f = "apps/geometry-foundry"
 python -I -B -S "$f/tools/compare_storm.py" "$b/cubes" "$b/cubes/repeat"
@@ -503,6 +510,109 @@ python -I -B -S "$f/tests/check_window_pressure.py" "$b/cubes" "$b/cubes/repeat"
 The controls build synthetic copies only. The CPU-only `origo-foundry-pressure`
 test also enumerates 238 paired card orders and removes the continuity check
 temporarily inside the test to demonstrate the splice and skip failures.
+
+## Beyond the Frustum
+
+Build [the window](#geometry-storm). Start Geometry Storm from Hub or the standalone
+executable, then choose **Beyond the Frustum**. To launch directly and keep evidence,
+run the following from a writable directory. Use a new path for each Run.
+
+```powershell
+& $exe --backend vulkan --frustum --out "$b/space"
+```
+
+### Create a track
+
+The initial cube is at (3, 0, −4) m. **Step** advances the track by one sample.
+**Play** moves the object across the locked camera while the scene draws directly.
+**Pause** shows a separate inspection drawing. Changing a parameter while paused
+submits the new sample. The CPU recording creates three persistent carriers at
+tick 1. The paired view plan stores their spatial experiment, including a double
+position or signed gap in micrometres, lens controls, culling, capacity and Work
+mode per publication. The experiment replaces the carriers' default poses.
+Publication number is the track coordinate. Idle investigation does not advance it.
+
+| Track | Try this |
+| --- | --- |
+| Crossing the Boundary | Pick a plane and move Track from 3 to 6.5 m. The unit-slope right-plane maximum is 6 minus the track value. The cube touches at 6. Near moves its centre along z. |
+| No Corner Inside | At Track 0 the board spans the view without any corner inside all five planes. Compare the eye inside, a box crossing the eye, a flat asymmetric plane, a distant cube, rotation, non-uniform scale, mirror and shear. |
+| The Last Bit | Change the eye from 0 to 1,000,000 m along each axis. Compare 10 µm and 10 mm gaps. Positive gaps move outward. Vary aspect, scale, vertical field of view and near distance separately. |
+| Boundary + pressure | Enable A, X and Y with 6, 2 and 6 sections. Try C = 14, 6 and 0. A is inside and X and Y start just outside opposite planes. |
+
+**Sweep** starts a 156-view sequence of culling-off/on pairs. It uses Detailed
+at C = M = 14 through the spatial cases and then varies C in the last group.
+`--no-work` still suppresses all Work requests. Pause and step through the sweep
+or stop it to edit individual settings. The completed sweep ends at zero capacity.
+The observer and selection are local to the window.
+
+### Investigate a publication
+
+Orbit the wireframe with **Top**, **Side**, **Oblique**, yaw, tilt and zoom.
+Blue rays extend beyond the illustrated distance. Gold marks the selected body.
+This drawing projects the accepted boxes and inverse delivered lens into an
+independent orthographic view. It uses a separate UI output, never a second
+scene submission or a second use of the original color lease. A missing Work
+result supplies no delivered lens. The appearance of a box says nothing about
+pixel coverage.
+
+Select A, X or Y in the right panel. Hover a plane for its unrounded maximum
+and rejection threshold. The reference multiplies each local corner by the
+object matrix and then the clip matrix in double. It tests w ± x, w ± y and
+w − z before division. There is no finite far plane. All five maxima nonnegative
+require retention. A maximum below −2 margins requires rejection in the absence
+of numeric fallback. Other outside values are in the boundary band. Each margin
+is 32 × 2⁻²⁴ times the corresponding absolute term sum before cancellation.
+
+The logical default is a 90° square lens with near distance 1 m. The same-size
+composite requires a window-sized target, so the affine view compensates for
+window aspect along x. The direct image fills that rectangle. The journal keeps
+the actual returned FP32 view and clip matrices, lens and extent. Each body has
+the immutable geometry bounds passed at creation and its accepted FP32 transform.
+The primary enabled body also has a publication receipt for section zero. The
+other bodies use the host edit history. There is no independent GPU box readback.
+
+Detailed shows the fixed decision and actual compact index for each section,
+then the original list and same-index reads. Hover for consumer attributes.
+Missing sections of a partially visible block were truncated. Where the prefix
+does not settle membership, expected or unknown is shown. The fixed path cannot
+resolve an ambiguous append decision. Statistics gives counts only. Off omits
+Work. A fallback count belongs to append and does not locate a particular
+object in a multi-object sample.
+
+### Replay and check
+
+**Save plan** writes `.frustum` and its required `.views` file. **Save + replay**
+starts a new Run with the same view schedule. Keep the recorded window sizes.
+Close when complete. If started through Storm with `--out`, look under its
+`frustum` subdirectory. Without `--out`, keep both plan files and use two new
+output directories with `--replay`.
+
+```powershell
+$f = "apps/geometry-foundry"
+python -I -B -S "$f/tools/frustum_window.py" "$b/space" --report "$b/planes.json"
+python -I -B -S "$f/tools/compare_storm.py" "$b/space" "$b/space/repeat"
+& $exe --backend vulkan --replay "$b/space/recording.txt" --no-work --exit-at-end --out "$b/plain"
+python -I -B -S "$f/tools/compare_storm.py" "$b/space" "$b/plain" --allow-disabled
+```
+
+The reader checks each Run in original order before comparing. It reports the
+first unsupported input, producer, plane, section or count combination. For a
+truncated list it counts whole mandatory and observed blocks, including any
+missing tail of the last one. A subset of the remaining boundary candidates must
+explain both passed instances and total demand. The bounded search returns
+unresolved if it exhausts its budget. Its answer gives no hidden reservation
+positions. Work off, incomplete evidence and known incorrect decisions are
+distinct. Image and performance comparisons require separate evidence.
+
+For the recorded regression run **Sweep**, wait for C = 0, switch through
+Statistics, Off and Detailed, then **Save + replay**. After the disabled replay
+above, pass a new directory for synthetic damage controls.
+
+```powershell
+python -I -B -S "$f/tests/check_frustum.py" "$b/space" "$b/space/repeat" "$b/plain" "$b/controls"
+python -I -B -S "$f/tests/frustum_cases.py" core
+python -I -B -S "$f/tests/frustum_cases.py" extended
+```
 
 ## Geometry Storm
 

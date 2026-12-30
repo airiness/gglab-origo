@@ -180,7 +180,7 @@ namespace origo::foundry
         const auto size = ImGui::GetIO().DisplaySize;
         if (storm.replay)
         {
-            plan = frames.at(storm.sequence);
+            plan = storm.end ? frames.back() : frames.at(storm.sequence);
             draft = static_cast<int>(plan.capacity);
         }
         else
@@ -189,7 +189,7 @@ namespace origo::foundry
             plan.rejected.reset();
         }
         Panel("WORK UNDER PRESSURE", 16, 16, 238, size.y - 32);
-        ImGui::Text("Two Cubes   /   %s", storm.live ? "LIVE" : "REPLAY");
+        ImGui::Text("Two Cubes   /   %s", storm.live ? "LIVE" : storm.end ? "COMPLETE" : "REPLAY");
         ImGui::Text("Objects 2    Map M %u", kMaps);
         ImGui::Text("Direct draws %llu", storm.drawn);
         ImGui::Separator();
@@ -298,6 +298,7 @@ namespace origo::foundry
         Panel("GPU WORK   /   ORIGINAL ORDER", size.x - 296, 16, 280, size.y - 32);
         if (!history.empty())
         {
+            ImGui::BeginDisabled(storm.end);
             if (ImGui::BeginCombo("##history", pinned ? "Pinned" : "Latest view"))
             {
                 if (ImGui::Selectable("Latest view", !pinned))
@@ -328,6 +329,7 @@ namespace origo::foundry
             {
                 pinned.reset();
             }
+            ImGui::EndDisabled();
             Inspect(pinned ? *pinned : history.back());
         }
         ImGui::End();

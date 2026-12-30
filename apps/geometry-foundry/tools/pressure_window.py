@@ -95,6 +95,10 @@ def verify_history(meta, records, close, text, objects):
                 check(output == n-1, "missing output")
                 info = row["pressure"]
                 plan = info["plan"]
+                if "terminalPanel" in row:
+                    expect(row["terminalPanel"], True, "terminal panel")
+                    check(meta["mode"] == "scheduled" and n == meta["planned"] == close["sequence"],
+                          "terminal publication")
                 validate_plan(plan, n, last)
                 if scene is None:
                     scene = uint(row["scene"], "scene", 64)
@@ -145,7 +149,10 @@ def verify_history(meta, records, close, text, objects):
             elif "work" in row:
                 seq = uint(row["work"], "Work origin", 64)
                 at = f"sequence {seq} delivered after {n}"
-                check(pending and seq == next(iter(pending)) and output == n, "delivery order")
+                terminal = views[-1].get("terminalPanel", False) and views[-1]["workStatus"] == 1
+                check(pending and seq == next(iter(pending)) and
+                      output == n-int(terminal) and (not terminal or not row["closing"]),
+                      "delivery order")
                 view, data, case = pending.pop(seq)
                 plan = view["pressure"]["plan"]
                 expect(row["after"], n, "delivery age")
@@ -176,6 +183,7 @@ def verify_history(meta, records, close, text, objects):
 
 
 def verify_schedule(meta, views, schedule):
+    check("frustum" not in schedule, "mixed experiments")
     expected = dict(version=1, budget=meta["pressure"]["budget"],
                     frames=[v["pressure"]["plan"] for v in views])
     expect(schedule["pressure"], expected, "Work schedule")

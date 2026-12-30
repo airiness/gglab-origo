@@ -78,4 +78,7 @@ namespace origo::foundry
         uint64_t required = 0;
         uint64_t outstanding = 0;
     };
+
+    nlohmann::json SectionProof(const render::SceneBindingInputs& inputs);
+    nlohmann::json WorkEvidence(const render::GeometryWorkResult& work, const WorkSample& sample);
 }

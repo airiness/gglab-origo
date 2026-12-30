@@ -77,16 +77,23 @@ namespace origo::foundry
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.06f, 0.095f, 0.15f, 1});
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.12f, 0.27f, 0.33f, 1});
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.16f, 0.41f, 0.47f, 1});
-        if (pressure)
+        if (frustum || pressure)
         {
-            pressure->Controls(*this);
+            if (frustum)
+            {
+                frustum->Controls(*this);
+            }
+            else
+            {
+                pressure->Controls(*this);
+            }
             ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
             ImGui::Render();
             return;
         }
         Grid(projection);
-        Panel("Emitter", 16, 590);
+        Panel("Emitter", 16, 608);
         ImGui::TextColored(kMint, "ORIGO   /   FOUNDRY");
         ImGui::Separator();
         ImGui::Text("Geometry Storm");
@@ -166,6 +173,14 @@ namespace origo::foundry
                        .diagnostics = options.diagnostics,
                        .observe = options.observe,
                        .pressure = true};
+        }
+        if (live && !pending && Button("Beyond the Frustum"))
+        {
+            next =
+                Launch{.output = options.output.empty() ? fs::path{} : options.output / "frustum",
+                       .diagnostics = options.diagnostics,
+                       .observe = options.observe,
+                       .frustum = true};
         }
         ImGui::TextWrapped("%s", pending ? "Queued for next tick" : notice.c_str());
         ImGui::End();

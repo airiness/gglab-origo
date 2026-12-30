@@ -12,7 +12,8 @@ origo_set_msvc_options(origo-foundry-replay)
 set_property(TARGET origo-foundry-replay PROPERTY FOLDER "Apps/Geometry Foundry")
 origo_source_tree(origo-foundry-replay .)
 set(stormSources window/Storm.cpp window/Storm.h window/StormScene.cpp window/StormUi.cpp
-    window/Win32Storm.cpp window/Pressure.cpp window/PressureUi.cpp window/Pressure.h)
+    window/Win32Storm.cpp window/Pressure.cpp window/PressureUi.cpp window/Pressure.h
+    window/Frustum.h window/Frustum.cpp window/FrustumUi.cpp)
 set(entryHeader include/origo/geometry-foundry/Run.h)
 if(ORIGO_BUILD_FOUNDRY_WINDOW)
     include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
@@ -27,7 +28,16 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
     origo_source_tree(origo-foundry-window .)
     add_executable(origo-foundry window/Main.cpp DeployWork.cmake
         tools/compare_storm.py tools/pressure_window.py tests/storm_cases.py tests/check_storm.py
-        tests/check_window_pressure.py)
+        tests/check_window_pressure.py tools/frustum_window.py tools/frustum_reference.py tests/frustum_cases.py
+        tests/check_frustum.py)
+    if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
+        find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+        foreach(scope core extended)
+            add_test(NAME origo-foundry-frustum-${scope} COMMAND "${Python3_EXECUTABLE}" -I -B -S
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/frustum_cases.py" ${scope})
+            set_tests_properties(origo-foundry-frustum-${scope} PROPERTIES LABELS ${scope})
+        endforeach()
+    endif()
     target_link_libraries(origo-foundry PRIVATE origo-foundry-window)
     set_target_properties(origo-foundry origo-foundry-window PROPERTIES FOLDER "Apps/Geometry Foundry")
     origo_set_msvc_options(origo-foundry)

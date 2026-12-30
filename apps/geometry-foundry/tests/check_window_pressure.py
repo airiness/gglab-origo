@@ -20,6 +20,13 @@ def check_pairs(run, budget):
         states = run["views"][i:i+3]
         missing = budget == 1824 and c == 12
         require([v["workStatus"] for v in states] == [1, 2 if missing else 1, 1], "pair recovery")
+        require(all(v["pressure"]["plan"]["mode"] == 2 for v in states), "Detailed recovery")
+        for v in states:
+            if v["workStatus"] == 1:
+                result = run["work"][v["sequence"]]
+                require(result["detailed"] and result["statistics"]["effective"] == c and
+                        len(result["checks"]) == c and all(check["status"] == 1
+                        for check in result["checks"]), "recovery consumption")
         require(all(v["pressure"]["plan"]["capacity"] == c and
                     not v["pressure"]["plan"]["uneven"] for v in states), "changed pair")
         require([v["pressure"]["outstanding"] for v in states] ==
@@ -47,6 +54,25 @@ def sweep(run):
 
 
 def controls(live, source, root):
+    changed = deepcopy(live)
+    index = next(i for i, v in enumerate(changed["views"]) if v["pressure"]["plan"]["defer"])+2
+    recovery = changed["views"][index]
+    result = changed["work"][recovery["sequence"]]
+    result["checks"] = []
+    for mode, reason in ((2, "recovery consumption"), (1, "Detailed recovery")):
+        recovery["pressure"]["plan"]["mode"] = mode
+        if mode == 1:
+            result["detailed"] = False
+            for key in ("checks", "fixed", "list"):
+                result.pop(key)
+        try:
+            check_pairs(changed, 1824)
+        except ValueError as error:
+            require(reason in str(error), "Unexpected recovery diagnostic")
+            print("rejected", reason)
+        else:
+            raise ValueError("Accepted missing Detailed recovery")
+    check_pairs(live, 1824)
     original = rows(source)
     first = next(i for i, r in enumerate(original) if r.get("work") == 1)
     full = next(r["result"] for r in original if "work" in r and
