@@ -3,7 +3,8 @@
 ## Visual Studio
 
 Run `.\open-vs.bat foundry` at the repository root. Press **F5** to start
-[Geometry Storm](#geometry-storm). The filter also includes `origo-foundry-replay`,
+[Geometry Storm](#geometry-storm). Choose **Work Under Pressure** in its emitter panel
+to open the [interactive Two Cubes experiment](#work-under-pressure). The filter also includes `origo-foundry-replay`,
 `origo-foundry-offscreen` and **Tests/Geometry Foundry**. Build those targets
 separately as needed. The window does not build the replay tools or tests.
 
@@ -402,6 +403,106 @@ for `two-cubes`. Expect a nonzero exit before device selection and no
 record directory. Repeat at 65 or 12 with a new destination. Each Run
 stands alone. A larger result cannot supply missing items from a truncated
 or unobserved view. The prefix does not identify unseen reservations.
+
+## Work Under Pressure
+
+Build [the window](#geometry-storm) and launch it directly, or open Geometry Storm
+from Hub. **Work Under Pressure** finishes the current Storm session and starts a
+fresh Run on the same window. Apply any queued emitter changes first. Use the
+following commands from a writable directory for a recorded investigation. Choose
+a fresh output path per launch and keep the normal 1024 × 640 client size.
+
+```powershell
+& $exe --backend vulkan --pressure --out "$b/cubes"
+```
+
+### Create
+
+The start matches `recipes/two-cubes.txt`. Two stationary half-metre cubes share
+one six-section mesh, without frustum culling. B overrides the second face with
+green. Both are drawn directly. The fixed camera, two-slot pool, map capacity
+M = 12 and palette belong to pressure plan version 1. The CPU world stays at
+tick 1. Each successful view has its own publication, including idle repeats.
+
+* **C** limits Work entries independently of the object count and M. Use **Apply**,
+  Enter, the step buttons or a preset. Out-of-range edits are rejected before
+  submission and the preceding C stays in effect. **Scan** publishes the eight
+  displayed values in order. At C = 0, Detailed still tests both cubes and
+  reports all 12 requests dropped.
+* **B: merge last faces** switches B to a smaller cube with its last two faces
+  combined. This changes geometry and section count together. C = 12 now has
+  one unwritten tail entry. Uncheck to restore the original binding.
+* **Pair, drain, repeat** defers Poll between two Detailed views, collects the
+  results, then requests another view. The estimate covers logical Work copies
+  only. Two 912 B observations at C = 6 fit the default 1,824 B. Two 1,584 B
+  observations at C = 12 require `--work-budget 3168`. If the second readback
+  is refused, the scene and Work still execute. A later result covers only its
+  own publication.
+
+### Investigate
+
+**GPU Work** shows a publication number, revision, producer point and delivery
+age in views (delivery number minus producer number). It starts on the latest
+view. Use the drop-down to pin an earlier sample including a budget gap, then
+**Live** to return. This panel keeps up to 64 samples, coalescing idle repeats.
+The journal keeps each publication. The main scene stays live while pinned.
+
+Select a **Work Projection** tile to follow a section. The rows use the fixed
+map positions of A and B. Teal marks items present in the displayed Detailed
+prefix. Grey tiles outside that prefix carry no information about reservations
+beyond C. Without Detailed, the controls show the input layout with unknown
+coverage. The table retains original list positions and displays each consumer's
+map slot, instance and section, geometry and material. Hover for the first
+triangle, indices and local and world positions. Gold marks the selected section.
+Its check uses the publication's own inputs. Rebinding B expires an existing B
+track, even across a switch back to the same geometry. Select again to follow
+the new interval.
+
+At C = 8 expect two tested and passed, 12 requested, eight retained and four
+lost. Either cube may contribute the first six. Statistics supplies counts only.
+Off omits the request. A pending group, a full budget and a failed read are
+separate states. The projection never changes the direct drawing.
+
+### Repeat
+
+**Save plan** writes a `.pressure` recording and its required `.views` schedule
+in the working directory. Keep both. **Save + replay** also starts a new Run
+from that history, with fresh bindings and no recorded winners supplied to the
+GPU. Close after the replay ends. With `--out`, compare the original directory
+and its `repeat` subdirectory. When switching from Storm with `--out`, use
+the `pressure` subdirectory as the original. Without `--out`, save the plan
+and run it twice with distinct output paths to compare the two new Runs.
+
+```powershell
+$f = "apps/geometry-foundry"
+python -I -B -S "$f/tools/compare_storm.py" "$b/cubes" "$b/cubes/repeat"
+& $exe --backend vulkan --replay "$b/cubes/recording.txt" --exit-at-end --no-work --out "$b/plain"
+python -I -B -S "$f/tools/compare_storm.py" "$b/cubes" "$b/plain" --allow-disabled
+```
+
+The reader verifies each original order with the [offscreen checks](#two-cubes-under-pressure)
+before comparing Runs. A legal truncated prefix can differ in membership.
+Full lists must agree by section. It reports gaps separately. A missing required
+delivery, invalid list or incorrect consumer fails with the Run and publication.
+The comparison uses source positions and matrices in FP32 and a world tolerance
+of 0.00001 m. It does not compare presentation pixels or establish timing parity.
+A plain CPU recording without a sidecar continues to use Storm's per-tick path.
+
+For the repeatable control, start with the above fresh C = 8 Run. Select B4,
+scan, increment past 12, then run a pair at 6 and another at 12. Wait for each
+recovery. Merge B, select B4 again, restore B and select B1. Try Statistics, Off
+and Detailed before saving and replaying. Run the disabled replay above. In a
+separate live Run with `--pressure --work-budget 3168 --out "$b/complete"`, repeat
+both pairs, wait for recovery and close. Use a new controls directory.
+
+```powershell
+python -I -B -S "$f/tests/check_window_pressure.py" "$b/cubes" "$b/cubes/repeat" `
+    "$b/plain" "$b/complete" --controls "$b/mutations"
+```
+
+The controls build synthetic copies only. The CPU-only `origo-foundry-pressure`
+test also enumerates 238 paired card orders and removes the continuity check
+temporarily inside the test to demonstrate the splice and skip failures.
 
 ## Geometry Storm
 

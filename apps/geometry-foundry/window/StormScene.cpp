@@ -49,13 +49,41 @@ namespace origo::foundry
         }
     }
 
-    StormScene::StormScene(uint32_t capacity)
-        : scene(Check(render::RenderScene::Create(Capacity(capacity)))),
+    StormScene::StormScene(uint32_t capacity, bool pressure)
+        : scene(Check(render::RenderScene::Create(pressure ? render::SceneDesc{2, 2, 2, kMaps}
+                                                           : Capacity(capacity)))),
           m_Meshes{geometry::MakePlane(1, 1).value(), geometry::MakeCube(1).value(),
                    geometry::MakeSphere(0.5f, 32, 16).value(),
                    geometry::MakeCylinder(0.5f, 1, 32).value(),
                    geometry::MakeTorus(0.375f, 0.125f, 48, 20).value()}
     {
+        if (pressure)
+        {
+            const auto red = Check(scene.CreateMaterial({{1, 0, 0, 1}}));
+            m_Override = Check(scene.CreateMaterial({{0, 1, 0, 1}}));
+            auto& pool = m_Geometry[static_cast<size_t>(Shape::Cube)];
+            for (size_t i = 0; i < 2; ++i)
+            {
+                const auto mesh = geometry::MakeCube(i ? 0.75f : 1.f).value();
+                std::vector<render::GeometrySection> sections;
+                for (const auto& part : mesh.sections)
+                {
+                    sections.push_back({part.firstTriangle, part.triangleCount, red});
+                }
+                if (i)
+                {
+                    const auto tail = sections.back();
+                    sections.pop_back();
+                    sections.back().triangleCount += tail.triangleCount;
+                }
+                pool[i] = Check(
+                    scene.CreateGeometry({static_cast<uint32_t>(mesh.positions.size()),
+                                          static_cast<uint32_t>(mesh.triangleIndices.size() / 3),
+                                          mesh.boundsMin, mesh.boundsMax, sections},
+                                         {mesh.positions, mesh.triangleIndices, mesh.normals}));
+            }
+            return;
+        }
         constexpr std::array colors{glm::vec4{0.08f, 0.81f, 0.74f, 1},
                                     glm::vec4{1, 0.38f, 0.12f, 1}, glm::vec4{0.54f, 0.39f, 1, 1},
                                     glm::vec4{1, 0.79f, 0.21f, 1}};
@@ -119,12 +147,29 @@ namespace origo::foundry
             const auto geometry =
                 m_Geometry.at(static_cast<size_t>(object->shape)).at(object->material);
             const auto transform = Transform(*object);
-            const auto instance = Check(scene.CreateInstance({geometry, transform, true}));
+            const render::MaterialOverride face{1, m_Override.value_or(render::MaterialId{})};
+            const auto instance = Check(scene.CreateInstance(
+                {geometry, transform, true, {&face, m_Override && id == 2 ? 1u : 0u}}));
             active.emplace(id, Binding{instance, geometry, transform, sequence});
             edits.push_back({"create", id, instance.GetSlot(), instance.GetGeneration(),
                              geometry.GetSlot(), geometry.GetGeneration(), object->material,
                              static_cast<int>(object->shape)});
         }
+    }
+
+    void StormScene::BindSecond(bool uneven, uint64_t sequence, Json& edits)
+    {
+        auto& cube = active.at(2);
+        const auto mesh = m_Geometry[static_cast<size_t>(Shape::Cube)][uneven ? 1 : 0];
+        if (cube.geometry == mesh)
+        {
+            return;
+        }
+        const render::MaterialOverride face{1, m_Override.value()};
+        Require(!scene.SetInstanceGeometry(cube.instance, mesh, {&face, 1}), "Cube rebind failed");
+        cube.geometry = mesh;
+        cube.first = sequence;
+        edits.push_back({"rebind", 2, mesh.GetSlot(), mesh.GetGeneration()});
     }
 
     void StormScene::Pick(const World& world, glm::vec3 origin, glm::vec3 direction)

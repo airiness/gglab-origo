@@ -1,11 +1,14 @@
 """CPU-only checks. The alternate block order is a fixture, not a device observation."""
 
 from copy import deepcopy
+from itertools import product
+from unittest.mock import patch
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_offscreen import key
+from check_pressure import INDICES, floats, positions
 from check_pressure import CASES, bits, blocks, execution, schedule, snapshot, verify_result
 
 
@@ -228,6 +231,7 @@ def second_output(run, graph, submission):
     view = dict(scene=scene, work=work, publication=publication, primary=dict(id=primary),
                 presentation="offscreen", color="1", output=dict(id=output, producer=primary, color="1"))
     snapshot(view, record, pub, None)
+    return view, record, pub
 
 
 second_output(91, "10", "11")
@@ -241,6 +245,75 @@ second_output(91, "10", "11")
 second_output(92, "10", "11")
 # Graph and submission identifiers have separate scopes.
 second_output(92, "3", "8")
+
+# Feed the same ordered cards to the decoder and the archived selected view.
+# The independent oracle cuts two complete paper strips at position eight.
+def paired(cards, skip=False):
+    view, record, pub = second_output(91, "10", "11")
+    matrix = record["edits"][1]["transform"]
+    record.update(scene=1, meshes=[dict(positions=positions(1), indices=INDICES,
+                  sections=[[i*2, 2, [1, 0, 1]] for i in range(6)])])
+    record["edits"] = [dict(id=[1, i, 1], geometry=[1, 0, 1],
+                       override=[1, 1, 1] if i else None, transform=matrix) for i in range(2)]
+    details = deepcopy(original)
+    details.update(publication=[1, 2, 6, 2], list=[], checks=[])
+    details["statistics"]["sequence"] = 2
+    pub.update(result=details, work="available")
+    primary = view["primary"]["id"]
+    view["work"] = dict(state="available", first=0, limit=8, payload="available",
+                        counts=dict(requested=12, effective=8, primary=primary,
+                                    publication=view["publication"]), items=details["list"])
+    results = view["scene"]["results"]
+    results["counts"] = [2, 2, 12, 0]
+    next_face = [0, 0]
+    for index, letter in enumerate(cards):
+        slot = int(letter == "B")
+        face = next_face[slot] + int(skip and index == 7)
+        next_face[slot] += 1
+        details["list"].append([slot, face, 1, 1])
+        position = 6*slot + face
+        indices = [4*face+i for i in range(3)]
+        x, y, z = floats(record["meshes"][0]["positions"][indices[0]])
+        local, world = bits(x, y, z, 1), bits(x+2, y, z, 1)
+        details["checks"].append(dict(status=1, instance=[slot, 1], geometry=[0, 1],
+            section=face, map=position, material=[int(position == 7), 1], range=[2*face, 2],
+            indices=indices, local=local, world=world))
+        if position == 7:
+            results["check"] = dict(listIndex=index, instance=key(1), geometry=key(0),
+                material=key(1), section=1, mapSlot=7, firstTriangle=2, triangleCount=2,
+                indices=indices, localPosition=local, worldPosition=world)
+    snapshot(view, record, pub, details["list"])
+    verify_result(record, pub, 8, True)
+
+
+def membership_only(items, count, lengths):
+    # Mutation control confined to this test. Keep membership and uniqueness.
+    if lengths != (6, 6) or len(items) != count or len(set(map(tuple, items))) != count or any(
+            row not in rows("0123456789ab") for row in items):
+        raise AssertionError("not a continuity-only mutation")
+
+
+strips = ("A"*6, "B"*6)
+allowed = {(a+b)[:8] for a, b in (strips, strips[::-1])}
+orders = ["".join(cards) for cards in product("AB", repeat=8) if 2 <= cards.count("A") <= 6]
+if len(orders) != 238:
+    raise AssertionError("card enumeration")
+for cards in orders:
+    if cards in allowed:
+        paired(cards)
+    else:
+        mismatch = next(i for i, pair in enumerate(zip(cards, cards[0]*6)) if pair[0] != pair[1])
+        reject(cards, lambda: paired(cards), f"list[{mismatch}]")
+with patch("check_pressure.blocks", membership_only):
+    paired("AAAABBBB")
+    paired("AAAAAABB", skip=True)
+reject("paired splice", lambda: paired("AAAABBBB"), "list[4]")
+reject("paired skip", lambda: paired("AAAAAABB", skip=True), "list[7]")
+for cards in allowed:
+    paired(cards)
+print("238 synchronized orders, 2 legal. Without continuity both splice and skip pass."
+      " Restored rejection at list[4] and list[7].")
+
 
 # A has six sections. B has five. In particular B-first may end at A1,
 # while the same capacity in the opposite order ends at B0.

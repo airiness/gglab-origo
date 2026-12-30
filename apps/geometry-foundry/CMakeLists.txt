@@ -12,7 +12,7 @@ origo_set_msvc_options(origo-foundry-replay)
 set_property(TARGET origo-foundry-replay PROPERTY FOLDER "Apps/Geometry Foundry")
 origo_source_tree(origo-foundry-replay .)
 set(stormSources window/Storm.cpp window/Storm.h window/StormScene.cpp window/StormUi.cpp
-    window/Win32Storm.cpp)
+    window/Win32Storm.cpp window/Pressure.cpp window/PressureUi.cpp window/Pressure.h)
 set(entryHeader include/origo/geometry-foundry/Run.h)
 if(ORIGO_BUILD_FOUNDRY_WINDOW)
     include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
@@ -26,7 +26,8 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
     origo_set_msvc_options(origo-foundry-window)
     origo_source_tree(origo-foundry-window .)
     add_executable(origo-foundry window/Main.cpp DeployWork.cmake
-        tools/compare_storm.py tests/storm_cases.py tests/check_storm.py)
+        tools/compare_storm.py tools/pressure_window.py tests/storm_cases.py tests/check_storm.py
+        tests/check_window_pressure.py)
     target_link_libraries(origo-foundry PRIVATE origo-foundry-window)
     set_target_properties(origo-foundry origo-foundry-window PROPERTIES FOLDER "Apps/Geometry Foundry")
     origo_set_msvc_options(origo-foundry)

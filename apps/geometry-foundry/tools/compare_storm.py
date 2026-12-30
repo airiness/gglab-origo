@@ -1,6 +1,7 @@
-"""Compare two completed, unclipped Geometry Storm window recordings offline."""
+"""Compare completed Geometry Storm or Work Under Pressure window recordings."""
 
 import argparse
+from collections import Counter
 import hashlib
 from itertools import zip_longest
 import json
@@ -121,6 +122,12 @@ def read(directory):
     rows = (directory / "journal.jsonl").read_text(encoding="utf-8").splitlines()
     meta, *records, close = map(json.loads, rows)
     require(meta["capacity"] == int(capacity) and meta["run"], "Start")
+    if "pressure" in meta:
+        from pressure_window import verify_history, verify_schedule
+        views, work = verify_history(meta, records, close, text, objects)
+        check_schedule(directory, meta, close, views, text, int(end), f'run {meta["run"]}')
+        verify_schedule(meta, views, json.loads((directory / "recording.txt.views").read_bytes()))
+        return dict(meta, text=text, objects=objects, steps=checkpoints, views=views, work=work)
     views, work, outputs = [], {}, {}
     history, active, generations = {}, {}, {}
     tick = point = 0
@@ -222,12 +229,19 @@ def compare(left, right, allow_disabled=False, prefix=None):
             a, b = a.splitlines(), b.splitlines()
         for line, (x, y) in enumerate(zip_longest(a, b), 1):
             require(x == y, f"{runs} {field} line {line}: {x} vs {y}")
+    pressure = "pressure" in left
+    require(left.get("pressure") == right.get("pressure"), f"{runs} experiment or budget")
+    coverage = Counter()
+    if pressure:
+        from pressure_window import compare_view, verify_schedule
     views = left["views"]
     if prefix is not None:
         schedule = json.loads(prefix.read_text(encoding="utf-8"))
         length = len(schedule["ticks"])
         require(0 < length <= len(views), f"{runs} invalid prefix")
         views = views[:length]
+        if pressure:
+            verify_schedule(left, views, schedule)
         require(schedule["recording"] == left["text"] and
                 schedule["ticks"] == [v["tick"] for v in views] and
                 schedule["extents"] == [v["extent"] for v in views], f"{runs} foreign prefix")
@@ -237,13 +251,19 @@ def compare(left, right, allow_disabled=False, prefix=None):
         for key in ("tick", "extent", "revision", "live", "peak", "edits", "tables", "upload",
                     "draws", "lastEmission", "drained", "recovery"):
             require(a.get(key) == b.get(key), f"{at}: {key}")
-        if observe and a["live"]:
+        if pressure:
+            coverage[compare_view(a, b, left, right, observe, at)] += 1
+        elif observe and a["live"]:
             for key in ("capacity", "tested", "passed", "requested", "effective", "items"):
                 require(left["work"][seq][key] == right["work"][seq][key], f"{at}: Work {key}")
+    if pressure:
+        return f'{runs}: {len(views)} publications, Work coverage {dict(coverage)}'
     return f'{runs}: {len(views)} publications, Work {"matched" if observe else "omitted"}'
 
 
 if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("left", type=Path)
     parser.add_argument("right", type=Path)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Replay.h"
+#include "Pressure.h"
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/app/Window.h>
@@ -58,6 +59,8 @@ namespace origo::foundry
         bool diagnostics = false;
         bool observe = true;
         bool exitAtEnd = false;
+        bool pressure = false;
+        uint64_t budget = kPairBudget;
     };
 
     struct Binding
@@ -83,7 +86,8 @@ namespace origo::foundry
     class StormScene
     {
     public:
-        explicit StormScene(uint32_t capacity);
+        explicit StormScene(uint32_t capacity, bool pressure);
+        void BindSecond(bool uneven, uint64_t sequence, Json& edits);
         render::RenderScene scene;
         std::map<ObjectId, Binding> active;
         std::optional<Selection> selected;
@@ -96,6 +100,7 @@ namespace origo::foundry
         void Published(const render::ScenePublishReceipt& receipt);
 
     private:
+        std::optional<render::MaterialId> m_Override;
         std::array<geometry::ProceduralGeometry, 5> m_Meshes;
         std::array<std::array<render::GeometryId, 4>, 5> m_Geometry;
     };
@@ -115,6 +120,9 @@ namespace origo::foundry
         void Log(const Json& item);
         void Draw(app::Window& window, rhi::Device& device, rhi::Swapchain& chain,
                   app::ImGuiSession& ui, render::SceneSession& session);
+        void Seal(bool cancelled);
+        std::optional<Launch> next;
+        std::optional<Pressure> pressure;
         Launch options;
         uint64_t run;
         std::optional<LiveRecording> live;

@@ -108,7 +108,8 @@ namespace origo::foundry
             constexpr uint64_t kGeometryBytes = 8 * 1024 * 1024;
             constexpr uint64_t kInspectionBytes = 64 * 1024 * 1024;
             auto session = Check(render::SceneSession::Create(
-                device, storm.stage->scene, programs, kGeometryBytes, {kInspectionBytes, 2}));
+                device, storm.stage->scene, programs, kGeometryBytes,
+                {storm.pressure ? storm.pressure->budget : kInspectionBytes, 2}));
             std::exception_ptr failed;
             try
             {
@@ -153,6 +154,24 @@ namespace origo::foundry
         }
     }
 
+    void Storm::Seal(bool cancelled)
+    {
+        if (!options.output.empty())
+        {
+            if (live && State().tick)
+            {
+                SavePrefix(options.output / "recording.txt");
+            }
+            Log({{"closed", true},
+                 {"status", cancelled ? "cancelled" : "complete"},
+                 {"sequence", sequence},
+                 {"tick", State().tick},
+                 {"discardedSeconds", discarded}});
+            journal.close();
+            checkpoints.close();
+        }
+    }
+
     app::RunResult Run(int argc, const char* const* argv)
     {
         app::RunResult result;
@@ -183,6 +202,17 @@ namespace origo::foundry
                 }
                 else if (key == "--window-diagnostics")
                     launch.diagnostics = true;
+                else if (key == "--pressure")
+                {
+                    launch.pressure = true;
+                }
+                else if (key == "--work-budget")
+                {
+                    const std::string_view amount = value();
+                    Require(amount == "1824" || amount == "3168", "Expected 1824 or 3168 bytes");
+                    launch.budget = amount == "1824" ? kPairBudget : kFullBudget;
+                    launch.pressure = true;
+                }
                 else if (key == "--paused")
                     launch.paused = true;
                 else if (key == "--no-work")
@@ -197,7 +227,8 @@ namespace origo::foundry
                     throw std::runtime_error("Unknown Geometry Storm argument");
             }
             Require(!launch.exitAtEnd || !launch.replay.empty(), "--exit-at-end needs --replay");
-            Storm storm(launch);
+            Require(!launch.pressure || launch.replay.empty(), "Replay owns its Work plan");
+            std::optional<Storm> current(std::in_place, launch);
             result.stage = "device";
             result.backend = backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
             app::Window window(
@@ -221,7 +252,8 @@ namespace origo::foundry
                     {
                         const auto& info = device.GetAdapterInfo();
                         result.adapter = info.name;
-                        std::cout << "Storm run=" << storm.run << " thread=" << GetCurrentThreadId()
+                        std::cout << "Storm run=" << current->run
+                                  << " thread=" << GetCurrentThreadId()
                                   << " backend=" << result.backend << " adapter=" << info.name;
                         if (info.deviceUuid)
                             std::cout << " uuid=" << rhi::FormatAdapterUuid(*info.deviceUuid);
@@ -239,7 +271,22 @@ namespace origo::foundry
                         auto chain = Check(rhi::Swapchain::Create(
                             device, device.GetGraphicsQueue(), surface,
                             {{extent.width, extent.height}, rhi::PresentMode::Fifo}));
-                        Use(chain, result, [&] { Present(storm, window, device, chain, result); });
+                        Use(chain, result,
+                            [&]
+                            {
+                                for (;;)
+                                {
+                                    Present(*current, window, device, chain, result);
+                                    if (!current->next)
+                                    {
+                                        break;
+                                    }
+                                    auto next = *current->next;
+                                    current->Seal(false);
+                                    current.emplace(next);
+                                    std::cout << "Pressure run=" << current->run << std::endl;
+                                }
+                            });
                     });
             }
             catch (...)
@@ -248,30 +295,19 @@ namespace origo::foundry
                 throw;
             }
             result.threadQuit = window.HasThreadQuit();
-            std::cout << "Storm shutdown run=" << storm.run
-                      << " device=closed tick=" << storm.State().tick
-                      << " sequence=" << storm.sequence << " collected=" << storm.workSequence
+            std::cout << "Storm shutdown run=" << current->run
+                      << " device=closed tick=" << current->State().tick
+                      << " sequence=" << current->sequence << " collected=" << current->workSequence
                       << std::endl;
             // Closing the device settles submitted work, even for an incomplete replay.
-            result.cancelled = storm.replay && !storm.end;
+            result.cancelled = current->replay && !current->end;
             if (result.cancelled)
             {
-                std::cout << "Storm replay cancelled after " << storm.sequence << " of "
-                          << storm.planned << std::endl;
+                std::cout << "Storm replay cancelled after " << current->sequence << " of "
+                          << current->planned << std::endl;
             }
             result.stage = "save";
-            if (!launch.output.empty())
-            {
-                if (storm.live && storm.State().tick)
-                    storm.SavePrefix(launch.output / "recording.txt");
-                storm.Log({{"closed", true},
-                           {"status", result.cancelled ? "cancelled" : "complete"},
-                           {"sequence", storm.sequence},
-                           {"tick", storm.State().tick},
-                           {"discardedSeconds", storm.discarded}});
-                storm.journal.close();
-                storm.checkpoints.close();
-            }
+            current->Seal(result.cancelled);
             result.stage = result.cancelled ? "cancelled" : "complete";
             result.exitCode = result.cancelled ? 130 : 0;
         }

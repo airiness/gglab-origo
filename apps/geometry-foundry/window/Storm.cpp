@@ -110,7 +110,20 @@ namespace origo::foundry
         std::string schedule;
         if (options.replay.empty())
         {
-            live.emplace(Start{60, 1024, 17, 4096});
+            if (options.pressure)
+            {
+                pressure.emplace().budget = options.budget;
+                if (!options.observe)
+                {
+                    pressure->plan.mode = Inspection::Off;
+                }
+                live.emplace(Pressure::TwoCubes());
+                paused = step = true;
+            }
+            else
+            {
+                live.emplace(Start{60, 1024, 17, 4096});
+            }
         }
         else
         {
@@ -151,12 +164,24 @@ namespace origo::foundry
                 Require(data.at("recording") == source.str(),
                         "Schedule belongs to another recording");
                 planned = targets.size();
+                if (data.contains("pressure"))
+                {
+                    std::ostringstream original;
+                    auto cubes = Pressure::TwoCubes();
+                    cubes.Step();
+                    Save(original, cubes.Stop());
+                    Require(original.str() == source.str() && targets.front() == 1,
+                            "Pressure requires frozen Two Cubes");
+                    pressure.emplace().LoadPlan(data.at("pressure"), targets.size());
+                }
                 if (!options.output.empty())
                     schedule = data.dump();
             }
+            Require(options.replay.extension() != ".pressure" || pressure,
+                    "Missing pressure schedule");
             replay.emplace(std::move(recording));
         }
-        stage = std::make_unique<StormScene>(State().start.capacity);
+        stage = std::make_unique<StormScene>(State().start.capacity, pressure.has_value());
         if (!options.output.empty())
         {
             Require(fs::create_directories(options.output), "Choose a new output directory");
@@ -168,6 +193,11 @@ namespace origo::foundry
                            {"capacity", State().start.capacity},
                            {"observe", options.observe},
                            {"mode", "live"}};
+            if (pressure)
+            {
+                header["pressure"] = {
+                    {"version", 1}, {"budget", pressure->budget}, {"maps", kMaps}};
+            }
             if (replay)
             {
                 header["mode"] = targets.empty() ? "perTick" : "scheduled";
@@ -209,7 +239,12 @@ namespace origo::foundry
         std::ofstream file;
         file.exceptions(std::ios::badbit | std::ios::failbit);
         file.open(views);
-        file << Json{{"ticks", plan}, {"extents", extents}, {"recording", stream.str()}};
+        Json schedule{{"ticks", plan}, {"extents", extents}, {"recording", stream.str()}};
+        if (pressure)
+        {
+            schedule["pressure"] = pressure->Schedule();
+        }
+        file << schedule;
         file.close();
         file.open(path);
         file << stream.str();
@@ -310,6 +345,11 @@ namespace origo::foundry
                         publication.sequence > workSequence && publication.sequence <= sequence,
                     "Wrong observation owner");
             workSequence = publication.sequence;
+            if (pressure)
+            {
+                pressure->Deliver(*this, work, closing);
+                continue;
+            }
             const auto* details = std::get_if<render::GeometryWorkDetails>(&work.value);
             consumed = 0;
             if (!details)
@@ -384,8 +424,10 @@ namespace origo::foundry
                     if (button->pressed)
                     {
                         press.reset();
-                        if (live && InViewport(point))
+                        if (live && !pressure && InViewport(point))
+                        {
                             press = point;
+                        }
                     }
                     else
                     {
@@ -410,7 +452,11 @@ namespace origo::foundry
                 if (std::holds_alternative<platform::WindowMinimized>(event))
                     output.RequestRebuild();
             }
-            if (close || (end && options.exitAtEnd))
+            if (close)
+            {
+                next.reset();
+            }
+            if (close || next || (end && options.exitAtEnd))
             {
                 std::cout << "Storm close paused=" << paused
                           << " selected=" << (stage->selected ? stage->selected->id : 0)
@@ -459,7 +505,10 @@ namespace origo::foundry
             }
             pacer.OnFrameStarted(now);
             Finish(queue, outputPoint);
-            Collect(session, false);
+            if (!pressure || !pressure->plan.defer)
+            {
+                Collect(session, false);
+            }
             if (output.Acquire())
                 continue;
 
@@ -480,12 +529,19 @@ namespace origo::foundry
                 stage->Apply(world, sequence + 1, edits);
                 const auto edited = Clock::now();
                 render::SceneViewRequest request{view};
-                if (options.observe && !world.active.empty())
+                if (pressure)
+                {
+                    pressure->Prepare(*this, session, request, edits);
+                }
+                else if (options.observe && !world.active.empty())
                 {
                     request.geometryWork = render::GeometryWorkRequest{
                         render::GeometryWorkInspection::Detailed, false};
                 }
-                request.bindingInputs = stage->Inspect();
+                if (!pressure)
+                {
+                    request.bindingInputs = stage->Inspect();
+                }
                 auto submitted = session.SubmitView(request);
                 const auto counts = counted ? stage->scene.EndWorkCounts() : std::nullopt;
                 const auto micros =
@@ -507,7 +563,15 @@ namespace origo::foundry
                 }
                 if (drained && !recovery)
                     recovery = sequence;
-                stage->Published(pub);
+                Json pressureView;
+                if (pressure)
+                {
+                    pressureView = pressure->Record(*this, *frame);
+                }
+                else
+                {
+                    stage->Published(pub);
+                }
                 drawn = frame->raster.draws;
                 uploaded = pub.uploadBytes;
                 if (journal.is_open())
@@ -530,6 +594,10 @@ namespace origo::foundry
                         {"pick", Inspect(*stage)},
                         {"extent", {size.width, size.height}},
                         {"workStatus", static_cast<int>(frame->geometryWorkStatus)}};
+                    if (pressure)
+                    {
+                        row["pressure"] = std::move(pressureView);
+                    }
                     if (counted && counts)
                         row["counts"] = Counts(*counts);
                     if (lastEmission)
@@ -587,10 +655,15 @@ namespace origo::foundry
                 if (save)
                 {
                     save = false;
-                    const auto path =
-                        "storm-" + std::to_string(run) + "-" + std::to_string(sequence) + ".txt";
+                    const auto path = (pressure ? "pressure-" : "storm-") + std::to_string(run) +
+                                      "-" + std::to_string(sequence) +
+                                      (pressure ? ".pressure" : ".txt");
                     SavePrefix(path);
                     notice = path;
+                    if (next)
+                    {
+                        next->replay = path;
+                    }
                 }
                 if (replay && replay->IsComplete() && sequence == planned)
                 {

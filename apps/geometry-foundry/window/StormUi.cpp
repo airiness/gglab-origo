@@ -57,7 +57,9 @@ namespace origo::foundry
     void Storm::Frame(app::ImGuiSession& ui, rhi::Extent2D size)
     {
         const auto& world = State();
-        view.worldToView = glm::lookAtRH(kEye, {0, 0.5f, 0}, {0, 1, 0});
+        view.worldToView = pressure ? glm::lookAtRH(glm::vec3{0.7f, 1.5f, 3.7f},
+                                                    glm::vec3{0, .26f, 0}, glm::vec3{0, 1, 0})
+                                    : glm::lookAtRH(kEye, {0, 0.5f, 0}, {0, 1, 0});
         view.extent = size;
         view.verticalFovRadians = glm::radians(47.f);
         view.clearColor = {0.006f, 0.012f, 0.024f, 1};
@@ -75,6 +77,14 @@ namespace origo::foundry
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.06f, 0.095f, 0.15f, 1});
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.12f, 0.27f, 0.33f, 1});
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.16f, 0.41f, 0.47f, 1});
+        if (pressure)
+        {
+            pressure->Controls(*this);
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar(3);
+            ImGui::Render();
+            return;
+        }
         Grid(projection);
         Panel("Emitter", 16, 590);
         ImGui::TextColored(kMint, "ORIGO   /   FOUNDRY");
@@ -149,6 +159,14 @@ namespace origo::foundry
         }
         ImGui::EndDisabled();
         ImGui::EndDisabled();
+        if (live && !pending && Button("Work Under Pressure"))
+        {
+            next =
+                Launch{.output = options.output.empty() ? fs::path{} : options.output / "pressure",
+                       .diagnostics = options.diagnostics,
+                       .observe = options.observe,
+                       .pressure = true};
+        }
         ImGui::TextWrapped("%s", pending ? "Queued for next tick" : notice.c_str());
         ImGui::End();
 
