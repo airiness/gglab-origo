@@ -36,7 +36,7 @@ namespace
     constexpr uint32_t kRowBytes = kSize * sizeof(std::array<uint8_t, 4>);
     constexpr uint32_t kItemBytes = 4 * sizeof(uint32_t);
     constexpr rhi::BufferRange kScene{0, (2 + 4 * kCapacity) * kItemBytes};
-    constexpr rhi::BufferRange kWork{0, kCapacity* kItemBytes};
+    constexpr rhi::BufferRange kWork{0, (kCapacity * kItemBytes)};
     // Requested, effective, dropped, incomplete and an unused count precede the record.
     constexpr rhi::BufferRange kRecord{5 * sizeof(uint32_t), sizeof(rhi::MeshIndirectRecord)};
     constexpr rhi::BufferRange kWords{0, kRecord.offsetBytes + kRecord.sizeBytes};
