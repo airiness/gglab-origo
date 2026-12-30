@@ -15,6 +15,23 @@ namespace origo::rhi::vulkan
 {
     namespace
     {
+        template <class Describe>
+        auto DescribeResult(detail::QueueProgress& progress, VkResult result, Describe describe)
+        {
+            try
+            {
+                return describe();
+            }
+            catch (...)
+            {
+                if (result == VK_ERROR_DEVICE_LOST)
+                {
+                    progress.ConfirmDeviceLoss();
+                }
+                throw;
+            }
+        }
+
         TextureFormat ToTextureFormat(VkFormat format)
         {
             switch (format)
@@ -150,8 +167,8 @@ namespace origo::rhi::vulkan
         const auto number = generations[index].number;
         ReleaseImageBorrows(number);
         generations.erase(generations.begin() + static_cast<std::ptrdiff_t>(index));
-        const auto message = std::format("Released swapchain generation {}: {}\n", number, reason);
-        std::fputs(message.c_str(), stderr);
+        std::fprintf(stderr, "Released swapchain generation %llu: %s\n",
+                     static_cast<unsigned long long>(number), reason);
     }
 
     void WindowSwapchain::ReleaseOlderThan(uint64_t generation, const char* reason)
@@ -313,8 +330,24 @@ namespace origo::rhi::vulkan
         return texture;
     }
 
-    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress&)
+    std::optional<RhiError> WindowSwapchain::DrainPresentation(detail::QueueProgress& progress)
     {
+        return WaitForPresentation(progress, "swapchain shutdown");
+    }
+
+    std::optional<RhiError> WindowSwapchain::WaitForPresentation(detail::QueueProgress& progress,
+                                                                 const char* context)
+    {
+        const auto failure = [&](const char* operation, const char* wait, VkResult result)
+        {
+            return DescribeResult(progress, result,
+                                  [&]
+                                  {
+                                      auto error = Error(operation, context, result);
+                                      error.message += wait;
+                                      return error;
+                                  });
+        };
         // An acquire that no submission waited for has no timeline point.
         for (const auto& sync : syncs)
         {
@@ -324,14 +357,14 @@ namespace origo::rhi::vulkan
                                                     detail::kGraphicsWaitTimeoutNs);
                 if (result != VK_SUCCESS)
                 {
-                    return Error("vkWaitForFences", "swapchain shutdown: acquire fence", result);
+                    return failure("vkWaitForFences", ": acquire fence", result);
                 }
             }
         }
         // Base WSI has no completion signal for the last present.
         if (const auto result = vkDeviceWaitIdle(owner.device); result != VK_SUCCESS)
         {
-            return Error("vkDeviceWaitIdle", "swapchain shutdown: device idle", result);
+            return failure("vkDeviceWaitIdle", ": device idle", result);
         }
         if (presentFences)
         {
@@ -341,7 +374,7 @@ namespace origo::rhi::vulkan
                     generation.native->WaitForPresents(detail::kGraphicsWaitTimeoutNs);
                 if (result != VK_SUCCESS)
                 {
-                    return Error("vkWaitForFences", "swapchain shutdown: present fences", result);
+                    return failure("vkWaitForFences", ": present fences", result);
                 }
             }
         }
@@ -396,15 +429,16 @@ namespace origo::rhi::vulkan
         return detail::AcquiredIndex{index, result == VK_SUBOPTIMAL_KHR};
     }
 
-    std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-    WindowSwapchain::Present(uint32_t index, detail::QueueProgress& progress)
+    detail::NativePresentResult WindowSwapchain::Present(uint32_t index,
+                                                         detail::QueueProgress& progress,
+                                                         detail::SubmitState& disposition)
     {
         if (auto error = Collect(progress.LastCompleted()))
         {
             return std::move(*error);
         }
         const auto result = Current().native->Present(owner.graphics.queue, index);
-        return ClassifyPresent(result);
+        return ClassifyPresent(result, disposition);
     }
 
     std::variant<RebuildStatus, RhiError> WindowSwapchain::Rebuild(Extent2D extent,
@@ -428,6 +462,14 @@ namespace origo::rhi::vulkan
         {
             return std::move(*error);
         }
+        const bool serial = surface.replacement == SwapchainReplacement::Serial && currentUsable;
+        if (serial && !presentFences && Current().native->HasQueuedPresent())
+        {
+            // Serial replacement cannot obtain the FIFO reacquire proof from a successor.
+            // The final shutdown wait does not authorize retiring a live generation here.
+            return RhiError{"rebuild swapchain",
+                            "serial replacement after a queued present requires a present fence"};
+        }
         // No submitted batch may still write a generation while it is replaced (F6).
         auto waited = progress.Wait(progress.LastSubmitted(), detail::kGraphicsWaitTimeoutNs);
         if (auto* error = std::get_if<RhiError>(&waited))
@@ -438,6 +480,22 @@ namespace origo::rhi::vulkan
         {
             return RhiError{"vkWaitSemaphores", "graphics completion before swapchain rebuild",
                             vulkan::Code(VK_TIMEOUT)};
+        }
+        if (serial)
+        {
+            // A graphics point alone does not settle acquire signals or presentation waits.
+            // Preserve the chain and its borrows on every failure before retirement.
+            if (auto error = WaitForPresentation(progress, "swapchain rebuild"))
+            {
+                return std::move(*error);
+            }
+            RetireCurrent();
+            if (presentFences)
+            {
+                ReleaseOlderThan(nextGeneration, "present fences");
+            }
+            // No predecessor remains. If creation fails, Acquire reports OutOfDate until
+            // another rebuild succeeds. The last published generation is not reused.
         }
         if (auto error = AddGeneration(support, extent))
         {

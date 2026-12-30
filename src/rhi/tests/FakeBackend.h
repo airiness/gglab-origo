@@ -208,6 +208,9 @@ namespace origo::rhi::fake
         bool retainDevice = false;
         // Called after a native disposition is known, before the shared queue sees the result.
         void (*afterSubmit)() = nullptr;
+        void (*presentDiagnostic)() = nullptr;
+        void (*drainDiagnostic)() = nullptr;
+        void (*waitDiagnostic)() = nullptr;
         bool supportsBindless = true;
         std::optional<MeshShaderLimits> meshShader;
         BindlessDesc bindlessLimits;

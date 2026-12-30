@@ -790,7 +790,8 @@ namespace origo::rhi::fake
             }
 
             std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
-                                                          const char* context) override
+                                                          const char* context,
+                                                          RhiErrorKind& failureKind) override
             {
                 const auto operation = ClassifyWait(context);
                 if (!operation)
@@ -803,6 +804,11 @@ namespace origo::rhi::fake
                 {
                     if (std::holds_alternative<RhiError>(*planned))
                     {
+                        failureKind = std::get<RhiError>(*planned).kind;
+                        if (gpu.waitDiagnostic)
+                        {
+                            gpu.waitDiagnostic();
+                        }
                         return TakeError(std::move(*planned));
                     }
                     return std::get<CompletionStatus>(*planned);
@@ -1015,9 +1021,8 @@ namespace origo::rhi::fake
                 };
             }
 
-            std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
-                         RhiError>
-            Present(uint32_t index, detail::QueueProgress&) override
+            detail::NativePresentResult Present(uint32_t index, detail::QueueProgress&,
+                                                detail::SubmitState& disposition) override
             {
                 ++m_Gpu.presentAttempts;
                 const auto point = m_Submission.point;
@@ -1031,6 +1036,11 @@ namespace origo::rhi::fake
                 {
                     if (auto* rejected = std::get_if<detail::NativeNotEnqueued>(&*planned))
                     {
+                        disposition = detail::SubmitState::NotEnqueued;
+                        if (m_Gpu.presentDiagnostic)
+                        {
+                            m_Gpu.presentDiagnostic();
+                        }
                         return std::move(*rejected);
                     }
                     if (const auto* status = std::get_if<PresentStatus>(&*planned))
@@ -1044,7 +1054,12 @@ namespace origo::rhi::fake
                         // image that was not returned stays acquired.
                         if (failed->returned)
                         {
+                            disposition = detail::SubmitState::Enqueued;
                             QueuePresent(point);
+                        }
+                        if (m_Gpu.presentDiagnostic)
+                        {
+                            m_Gpu.presentDiagnostic();
                         }
                         return std::move(*failed);
                     }
@@ -1089,6 +1104,10 @@ namespace origo::rhi::fake
             {
                 if (auto planned = m_Gpu.Record(Operation::DrainPresentation))
                 {
+                    if (m_Gpu.drainDiagnostic)
+                    {
+                        std::exchange(m_Gpu.drainDiagnostic, nullptr)();
+                    }
                     return TakeError(std::move(*planned));
                 }
                 if (!m_Gpu.lost && progress.LastCompleted() < m_LastPresented)

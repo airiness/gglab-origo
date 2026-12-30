@@ -18,13 +18,19 @@ namespace origo::rhi::vulkan
     }
 
     std::variant<CompletionStatus, RhiError> GraphicsQueue::Wait(uint64_t value, uint64_t timeoutNs,
-                                                                 const char* context)
+                                                                 const char* context,
+                                                                 RhiErrorKind& failureKind)
     {
         VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wait.semaphoreCount = 1;
         wait.pSemaphores = &timeline;
         wait.pValues = &value;
-        return ClassifyTimelineWait(vkWaitSemaphores(owner.device, &wait, timeoutNs), context);
+        const auto result = vkWaitSemaphores(owner.device, &wait, timeoutNs);
+        if (result == VK_ERROR_DEVICE_LOST)
+        {
+            failureKind = RhiErrorKind::DeviceLost;
+        }
+        return ClassifyTimelineWait(result, context);
     }
 
     RhiError GraphicsQueue::DescribeTimeout(const char* context) const

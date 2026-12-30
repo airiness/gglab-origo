@@ -113,37 +113,53 @@ namespace origo::rhi
     }
 
     std::optional<RhiError> Device::Impl::Drain()
+    try
     {
         drained = true;
         auto& queue = *graphics.m_Impl;
+        const auto describe = [&](RhiError error)
+        {
+            detail::AppendShutdownContext(error, [&] { queue.AppendCompletion(error); });
+            return error;
+        };
         if (fault)
         {
             if (fault->kind == RhiErrorKind::ExecutionUnknown)
             {
                 RetainNativeUntilExit();
             }
-            return queue.DescribeCompletion(*fault);
+            return describe(*fault);
         }
         if (const auto submitted = queue.LastSubmitted())
         {
             auto waited =
                 queue.WaitNative(submitted, detail::kGraphicsWaitTimeoutNs, "device shutdown");
-            if (const auto* error = std::get_if<RhiError>(&waited))
+            if (auto* error = std::get_if<RhiError>(&waited))
             {
                 if (error->kind != RhiErrorKind::DeviceLost)
                 {
                     RetainNativeUntilExit();
                 }
-                return queue.DescribeCompletion(*error);
+                return describe(std::move(*error));
             }
             if (std::get<CompletionStatus>(waited) == CompletionStatus::Timeout)
             {
                 RetainNativeUntilExit();
-                return queue.DescribeCompletion(
-                    queue.DescribeTimeout("device shutdown: graphics timeline"));
+                return describe(queue.DescribeTimeout("device shutdown: graphics timeline"));
             }
         }
         return {};
+    }
+
+    catch (...)
+    {
+        // A child may already be isolated. A second diagnostic failure must not
+        // release its parents or turn an unconfirmed device wait into completion.
+        if (!fault || fault->kind != RhiErrorKind::DeviceLost)
+        {
+            RetainNativeUntilExit();
+        }
+        throw;
     }
 
     void Device::Impl::RetainNativeUntilExit()
@@ -169,11 +185,17 @@ namespace origo::rhi
         ORIGO_DEV_ASSERT(liveChildren == 0 && !graphics.m_Impl->HasPendingBatch());
         if (!drained)
         {
-            if (const auto error = Drain())
+            try
             {
-                // Test runners for both backends treat this teardown diagnostic as a failure.
-                std::fprintf(stderr, "device teardown: completion unconfirmed (%s: %s)\n",
-                             error->operation.c_str(), error->message.c_str());
+                if (const auto error = Drain())
+                {
+                    std::fprintf(stderr, "device teardown: completion unconfirmed (%s: %s)\n",
+                                 error->operation.c_str(), error->message.c_str());
+                }
+            }
+            catch (...)
+            {
+                std::fputs("device teardown: completion unconfirmed (drain threw)\n", stderr);
             }
         }
         if (descriptors)

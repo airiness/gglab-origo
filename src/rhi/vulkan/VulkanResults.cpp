@@ -63,15 +63,18 @@ namespace origo::rhi::vulkan
                result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR;
     }
 
-    std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-    ClassifyPresent(VkResult result)
+    detail::NativePresentResult ClassifyPresent(VkResult result, detail::SubmitState& disposition)
     {
         constexpr const char* operation = "vkQueuePresentKHR";
         constexpr const char* context = "swapchain present";
         if (IsDefinitelyNotEnqueued(result))
         {
+            disposition = detail::SubmitState::NotEnqueued;
             return detail::NativeNotEnqueued{Error(operation, context, result)};
         }
+        disposition = IsPresentEnqueued(result)        ? detail::SubmitState::Enqueued
+                      : result == VK_ERROR_DEVICE_LOST ? detail::SubmitState::DeviceLost
+                                                       : detail::SubmitState::ExecutionUnknown;
         switch (result)
         {
         case VK_SUCCESS:
@@ -82,7 +85,7 @@ namespace origo::rhi::vulkan
             return PresentStatus::OutOfDate;
         default:
             // A lost surface still returned the image.
-            const bool returned = IsPresentEnqueued(result);
+            const bool returned = disposition == detail::SubmitState::Enqueued;
             return detail::NativePresentError{Error(operation, context, result, !returned),
                                               returned};
         }

@@ -25,7 +25,6 @@ namespace origo::rhi::vulkan
 
     // Even an out-of-date or lost surface has a queued present semaphore wait.
     [[nodiscard]] bool IsPresentEnqueued(VkResult result);
-    [[nodiscard]] std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
-                               RhiError>
-    ClassifyPresent(VkResult result);
+    [[nodiscard]] detail::NativePresentResult ClassifyPresent(VkResult result,
+                                                              detail::SubmitState& disposition);
 }

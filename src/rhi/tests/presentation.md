@@ -34,6 +34,48 @@ ctest @tests -R '^origo-rhi-(contract-window-|window-logs$|(vulkan|d3d12)-presen
 | `origo-rhi-vulkan-presentation` | Check swapchain extension and queue requirements, feature chain preservation, modes with and without present fences, query errors, lost support on rebuild and a first generation fence completing after the second. |
 | `origo-rhi-d3d12-presentation` | Check DXGI queries and creation arguments with controlled COM results for unsupported features, query failure and device removal. |
 
+### Vulkan generation retirement
+
+In the controlled Vulkan test, vary the instance extensions, matching device
+extension and feature bit. Check the enabled feature chain and the reported
+retirement rule. Keep Win32 replacement overlapping. A serial provider needs
+different evidence before retiring a generation.
+
+| Serial case | Required outcome |
+| --- | --- |
+| No queued present | Finish outstanding work, release the predecessor and create with a null predecessor. |
+| Queued with present fences | Wait for graphics, acquisition and every pending present. A failed wait must leave the predecessor intact. Retry after the wait can succeed. |
+| Queued without present fences | Reject a drawable rebuild before retirement. Count an image return, suboptimal result and enqueued errors too. Check zero successor attempts and no early destruction of views, synchronization objects or borrows. |
+
+Exercise both serial sequences. First replace an unused intermediate
+generation. Then queue one presentation on each of A, B and C. Hold back
+A's fence, then B's, and verify each successful wait precedes destruction
+and each destruction precedes creation. Do not count an acquire fence as
+a present fence. Continue on C and check its final drain separately.
+
+Use the window contract cases `drain-diagnostic`, `drain-fallback` and
+`present-diagnostic` to fail reporting after the native operation. Check
+retention of parents, storage and images without a second presentation
+or invented progress. The Windows Vulkan test separately fails the
+diagnostic allocation and checks native destruction under retention and
+confirmed loss.
+
+Fail the shutdown suffix after an ordinary drain failure. Verify the
+original error reaches the caller whether the fallback succeeds or fails.
+Fail the first timeline wait report after confirmed loss in both explicit
+and implicit teardown. Neither path may claim completion or quarantine
+known loss as unknown. For a rejected present, retry the same acquisition
+and completion point without another submission, for both output and
+return. An enqueued error consumes the token and still requires a drain.
+
+Keep final shutdown separate from replacement. Closing
+and recreating on the same binding cannot bypass missing evidence.
+
+An empty drawable can still defer. Device idle at final shutdown alone cannot
+justify runtime replacement. After retirement, fail both native creation and
+image enumeration. Check that acquisition reports out of date until a retry
+publishes a new generation.
+
 ## Win32 lifecycle and settlement
 
 On Windows, link `origo::rhi` and include `<origo/rhi/win32/Surface.h>` for
@@ -190,6 +232,10 @@ must declare the same `PROVIDER_PLATFORM`, one existing `IMPORTED_LOCATION`
 for all configurations and no configuration remapping or usage requirements.
 Use a normal private link from RHI. The host links the entry target and
 `origo::rhi`. Check the final map for the native reference and its definition.
+
+The Vulkan operation source also defines the internal
+`GetPlatformSwapchainReplacement()` for that provider. Check the selected
+policy in the final link. A NONE build must have no reference to it.
 
 The controlled host must finish its target changes in a finite sequence of
 directory actions, including deferred calls. The final check runs when the

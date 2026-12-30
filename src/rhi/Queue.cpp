@@ -217,16 +217,26 @@ namespace origo::rhi
     std::variant<CompletionStatus, RhiError>
     Queue::Impl::WaitNative(uint64_t value, uint64_t timeoutNs, const char* context)
     {
-        auto result = m_Backend.Wait(value, timeoutNs, context);
-        if (auto* error = std::get_if<RhiError>(&result))
+        auto failureKind = RhiErrorKind::Backend;
+        try
         {
-            return owner.RememberFault(std::move(*error));
+            auto result = m_Backend.Wait(value, timeoutNs, context, failureKind);
+            if (auto* error = std::get_if<RhiError>(&result))
+            {
+                failureKind = error->kind;
+                return owner.RememberFault(std::move(*error));
+            }
+            if (std::get<CompletionStatus>(result) == CompletionStatus::Completed)
+            {
+                CompleteThrough(value);
+            }
+            return result;
         }
-        if (std::get<CompletionStatus>(result) == CompletionStatus::Completed)
+        catch (...)
         {
-            CompleteThrough(value);
+            owner.LatchFaultKind(failureKind);
+            throw;
         }
-        return result;
     }
 
     RhiError Queue::Impl::DescribeTimeout(const char* context) const
@@ -634,11 +644,10 @@ namespace origo::rhi
         owner.resources.Collect();
     }
 
-    RhiError Queue::Impl::DescribeCompletion(RhiError error) const
+    void Queue::Impl::AppendCompletion(RhiError& error) const
     {
         error.message += std::format("; last submitted timeline {}, last confirmed timeline {}",
                                      m_Submitted, m_Completed);
-        return error;
     }
 
     std::optional<RhiError> Queue::Impl::BeginBatch()

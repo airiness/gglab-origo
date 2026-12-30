@@ -11,6 +11,7 @@ namespace origo::rhi::vulkan
     {
         uint32_t queueFamilyIndex;
         const char* presentFenceExtension;
+        SwapchainReplacement replacement;
 
         void AddDetails(AdapterInfo& adapter) const;
         // The feature chain borrows this setup until device creation finishes.

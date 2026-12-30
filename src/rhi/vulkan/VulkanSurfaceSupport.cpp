@@ -264,6 +264,7 @@ namespace origo::rhi
         }
         return PresentationSetup{
             *graphicsPresentFamily,
-            GetPresentFenceExtension(gpu.handle, available, window.owner.extensions)};
+            GetPresentFenceExtension(gpu.handle, available, window.owner.extensions),
+            window.replacement};
     }
 }

@@ -30,7 +30,7 @@ namespace origo::rhi::d3d12
     }
 
     std::variant<CompletionStatus, RhiError> GraphicsQueue::Wait(uint64_t value, uint64_t timeoutNs,
-                                                                 const char* context)
+                                                                 const char* context, RhiErrorKind&)
     {
         return WaitForFence(owner, *fence.Get(), event, value, timeoutNs, context);
     }

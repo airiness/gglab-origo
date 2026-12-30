@@ -98,9 +98,8 @@ namespace origo::rhi::d3d12
                 buffers[index].lastSubmission = value;
             }
             detail::RecordReturnCommands GetReturnRecorder() const override { return nullptr; }
-            std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
-                         RhiError>
-            Present(uint32_t index, detail::QueueProgress& progress) override;
+            detail::NativePresentResult Present(uint32_t index, detail::QueueProgress& progress,
+                                                detail::SubmitState& disposition) override;
             std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                           detail::QueueProgress& progress) override;
             std::optional<RhiError> DrainPresentation(detail::QueueProgress& progress) override;
@@ -232,8 +231,8 @@ namespace origo::rhi::d3d12
             return detail::AcquiredIndex{index, false};
         }
 
-        std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError, RhiError>
-        WindowSwapchain::Present(uint32_t, detail::QueueProgress&)
+        detail::NativePresentResult WindowSwapchain::Present(uint32_t, detail::QueueProgress&,
+                                                             detail::SubmitState&)
         {
             const auto result = swapchain->Present(present.syncInterval, present.presentFlags);
             if (FAILED(result))

@@ -43,12 +43,22 @@ namespace origo::rhi::vulkan
     };
 
 #if ORIGO_RHI_HAS_PRESENTATION
+    // Some window systems share a binding that cannot survive destruction of a predecessor.
+    enum class SwapchainReplacement
+    {
+        Overlap,
+        Serial
+    };
+
+    [[nodiscard]] SwapchainReplacement GetPlatformSwapchainReplacement();
+
     struct Surface final : detail::SurfaceBackend
     {
         explicit Surface(Instance& owner) : owner(owner) {}
         ~Surface() override;
 
         Instance& owner;
+        SwapchainReplacement replacement = GetPlatformSwapchainReplacement();
         VkSurfaceKHR surface = VK_NULL_HANDLE;
     };
 

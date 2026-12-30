@@ -6,6 +6,7 @@
 
 #include <deque>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace origo::rhi::detail
@@ -239,10 +240,29 @@ namespace origo::rhi::detail
             return handle.m_Generation == slot.generation ? &slot : nullptr;
         }
 
+        static void Clear(Slot& slot)
+        {
+            if constexpr (std::is_same_v<Slot, TextureSlot>)
+            {
+                // Swapchain images have no owned metadata. Drop the borrow in place:
+                // even an empty replacement string can allocate during lost-device
+                // teardown. Publish overwrites the description before the next use.
+                if (slot.swapchainImage)
+                {
+                    slot.backend.reset();
+                    static_cast<ResourceUse&>(slot) = {};
+                    slot.pendingLayout.reset();
+                    slot.swapchainImage = false;
+                    return;
+                }
+            }
+            slot = {};
+        }
+
         void Recycle(uint32_t index, uint64_t generation)
         {
             auto& slot = At(index);
-            slot = {};
+            Clear(slot);
             slot.generation = generation;
             slot.next = m_Free;
             m_Free = index;
@@ -253,7 +273,7 @@ namespace origo::rhi::detail
             auto& slot = At(index);
             if (slot.generation == std::numeric_limits<uint64_t>::max())
             {
-                slot = {};
+                Clear(slot);
                 slot.state = ResourceState::Exhausted;
             }
             else

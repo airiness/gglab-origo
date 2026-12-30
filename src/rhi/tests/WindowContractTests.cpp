@@ -3,7 +3,13 @@
 #include "SwapchainTestSupport.h"
 #include "WindowFrame.h"
 
+#include <origo/core/Platform.h>
+#if ORIGO_PLATFORM(WINDOWS)
+#include <origo/rhi/test/AllocationCounter.h>
+#endif
 #include <origo/core/Require.h>
+
+#include <new>
 
 namespace origo::rhi::tests
 {
@@ -350,11 +356,15 @@ namespace origo::rhi::tests
             }
         }
 
-        void CheckWindowPresentRetry(bool cleanup)
+        void CheckWindowPresentRetry(bool cleanup, bool failDescription = false)
         {
             fake::Gpu gpu;
             const rhi::RhiError error{"fake present", "presentation was not enqueued"};
             gpu.Plan(Operation::Present, 2, rhi::detail::NativeNotEnqueued{error});
+            if (failDescription)
+            {
+                gpu.presentDiagnostic = [] { throw std::bad_alloc{}; };
+            }
             {
                 Window window(gpu);
                 WarmUp(window);
@@ -372,7 +382,12 @@ namespace origo::rhi::tests
                 }();
                 auto rejected =
                     Take<rhi::PresentNotEnqueued>(window.swapchain.Present(std::move(sent.image)));
-                RequireError(rejected.error, error);
+                if (!failDescription)
+                {
+                    RequireError(rejected.error, error);
+                }
+                core::Require(!window.device.GetFaultKind() && !gpu.retainDevice,
+                              "rejected presentation quarantined the device");
                 core::Require(Identify(rejected.image) == identity,
                               "present retry changed the image token");
                 RequireFrames(gpu, {kWarmup});
@@ -407,7 +422,7 @@ namespace origo::rhi::tests
 
         // The native present failed but returned the image. The swapchain no longer holds it, the
         // failure is not latched, and teardown still drains the queued present.
-        void CheckWindowPresentErrorReturned()
+        void CheckWindowPresentErrorReturned(bool failDescription)
         {
             fake::Gpu gpu;
             const rhi::RhiError error{"fake present", "the image was returned without display"};
@@ -415,8 +430,30 @@ namespace origo::rhi::tests
             {
                 Window window(gpu);
                 WarmUp(window);
-                const auto failed = PresentIntoError(window, error);
-                Confirm(window.queue, failed.point);
+                if (failDescription)
+                {
+                    gpu.presentDiagnostic = [] { throw std::bad_alloc{}; };
+                    auto frame = RecordFrame(window, kCyan);
+                    auto sent =
+                        Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+                    bool threw = false;
+                    try
+                    {
+                        static_cast<void>(window.swapchain.Present(std::move(sent.image)));
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        threw = true;
+                    }
+                    core::Require(threw && !window.device.GetFaultKind(),
+                                  "an enqueued error became an unknown execution");
+                    Confirm(window.queue, sent.point);
+                }
+                else
+                {
+                    const auto failed = PresentIntoError(window, error);
+                    Confirm(window.queue, failed.point);
+                }
                 Close(window);
             }
             RequireFrames(gpu, {kWarmup});
@@ -454,6 +491,199 @@ namespace origo::rhi::tests
                          "teardown waited after an unknown present");
             core::Require(gpu.CountCalls(Operation::DrainPresentation) == 0,
                           "teardown drained presentation after an unknown present");
+            RequireRetainedWindow(gpu);
+        }
+
+        void FailDiagnostic()
+        {
+#if ORIGO_PLATFORM(WINDOWS)
+            test::AllocationCounter::FailUntilCleared();
+#endif
+            throw std::bad_alloc{};
+        }
+
+        void CheckInjection()
+        {
+#if ORIGO_PLATFORM(WINDOWS)
+            const bool injected = test::AllocationCounter::ClearPendingFailure();
+            core::Require(injected, "allocation failure did not reach teardown");
+#endif
+        }
+
+#if ORIGO_PLATFORM(WINDOWS)
+        void CheckDeviceDescription()
+        {
+            fake::Gpu gpu;
+            const RhiError failure{"wait", "unconfirmed"};
+            gpu.Plan(Operation::ShutdownWait, 2, failure);
+            gpu.waitDiagnostic = []
+            { test::AllocationCounter::FailNextAllocation(sizeof("last submitted timeline")); };
+            {
+                Window window(gpu);
+                PresentFrame(window, kRed);
+                Check(std::move(window.swapchain).Shutdown());
+                const auto error = std::move(window.device).Shutdown();
+                const bool pending = test::AllocationCounter::ClearPendingFailure();
+                core::Require(!pending && error && error->operation == failure.operation &&
+                                  error->message == failure.message &&
+                                  error->kind == failure.kind && gpu.retainDevice,
+                              "device shutdown lost its first failure");
+            }
+        }
+
+        void CheckShutdownDescription(bool fallbackFails)
+        {
+            fake::Gpu gpu;
+            const RhiError failure{"drain", "unconfirmed"};
+            gpu.Plan(Operation::DrainPresentation, 1, failure, fallbackFails);
+            // Skip short error moves and fail the timeline suffix allocation.
+            gpu.drainDiagnostic = []
+            { test::AllocationCounter::FailNextAllocation(sizeof("last submitted timeline")); };
+            {
+                Window window(gpu);
+                PresentFrame(window, kRed);
+                const auto error = std::move(window.swapchain).Shutdown();
+                const bool pending = test::AllocationCounter::ClearPendingFailure();
+                core::Require(!pending && error && error->message == failure.message &&
+                                  error->operation == failure.operation &&
+                                  error->kind == failure.kind,
+                              "shutdown lost the first failure while adding context");
+                RequireCalls(gpu, Operation::ShutdownWait, {1, 1},
+                             "the fallback did not wait for the original point");
+                core::Require(gpu.CountCalls(Operation::DrainPresentation) == 2 &&
+                                  gpu.retainDevice == fallbackFails,
+                              "fallback did not follow the second drain result");
+                Check(std::move(window.device).Shutdown());
+            }
+            if (fallbackFails)
+            {
+                RequireRetainedWindow(gpu);
+            }
+            else
+            {
+                RequireClean(gpu);
+            }
+        }
+#endif
+
+        void CheckLostWaitDiagnostic(bool explicitClose)
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::ShutdownWait, 1,
+                     RhiError{"wait", "lost", {}, RhiErrorKind::DeviceLost}, true);
+            // Loss permits native destruction even under persistent allocation failure.
+            // Preallocate the fake's call log, including the destruction records.
+            constexpr size_t kTeardownCallCapacity = 64;
+            gpu.calls.reserve(kTeardownCallCapacity);
+            gpu.waitDiagnostic = FailDiagnostic;
+            {
+                Window window(gpu);
+                PresentFrame(window, kRed);
+                if (explicitClose)
+                {
+                    bool threw = false;
+                    try
+                    {
+                        static_cast<void>(std::move(window.swapchain).Shutdown());
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        threw = true;
+                    }
+                    CheckInjection();
+                    core::Require(threw && window.device.GetFaultKind() == RhiErrorKind::DeviceLost,
+                                  "graphics wait diagnostic changed confirmed device loss");
+                }
+            }
+            if (!explicitClose)
+            {
+                CheckInjection();
+            }
+            core::Require(gpu.lost && !gpu.retainDevice && !gpu.completed &&
+                              gpu.CountCalls(Operation::ShutdownWait) == 1 &&
+                              !gpu.CountCalls(Operation::DrainPresentation),
+                          "lost wait released as unknown, retried or claimed completion");
+            RequireClean(gpu);
+        }
+
+        void CheckDrainDiagnostic(bool explicitClose)
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::DrainPresentation, 1, RhiError{"drain", "unconfirmed"});
+            gpu.drainDiagnostic = FailDiagnostic;
+            {
+                Window window(gpu);
+                PresentFrame(window, kRed);
+                if (explicitClose)
+                {
+                    bool threw = false;
+                    try
+                    {
+                        static_cast<void>(std::move(window.swapchain).Shutdown());
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        threw = true;
+                    }
+                    CheckInjection();
+                    core::Require(threw && gpu.retainDevice && gpu.live.swapchains == 1 &&
+                                      window.device.GetFaultKind() ==
+                                          RhiErrorKind::ExecutionUnknown,
+                                  "drain diagnostic released the unconfirmed chain");
+                }
+            }
+            if (!explicitClose)
+            {
+                CheckInjection();
+            }
+            core::Require(gpu.CountCalls(Operation::DrainPresentation) == 1 &&
+                              gpu.CountCalls(Operation::Present) == 1 && gpu.submitted == 1,
+                          "retried the failed drain or presented again");
+            RequireRetainedWindow(gpu);
+        }
+
+        void CheckPresentDiagnostic()
+        {
+            fake::Gpu gpu;
+            gpu.Plan(Operation::Present, 1,
+                     rhi::detail::NativePresentError{
+                         {"present", "result unknown", {}, RhiErrorKind::ExecutionUnknown}, false});
+            gpu.presentDiagnostic = FailDiagnostic;
+            {
+                Window window(gpu);
+                auto frame = RecordFrame(window, kRed);
+                auto sent =
+                    Take(window.queue.Submit(std::move(frame.list), std::move(frame.image)));
+                bool threw = false;
+                try
+                {
+                    static_cast<void>(window.swapchain.Present(std::move(sent.image)));
+                }
+                catch (const std::bad_alloc&)
+                {
+                    threw = true;
+                }
+                CheckInjection();
+                constexpr auto unknown = RhiErrorKind::ExecutionUnknown;
+                core::Require(threw && window.device.GetFaultKind() == unknown && gpu.retainDevice,
+                              "present diagnostic escaped without quarantining the device");
+                const auto calls = gpu.calls.size();
+                core::Require(
+                    Take<RhiError>(window.swapchain.Acquire(kWaitTimeoutNs)).kind == unknown &&
+                        Take<RhiError>(window.queue.Begin()).kind == unknown &&
+                        Take<RhiError>(window.swapchain.Rebuild(kRebuiltExtent)).kind == unknown &&
+                        gpu.calls.size() == calls,
+                    "ordinary work reached the device after a throwing present");
+                auto closed = std::move(window.swapchain).Shutdown();
+                core::Require(closed && closed->kind == unknown, "shutdown lost the present fault");
+                const auto device = std::move(window.device).Shutdown();
+                core::Require(device && device->kind == unknown, "device lost the present fault");
+            }
+            core::Require(gpu.presentAttempts == 1 && gpu.submitted == 1 && !gpu.completed &&
+                              !gpu.CountCalls(Operation::ShutdownWait) &&
+                              !gpu.CountCalls(Operation::Reset) &&
+                              !gpu.CountCalls(Operation::DrainPresentation),
+                          "a throwing present made false progress");
             RequireRetainedWindow(gpu);
         }
 
@@ -842,8 +1072,21 @@ namespace origo::rhi::tests
             {"window-cleanup-exhausted", [] { CheckWindowReturn(true); }},
             {"window-present-not-enqueued", [] { CheckWindowPresentRetry(false); }},
             {"window-cleanup-present-not-enqueued", [] { CheckWindowPresentRetry(true); }},
-            {"window-present-error-returned", CheckWindowPresentErrorReturned},
+            {"window-present-error-returned", [] { CheckWindowPresentErrorReturned(false); }},
+            {"window-returned-diagnostic", [] { CheckWindowPresentErrorReturned(true); }},
             {"window-present-execution-unknown", CheckWindowPresentExecutionUnknown},
+            {"window-drain-diagnostic", [] { CheckDrainDiagnostic(true); }},
+            {"window-drain-fallback", [] { CheckDrainDiagnostic(false); }},
+            {"window-present-diagnostic", CheckPresentDiagnostic},
+#if ORIGO_PLATFORM(WINDOWS)
+            {"window-device-description", CheckDeviceDescription},
+            {"window-shutdown-description", [] { CheckShutdownDescription(true); }},
+            {"window-shutdown-description-recovered", [] { CheckShutdownDescription(false); }},
+#endif
+            {"window-wait-lost-diagnostic", [] { CheckLostWaitDiagnostic(true); }},
+            {"window-wait-lost-fallback", [] { CheckLostWaitDiagnostic(false); }},
+            {"window-reject-diagnostic", [] { CheckWindowPresentRetry(false, true); }},
+            {"window-return-diagnostic", [] { CheckWindowPresentRetry(true, true); }},
             {"window-wait-timeout", CheckWindowWaitTimeout},
             {"window-wait-exhausted",
              [] { CheckWindowShutdownTimeout(ShutdownScenario::AfterWorkTimeouts); }},

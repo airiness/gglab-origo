@@ -159,6 +159,9 @@ if(ORIGO_ENABLE_VULKAN AND NOT ORIGO_RHI_WINDOW STREQUAL "NONE")
     target_include_directories(origo-rhi-vulkan-presentation-tests PRIVATE ../vulkan)
     target_link_libraries(origo-rhi-vulkan-presentation-tests PRIVATE
         origo::rhi origo_vulkan_headers origo_rhi_result_test_support)
+    if(WIN32)
+        target_link_libraries(origo-rhi-vulkan-presentation-tests PRIVATE origo_rhi_test_support)
+    endif()
     set_property(TARGET origo-rhi-vulkan-presentation-tests PROPERTY FOLDER "Tests/RHI")
     origo_source_tree(origo-rhi-vulkan-presentation-tests .)
     if(BUILD_TESTING)
@@ -271,10 +274,16 @@ if(BUILD_TESTING)
         add_test(NAME origo-rhi-contract-${scenario} COMMAND origo-rhi-contract-tests ${scenario})
         set_tests_properties(origo-rhi-contract-${scenario} PROPERTIES LABELS core)
     endforeach()
+    set(windowDiagnosticCases)
+    if(WIN32)
+        list(APPEND windowDiagnosticCases device-description shutdown-description shutdown-description-recovered)
+    endif()
     foreach(scenario IN ITEMS
+            ${windowDiagnosticCases} wait-lost-diagnostic wait-lost-fallback reject-diagnostic return-diagnostic returned-diagnostic
             present-modes host-settlement submit-not-enqueued cleanup-not-enqueued cleanup-exhausted
             present-not-enqueued cleanup-present-not-enqueued present-error-returned
-            present-execution-unknown wait-timeout wait-exhausted
+            present-execution-unknown present-diagnostic drain-diagnostic drain-fallback
+            wait-timeout wait-exhausted
             shutdown-timeout shutdown-unconfirmed device-lost execution-unknown
             rebuild-collect-error rebuild-device-lost expired-acquisition adapter-capacity bindless-return)
         add_test(NAME origo-rhi-contract-window-${scenario}

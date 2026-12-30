@@ -23,10 +23,19 @@ namespace origo::rhi::vulkan
     void PresentationSetup::AddDetails(AdapterInfo& adapter) const
     {
         AddQueueFamilyDetail(adapter, queueFamilyIndex, true);
+        const bool serial = replacement == SwapchainReplacement::Serial;
+        std::string retirement;
+        if (presentFenceExtension)
+        {
+            retirement = std::string(presentFenceExtension) + " present fences";
+        }
+        else
+        {
+            retirement = serial ? "base WSI (serial rebuild blocked after queued present)"
+                                : "base WSI (reacquire proof; device idle at shutdown)";
+        }
         adapter.backendDetails.push_back(
-            {"swapchainRetirement", "Swapchain retirement",
-             presentFenceExtension ? std::string(presentFenceExtension) + " present fences"
-                                   : "base WSI (reacquire proof; device idle at shutdown)"});
+            {"swapchainRetirement", "Swapchain retirement", std::move(retirement)});
     }
 
     void PresentationSetup::Enable(std::vector<const char*>& extensions, void*& features) &

@@ -9,6 +9,11 @@
 
 namespace origo::rhi::vulkan
 {
+    SwapchainReplacement GetPlatformSwapchainReplacement()
+    {
+        return SwapchainReplacement::Overlap;
+    }
+
     const char* GetPlatformSurfaceExtension()
     {
         return VK_KHR_WIN32_SURFACE_EXTENSION_NAME;

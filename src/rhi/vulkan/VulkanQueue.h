@@ -27,7 +27,8 @@ namespace origo::rhi::vulkan
         std::variant<TimestampCapabilities, RhiError> TimestampClock() override;
         detail::TimestampPageResult CreateTimestampPage(uint32_t capacity) override;
         std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
-                                                      const char* context) override;
+                                                      const char* context,
+                                                      RhiErrorKind& failureKind) override;
         RhiError DescribeTimeout(const char* context) const override;
         void Submit(detail::CommandStorage& commands, uint64_t value,
                     const detail::SubmissionSync* sync, const char* context,

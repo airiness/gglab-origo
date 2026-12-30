@@ -65,9 +65,8 @@ namespace origo::rhi
         Deferred
     };
 
-    // The images of one window surface. Rebuilding starts a new generation; the swapchain
-    // releases older generations itself once their presentation has finished, so the host never
-    // waits for them.
+    // The images of one window surface. The swapchain manages generation retirement.
+    // A backend may need to drain and release the current chain before creating its successor.
     class Swapchain
     {
     public:
@@ -78,7 +77,9 @@ namespace origo::rhi
         Swapchain(Swapchain&&) noexcept;
         // Settles presentation without reporting. Call Shutdown to see the result.
         ~Swapchain();
-        // Settles presentation and releases every generation. A remaining image token is a usage
+        // Final shutdown only. Never close and recreate on the same window binding to
+        // bypass a rebuild refusal. Unconfirmed work can require native retention
+        // until process exit. A remaining image token is a usage
         // error and leaves the swapchain available. An image that was acquired and never
         // returned is reported after the swapchain closes.
         [[nodiscard]] std::optional<RhiError> Shutdown() &&;
@@ -103,8 +104,12 @@ namespace origo::rhi
         CancelAcquired(AcquiredImage&& image);
         [[nodiscard]] std::variant<ReturnedImage, ReleasedImage, CancelNotEnqueued, RhiError>
         CancelAcquired(AcquiredImage&& image, CommandList&& list);
-        // Waits for the present queue to finish its submitted work first. Rejected while an
-        // image is outstanding.
+        // Waits for submitted work before switching generations. Rejected while an
+        // image is outstanding. A backend that needs to destroy the current chain first
+        // rejects replacement before retirement if queued presents cannot be proven safe
+        // to release. An error need not be retryable. If creation fails after retirement,
+        // Acquire can report OutOfDate until a later rebuild succeeds. GetInfo alone cannot
+        // establish usability.
         [[nodiscard]] std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent);
 
     private:
