@@ -45,6 +45,7 @@ The launcher uses Visual Studio's bundled CMake and prefers VS 2026.
 |---|---|---|
 | All (default) | `.\open-vs.bat all` | Origo Hub |
 | Viewer | `.\open-vs.bat viewer` | Origo Viewer |
+| Geometry Foundry | `.\open-vs.bat foundry` | [Geometry Storm](apps/geometry-foundry/README.md#geometry-storm) |
 
 ### PowerShell
 

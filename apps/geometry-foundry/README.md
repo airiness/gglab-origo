@@ -1,5 +1,25 @@
 # Geometry Foundry
 
+## Visual Studio
+
+Run `.\open-vs.bat foundry` at the repository root. Press **F5** to start
+[Geometry Storm](#geometry-storm). The filter also includes `origo-foundry-replay`,
+`origo-foundry-offscreen` and **Tests/Geometry Foundry**. Build those targets
+separately as needed. The window does not build the replay tools or tests.
+
+For [Two Cubes under pressure](#two-cubes-under-pressure), use the Foundry workspace.
+It enables Capture and Capture IO. Build the reader separately from the command line.
+For example, after generating the VS 2026 workspace, run the following in PowerShell.
+
+```powershell
+$b = "build/windows-vs2026-x64-foundry"
+cmake --build $b --config Release --target origo-foundry-offscreen origo-capture-reader
+```
+
+Use the paths and adapter selection in [Windows offscreen replay](#windows-offscreen-replay).
+The default **All** workspace includes the window, CPU replay and plain offscreen
+replay. Its Hub can launch Geometry Storm in process.
+
 ## CPU replay
 
 The console program records emitter commands or replays a fixed number of ticks. Its only Origo

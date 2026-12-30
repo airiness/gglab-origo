@@ -5,9 +5,9 @@ use and [Running Origo checks](../../../TESTING.md) for build setup and acceptan
 
 ## Visual Studio workspaces
 
-Generate **All** and **Viewer** with the same Visual Studio preset using
-`.\open-vs.bat all` and `.\open-vs.bat viewer`. To select VS 2022 when both versions
-are installed, append `--preset windows-x64` to both commands. Run the matching check.
+Generate all three workspaces with the same preset. Run `.\open-vs.bat all`,
+`.\open-vs.bat viewer` and `.\open-vs.bat foundry`. Auto prefers VS 2026. Append
+`--preset windows-x64` to each command to select VS 2022. Run the matching check.
 
 ```powershell
 # VS 2026
@@ -16,11 +16,52 @@ python -B tools/check_vs_workspaces.py build/windows-vs2026-x64/Origo.slnx
 python -B tools/check_vs_workspaces.py build/windows-x64/Origo.sln
 ```
 
-The check covers startup projects, header verification folders, Hub dependencies and
-the Viewer filter. In the full solution the [offline Capture tools](../../../src/devtools/capture/README.md)
-share **Tools** with `origo-shaderc`. The library and tests have their own folders.
-Building Hub or the filtered Viewer must leave the offline tools out. Visual Studio
-can remember a different startup project for each workspace.
+| Workspace | Directory under `build/` | Open | Default startup |
+|---|---|---|---|
+| All | `<preset>` | `Origo.sln` or `Origo.slnx` | `origo-hub` |
+| Viewer | `<preset>-viewer` | `Origo.Viewer.slnf` | `origo-viewer` |
+| Geometry Foundry | `<preset>-foundry` | `Origo.Foundry.slnf` | `origo-foundry` |
+
+The checker covers the standard preset layouts. In-process Capture is off in All
+and Viewer and on in the dedicated Foundry workspace. Offline Capture I/O stays
+enabled in all three. The launcher preserves an existing All or Viewer
+`ORIGO_BUILD_CAPTURE` setting. If the checker reports a custom cache, keep that
+tree and its settings. For a standard check, use fresh sibling directories in
+your [isolated verification area](../../../AGENTS.md#build-and-verification-storage).
+For example, set `$root` to that area and run the following with VS 2026 CMake.
+For VS 2022 use `windows-x64` and `Origo.sln` instead.
+
+```powershell
+$preset = 'windows-vs2026-x64'
+$solution = 'Origo.slnx'
+$all = Join-Path $root $preset
+cmake --preset $preset -B $all -DORIGO_BUILD_CAPTURE=OFF
+cmake --preset $preset -B "$all-viewer" -DORIGO_BUILD_CAPTURE=OFF -DORIGO_BUILD_HUB=OFF `
+    -DORIGO_BUILD_FOUNDRY=OFF -DORIGO_BUILD_FOUNDRY_WINDOW=OFF -DORIGO_APP_COMPONENTS=
+cmake --preset $preset -B "$all-foundry" -DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_VIEWER=OFF `
+    '-DORIGO_APP_COMPONENTS=app_entry;graph_capture' -DORIGO_BUILD_CAPTURE=ON
+python -B tools/generate_vs_filter.py "$all-viewer/$solution" viewer
+python -B tools/generate_vs_filter.py "$all-foundry/$solution" foundry
+python -B tools/check_vs_workspaces.py "$all/$solution"
+```
+
+Check each startup target in a fresh workspace. Visual Studio can remember a local
+override. Building Hub alone should deploy both standalone commands. Each standalone
+window builds without the other app, tests or [offline Capture tools](../../../src/devtools/capture/README.md).
+Check the **Tools**, **Tests/RenderGraph** and header verification folders in the
+unfiltered solution. The filters include the corresponding app tests and dependencies.
+The [Foundry filter](../../geometry-foundry/README.md#visual-studio) also includes
+the separate replay and offscreen programs. The RenderScene geometry integration
+test remains registered with Viewer disabled and stays outside the Foundry filter.
+Check each program's dependencies separately even when the combined filter is
+unchanged. Replay stays CPU-only. Offscreen excludes UI, other apps and tests.
+Only the dedicated offscreen configuration builds `origo-foundry-offscreen-work`,
+which must depend on `origo_render-bytecode`.
+
+If the check reports a retired RHI or RenderGraph filter, verify its origin and
+back it up outside the build tree before moving it. The launcher leaves retired
+and custom filters alone. Regenerate through the launcher to refresh old startup
+targets. Keep the selected preset, source directory and generator instance together.
 
 Run `python -B -m unittest tools.tests.test_generate_vs_filter` for launcher, preset
 and solution fixtures covering both file formats.

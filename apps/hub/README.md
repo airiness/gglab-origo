@@ -49,10 +49,10 @@ device availability. Viewer checks presentation support when it opens its window
 ## Command line
 
 Run `origo-hub.exe` directly after the [Windows build](../../README.md#quick-start).
-Both Windows presets enable Hub. For a custom Windows build, enable `ORIGO_BUILD_HUB`
-and the windowed Viewer. Building `origo-hub` also builds the standalone Viewer.
-Enable both `ORIGO_BUILD_FOUNDRY` and `ORIGO_BUILD_FOUNDRY_WINDOW` for Geometry Storm.
-Hub then builds its standalone executable for **Copy Command** and calls the window
+Both Windows presets enable Hub, Viewer and Geometry Storm. For a custom Windows
+build, enable `ORIGO_BUILD_HUB` and the windowed Viewer. Add `ORIGO_BUILD_FOUNDRY`
+and `ORIGO_BUILD_FOUNDRY_WINDOW` for Geometry Storm. Hub builds each enabled
+standalone executable for **Copy Command** and calls the corresponding window
 entry in process for **Run**. Each visit starts with an empty world and a fresh
 selection. Saved Foundry requests remain unavailable when this option is off.
 
