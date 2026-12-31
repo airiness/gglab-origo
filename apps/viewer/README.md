@@ -91,7 +91,7 @@ The host chooses the launch directory, reads the six direct raster programs in
 `ORIGO_SCENE_PROGRAMS` order from `origo::viewer_shared` and creates its own session.
 The [raster deployment helper](../../src/app/tests/README.md) generates
 `SceneRasterPrograms.h` and places the files under `SceneShaders/` beside the executable.
-The Windows Viewer also deploys its Work programs and, for a window, ImGui.
+The Windows Viewer also deploys its Work and Mesh programs and, for a window, ImGui.
 
 ```cpp
 #include <origo/viewer/OrbitCamera.h>
@@ -157,6 +157,46 @@ for exact pre-overlay colors.
 
 ## Rendering options
 
+### Select the courtyard producer
+
+Direct is the default. It draws sections with directional light. Use
+`--directional-light off` for a base-color reference. Choose `--scene-producer mesh`
+for the single-bucket visibility and base-color resolve path. Mesh defaults to light
+off and rejects `--directional-light on`. The window keeps this selection for the
+session. The raster fixture and built-in checks use their own rendering settings.
+
+```powershell
+& $viewer --scene-producer direct --directional-light off --courtyard-shot overview
+& $viewer --scene-producer mesh --courtyard-shot overview
+& $viewer --scene-producer mesh --mesh-capacity 8 --geometry-work 8
+```
+
+Mesh uses frustum culling and space for 25 sections by default.
+`--mesh-capacity <sections>` explicitly limits that space to 0 through 25. Zero
+clears the image without drawing. A partial list can omit different sections on
+successive frames. Offscreen repeat capture requires full or zero capacity.
+[Work collection](#inspect-generated-geometry-work) must use the same capacity
+when requested. Pausing it or exhausting the observation budget leaves the
+selected rendering path active.
+
+Viewer requests Mesh support during adapter selection and device creation.
+A failed creation, missing support or a mismatched shader stops the run. Inspect
+`mesh-candidate` for rejection reasons and the `device` event for enabled limits.
+Keep the executable with its own shader deployment. A build-only tool opens the
+18 scene containers and records their FNV-1a checksums for detecting stale files.
+A Mesh run checks the six raster, three Compact and five Mesh programs it loads,
+plus four more for Detailed inspection. Direct can still run with its six normal
+programs when inspection is off.
+
+Window diagnostics and offscreen records identify Mesh with `sceneProducer`.
+`directDraws` and `directTriangles` count only direct geometry. The `mesh` object
+reports capacity, culling, possible truncation and zero or one recorded indirect
+command per frame. GPU group and triangle counts remain `null`. Fixed-shot
+benchmarks also report `indirectDrawsTotal` for the measured batch. Direct keeps
+its previous record fields. The measurement reports and `--capture-submissions`
+require Direct. Use window diagnostics or fixed-shot offscreen capture to inspect
+Mesh commands.
+
 ### Window frame pacing
 
 The default is `--window-fps 60 --vsync on`. These window-only settings are independent.
@@ -195,7 +235,7 @@ Toggle **Statistics** or **Detailed** in the window to pause or resume collectio
 missing from a truncated list may still be visible. Collection never changes the direct draws.
 `--work-budget <bytes>` limits outstanding readbacks. `BudgetFull` means counts are unknown.
 
-For a Detailed offscreen shot, add `--export-detailed <new-directory>` to save each
+For a lit Direct offscreen shot with Detailed collection, add `--export-detailed <new-directory>` to save each
 delivery for the [offline reader](../../src/devtools/capture/packages.md#archive-viewer-detailed-work).
 See [geometry work and readbacks](live-capture.md#geometry-work-and-readbacks) for
 deferred collection and one-time requests.

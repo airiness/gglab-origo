@@ -10,6 +10,12 @@
 namespace origo::viewer
 {
     [[nodiscard]] nlohmann::json DescribeAdapter(const rhi::AdapterInfo& adapter);
+    [[nodiscard]] nlohmann::json
+    DescribeMeshLimits(const std::optional<rhi::MeshShaderLimits>& limits);
+    [[nodiscard]] nlohmann::json
+    DescribeDrawing(uint64_t directDraws, uint64_t directTriangles,
+                    const std::optional<render::SceneMeshReceipt>& mesh,
+                    const char* drawsKey = "draws");
     [[nodiscard]] const char* InspectionName(render::GeometryWorkInspection inspection);
     [[nodiscard]] const char* WorkStatusName(render::GeometryWorkObservationStatus status);
     [[nodiscard]] nlohmann::json DescribeWork(const render::GeometryWorkResult& result);

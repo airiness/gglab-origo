@@ -288,11 +288,19 @@ def expect_budget_full(args):
 
 
 def verify_courtyard_work(records, args, shot):
+    # This recipe proves a lit Direct frame. Even a static Mesh clear can have zero
+    # indirect commands, so the graph's command kinds alone cannot identify it.
+    for item in records:
+        if item["event"] in ("device", "courtyard-capture", "window-publication"):
+            require(item.get("sceneProducer", "direct") == "direct" and "mesh" not in item,
+                    "expected the Direct courtyard producer")
     work = verify_work(records, args.geometry_work)
     frames = [r for r in records if r["event"] in ("courtyard-capture", "window-publication")]
     inspection, capacity = work_request(args.geometry_work, len(FIXED)) if args.geometry_work else (None, 0)
     for frame in frames:
         verify_view(frame, shot)
+        require(frame.get("directionalLight") is True and "light" in frame,
+                "expected a lit Direct courtyard frame")
         status = frame["geometryWorkStatus"]
         require((status != "None") == bool(inspection), "work request silently disabled")
         if status == "BudgetFull":

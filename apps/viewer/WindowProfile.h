@@ -73,6 +73,7 @@ namespace origo::viewer
         WindowCapture* m_Capture;
         bool m_Diagnostics;
         bool m_FixedShot;
+        bool m_Mesh;
         std::string m_PacingLabel;
         std::unique_ptr<ViewerProfile> m_Profile;
         std::optional<devtools::ProfileInspection> m_Inspection;

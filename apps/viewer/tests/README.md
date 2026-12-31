@@ -101,6 +101,29 @@ ctest @tests -L '^viewer$' -L '^core$'
 ctest @tests -L '^viewer$' -L '^extended$'
 ```
 
+### Producer selection and deployed programs
+
+With either the engine or standalone build, build `origo-viewer-scene-tests`.
+Run the selection test without opening a window or creating a device.
+
+```powershell
+ctest @tests -R '^origo-viewer-scene-selection$' --no-tests=error
+```
+
+The test loads real deployed containers from private copies. It checks the enabled
+backend profiles, stage names, binding strategies and Mesh output limits. It
+removes, empties and swaps programs and verifies recovery after restoration.
+It also checks adapter selection, lighting, zero capacity, unknown counts and
+the six-program Direct deployment. Window builds cover option conflicts in
+`origo-viewer-window-arguments` and parse offscreen shots in `origo-viewer-entry`.
+In an engine build, `origo-viewer-offscreen-retry` uses a scripted backend to
+check typed refusals for missing programs or disabled Mesh support, followed by
+a Direct submission. These checks give no evidence of device execution or pixels.
+
+The Detailed archive and fixed courtyard comparison require lit Direct records. The comparison accepts the
+original producer-less records and rejects Mesh even for a zero-command clear.
+For Mesh graph inspection use the [tagged command reader](#recorded-graph-commands).
+
 ### Command output
 
 For a short check without a GPU, build `origo-viewer` and run the following.
@@ -129,7 +152,7 @@ Run from the same PowerShell session after a successful configuration.
 }
 ```
 
-The command-output and shared checks also run in an offscreen build.
+The command-output, scene-selection and shared checks also run in an offscreen build.
 `origo-viewer-shared` links only the shared application target. It verifies the nine
 placements, centered Overview, reverse pose, orbit direction, both pitch limits,
 pan at a different display height, zoom, redraw and reset without creating a device.

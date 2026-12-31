@@ -147,6 +147,21 @@ class Comparison(unittest.TestCase):
         self.assertEqual(changes["commands"]["left"][0]["draw"]["firstVertex"], 0)
         self.assertEqual(changes["commands"]["right"][0]["draw"]["firstVertex"], 1)
 
+        for index, fields in ((0, dict(sceneProducer="mesh")), (1, dict(sceneProducer=False)),
+                              (2, dict(sceneProducer="unknown")), (2, dict(mesh=dict(indirectDraws=0)))):
+            damaged = copy.deepcopy(tagged)
+            damaged[index].update(fields)
+            with self.assertRaisesRegex(ValueError, "Direct courtyard producer"):
+                side(damaged)
+            self.assertEqual(compare_graphs(a, side(tagged))["status"], "equivalent")
+
+        unlit = copy.deepcopy(tagged)
+        unlit[1]["directionalLight"] = False
+        del unlit[1]["light"]
+        with self.assertRaisesRegex(ValueError, "lit Direct"):
+            side(unlit)
+        self.assertEqual(compare_graphs(a, side(tagged))["status"], "equivalent")
+
         draw = tagged[1]["outputGraph"]["commands"][0]
         dispatch = tagged[1]["sceneGraph"]["commands"][0]
         malformed = dict(draw, draw=dict(draw["draw"], firstVertex=False))

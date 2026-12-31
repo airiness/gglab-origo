@@ -69,6 +69,7 @@ add_library(origo-viewer-runtime STATIC
     ViewerError.h
     ViewerWork.cpp
     ViewerWork.h
+    SceneSelection.h
     SceneShaders.cpp
     SceneShaders.h
     ViewOptions.h
@@ -160,15 +161,35 @@ set(deployCommands)
 get_property(viewerScenePrograms TARGET origo::viewer_shared PROPERTY ORIGO_SCENE_PROGRAMS)
 list(APPEND viewerScenePrograms ClearCompactWork AppendWork FinalizeWork)
 set(viewerDetailedPrograms ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
+get_property(viewerMeshPrograms TARGET origo::render_session PROPERTY ORIGO_SCENE_MESH_PROGRAMS)
+if(NOT viewerMeshPrograms)
+    message(FATAL_ERROR "Viewer requires Mesh scene programs from ${viewerEngine}")
+endif()
+# The fixed replay recipes still select Direct. Keep their program inventory unchanged.
 set_target_properties(origo-viewer PROPERTIES ORIGO_SCENE_PROGRAMS "${viewerScenePrograms}"
-    ORIGO_DETAILED_PROGRAMS "${viewerDetailedPrograms}")
-foreach(program IN LISTS viewerScenePrograms viewerDetailedPrograms)
+    ORIGO_DETAILED_PROGRAMS "${viewerDetailedPrograms}" ORIGO_SCENE_MESH_PROGRAMS "${viewerMeshPrograms}")
+foreach(program IN LISTS viewerScenePrograms viewerDetailedPrograms viewerMeshPrograms)
     list(APPEND deployCommands COMMAND "${CMAKE_COMMAND}"
         "-DINPUT=${sceneShaders}/SceneShaders/${program}.orsc"
         "-DOUTPUT=$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders/${program}.orsc"
         -P "${viewerDeploy}")
 endforeach()
-add_custom_target(origo-viewer-shaders ${deployCommands} VERBATIM)
+add_executable(origo-viewer-programs tools/ViewerPrograms.cpp)
+target_link_libraries(origo-viewer-programs PRIVATE origo::core origo::shader)
+origo_set_msvc_options(origo-viewer-programs)
+origo_source_tree(origo-viewer-programs .)
+set_target_properties(origo-viewer-programs PROPERTIES FOLDER "Build Infrastructure/Shaders"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tools/$<CONFIG>")
+set(viewerManifestDir "${CMAKE_CURRENT_BINARY_DIR}/programs/$<CONFIG>")
+set(viewerManifest "${viewerManifestDir}/ViewerPrograms.h")
+add_custom_target(origo-viewer-shaders ${deployCommands}
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:origo-viewer-programs>"
+        "-DSOURCE=${sceneShaders}/SceneShaders"
+        "-DPROGRAMS=${viewerScenePrograms};${viewerDetailedPrograms};${viewerMeshPrograms}"
+        "-DMANIFEST=${viewerManifest}" -P "${CMAKE_CURRENT_SOURCE_DIR}/ViewerPrograms.cmake"
+    BYPRODUCTS "${viewerManifest}" SOURCES ViewerPrograms.cmake VERBATIM)
+target_include_directories(origo-viewer-runtime PRIVATE "${viewerManifestDir}")
+add_dependencies(origo-viewer-runtime origo-viewer-shaders)
 set_property(TARGET origo-viewer-shaders PROPERTY FOLDER "Build Infrastructure/Shaders")
 add_dependencies(origo-viewer-shaders origo::render)
 add_dependencies(origo-viewer origo-viewer-shaders)
@@ -194,7 +215,7 @@ endif()
 if(NOT ORIGO_BUILD_VIEWER)
     install(TARGETS origo-viewer RUNTIME DESTINATION .)
     set(runtime "$<TARGET_FILE_DIR:origo-viewer>")
-    foreach(program IN LISTS viewerScenePrograms viewerDetailedPrograms)
+    foreach(program IN LISTS viewerScenePrograms viewerDetailedPrograms viewerMeshPrograms)
         install(FILES "${runtime}/shaders/SceneShaders/${program}.orsc" DESTINATION shaders/SceneShaders)
     endforeach()
     if(ORIGO_BUILD_VIEWER_WINDOW)
@@ -215,6 +236,17 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_command_output.py" "$<TARGET_FILE:origo-viewer>")
     set_tests_properties(origo-viewer-command-output PROPERTIES LABELS "core;viewer" TIMEOUT 40)
 
+    add_executable(origo-viewer-scene-tests tests/SceneSelectionTests.cpp tests/check_scene_programs.py)
+    target_link_libraries(origo-viewer-scene-tests PRIVATE origo::viewer origo::viewer_shared
+        origo::shader nlohmann_json::nlohmann_json)
+    origo_set_msvc_options(origo-viewer-scene-tests)
+    origo_source_tree(origo-viewer-scene-tests .)
+    set_property(TARGET origo-viewer-scene-tests PROPERTY FOLDER "Tests/Viewer")
+    add_test(NAME origo-viewer-scene-selection COMMAND "${Python3_EXECUTABLE}" -B -I -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_scene_programs.py"
+        "$<TARGET_FILE:origo-viewer-scene-tests>" "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+    set_tests_properties(origo-viewer-scene-selection PROPERTIES LABELS "core;viewer" TIMEOUT 60)
+
     add_executable(origo-viewer-shared-tests tests/SharedViewerTests.cpp)
     target_link_libraries(origo-viewer-shared-tests PRIVATE origo::viewer_shared)
     origo_set_msvc_options(origo-viewer-shared-tests)
@@ -223,7 +255,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME origo-viewer-shared COMMAND origo-viewer-shared-tests)
     set_tests_properties(origo-viewer-shared PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
-    origo_exclude_sources(tests/SharedViewerTests.cpp)
+    origo_exclude_sources(tests/SharedViewerTests.cpp tests/SceneSelectionTests.cpp)
 endif()
 
 # Only the engine test suite owns the RHI fixtures and Render test programs.

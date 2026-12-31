@@ -23,6 +23,38 @@ try
         core::Require(result.exitCode == 0 && !result.threadQuit && !result.cleanupFailed,
                       "Command-line help did not return normally after rejection");
     }
+    // Validate offscreen actions up to the host boundary without creating an instance.
+    const auto checkShot =
+        [](std::initializer_list<const char*> arguments, std::string_view expected)
+    {
+        const auto result =
+            viewer::ValidateWindow(static_cast<int>(arguments.size()), arguments.begin());
+        core::Require(result == expected, "Unexpected offscreen validation: " + result);
+    };
+    constexpr auto windowOnly = "expected a Viewer window action";
+    checkShot({"viewer", "--courtyard-shot", "overview", "--capture-offscreen", "shot.ppm",
+               "--scene-producer", "mesh"},
+              windowOnly);
+    checkShot({"viewer", "--courtyard-shot", "reverse", "--capture-offscreen", "shot.ppm",
+               "--mesh-capacity", "0", "--scene-producer", "mesh"},
+              windowOnly);
+    checkShot({"viewer", "--courtyard-shot", "overview", "--capture-offscreen", "shot.ppm",
+               "--scene-producer", "mesh", "--mesh-capacity", "8"},
+              "Repeat capture requires full or zero Mesh capacity");
+    checkShot({"viewer", "--courtyard-shot", "overview", "--benchmark-offscreen", "2", "2", "1080",
+               "--scene-producer", "mesh", "--mesh-capacity", "8", "--geometry-work", "8"},
+              windowOnly);
+    checkShot({"viewer", "--courtyard-shot", "overview", "--capture-offscreen", "shot.ppm",
+               "--geometry-work", "detailed:auto", "--export-detailed", "work"},
+              windowOnly);
+    checkShot({"viewer", "--courtyard-shot", "overview", "--capture-offscreen", "shot.ppm",
+               "--geometry-work", "detailed:auto", "--export-detailed", "work", "--scene-producer",
+               "mesh"},
+              "--export-detailed requires a lit Direct courtyard shot");
+    checkShot({"viewer", "--courtyard-shot", "overview", "--capture-offscreen", "shot.ppm",
+               "--geometry-work", "detailed:auto", "--export-detailed", "work",
+               "--directional-light", "off"},
+              "--export-detailed requires a lit Direct courtyard shot");
     return 0;
 }
 catch (const std::exception& error)

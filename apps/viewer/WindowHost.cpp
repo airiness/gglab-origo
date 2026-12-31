@@ -158,7 +158,7 @@ namespace origo::viewer
                   m_Schedule(presentation.conditions.pacing, options.work.pollInterval.value_or(1)),
                   m_RequestProbe(!options.shot),
                   m_Inspect(options.diagnostics && options.shot.has_value()),
-                  m_DirectionalLight(options.courtyard),
+                  m_Selection(options.selection),
                   m_PlayAnimation(options.courtyard && !options.animationTime && !options.shot)
             {
 #if ORIGO_VIEWER_CAPTURE
@@ -660,8 +660,7 @@ namespace origo::viewer
                 const bool inspect = m_Inspect && !locked;
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
-                auto sceneRequest =
-                    m_Scene.MakeViewRequest(m_Camera, sceneExtent, m_DirectionalLight);
+                auto sceneRequest = m_Selection.MakeRequest(m_Scene, m_Camera, sceneExtent);
                 const auto& view = sceneRequest.view;
                 auto& request = sceneRequest.geometryWork;
                 if (m_WorkEnabled)
@@ -809,7 +808,9 @@ namespace origo::viewer
                 auto* work = m_History.Track(frame, view, request);
                 m_Schedule.OnSceneSubmitted();
                 m_Settling = true;
+                CheckSceneProducer(sceneRequest, frame);
                 m_Raster = frame.raster;
+                m_Mesh = frame.mesh;
                 m_ColorRevision = frame.color.GetContentRevision();
                 m_RequestProbe = m_Latest->probeStatus == render::SceneProbeStatus::BudgetFull;
                 if (m_Latest->probeStatus == render::SceneProbeStatus::Submitted)
@@ -1180,8 +1181,15 @@ namespace origo::viewer
                 if (!m_Scene.IsFixture())
                 {
                     ImGui::SameLine();
-                    ImGui::Checkbox("Directional light", &m_DirectionalLight);
-                    ReportControl(m_Diagnostics, "Directional light");
+                    if (m_Selection.mesh)
+                    {
+                        ImGui::TextUnformatted("Mesh | Base color");
+                    }
+                    else
+                    {
+                        ImGui::Checkbox("Directional light", &m_Selection.directionalLight);
+                        ReportControl(m_Diagnostics, "Directional light");
+                    }
                     if (ImGui::Checkbox("Animate sculpture", &m_PlayAnimation))
                     {
                         m_LastAnimationTick.reset();
@@ -1258,11 +1266,23 @@ namespace origo::viewer
                         rhi::CompletionStatus::Completed;
                     DrawPublication("Latest", *m_Latest);
                     ImGui::TextUnformatted(completed ? "GPU completed" : "Queued");
-                    ImGui::Text("Color %llu | %llu draws | %llu triangles | %llu B geometry",
-                                static_cast<unsigned long long>(m_ColorRevision),
-                                static_cast<unsigned long long>(m_Raster.draws),
-                                static_cast<unsigned long long>(m_Raster.triangles),
-                                static_cast<unsigned long long>(m_Raster.geometryUploadBytes));
+                    if (m_Mesh)
+                    {
+                        ImGui::Text("Color %llu | %u indirect draws | %llu B geometry",
+                                    static_cast<unsigned long long>(m_ColorRevision),
+                                    m_Mesh->indirectDraws,
+                                    static_cast<unsigned long long>(m_Raster.geometryUploadBytes));
+                        ImGui::Text("Capacity %u%s | GPU groups and triangles unknown",
+                                    m_Mesh->capacity, m_Mesh->mayTruncate ? " (may truncate)" : "");
+                    }
+                    else
+                    {
+                        ImGui::Text("Color %llu | %llu draws | %llu triangles | %llu B geometry",
+                                    static_cast<unsigned long long>(m_ColorRevision),
+                                    static_cast<unsigned long long>(m_Raster.draws),
+                                    static_cast<unsigned long long>(m_Raster.triangles),
+                                    static_cast<unsigned long long>(m_Raster.geometryUploadBytes));
+                    }
                 }
                 if (m_LastEdit)
                 {
@@ -1661,7 +1681,8 @@ namespace origo::viewer
             bool m_RequestProbe = true;
             bool m_Edited = false;
             bool m_Inspect = false;
-            bool m_DirectionalLight = false;
+            SceneSelection m_Selection;
+            std::optional<render::SceneMeshReceipt> m_Mesh;
             bool m_PlayAnimation = false;
             bool m_SawMinimize = false;
             bool m_Minimized = false;

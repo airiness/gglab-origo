@@ -19,7 +19,7 @@ namespace origo::viewer
                                  const ViewOptions& options, const Json& deviceInfo,
                                  const WindowConditions& conditions, WindowCapture* capture)
         : m_Device(device), m_Scene(scene), m_Capture(capture), m_Diagnostics(options.diagnostics),
-          m_FixedShot(options.shot.has_value()),
+          m_FixedShot(options.shot.has_value()), m_Mesh(options.selection.mesh.has_value()),
           m_PacingLabel(conditions.pacing.pacing == app::FramePacing::FixedRate
                             ? std::format("Fixed Rate  {} Hz", conditions.pacing.targetHz)
                             : "Uncapped"),

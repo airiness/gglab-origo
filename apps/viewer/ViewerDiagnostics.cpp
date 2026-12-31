@@ -142,6 +142,43 @@ namespace origo::viewer
         return result;
     }
 
+    nlohmann::json DescribeMeshLimits(const std::optional<rhi::MeshShaderLimits>& limits)
+    {
+        if (!limits)
+        {
+            return nullptr;
+        }
+        return {{"localSize", limits->localSize},
+                {"invocations", limits->invocations},
+                {"outputVertices", limits->outputVertices},
+                {"outputPrimitives", limits->outputPrimitives},
+                {"outputMemoryBytes", limits->outputMemoryBytes},
+                {"sharedMemoryBytes", limits->sharedMemoryBytes},
+                {"groupCount", limits->groupCount},
+                {"totalGroupCount", limits->totalGroupCount}};
+    }
+
+    nlohmann::json DescribeDrawing(uint64_t directDraws, uint64_t directTriangles,
+                                   const std::optional<render::SceneMeshReceipt>& mesh,
+                                   const char* drawsKey)
+    {
+        if (!mesh)
+        {
+            return {{drawsKey, directDraws}, {"triangles", directTriangles}};
+        }
+        // A recorded argument read says nothing about the number of groups the GPU consumed.
+        return {{"sceneProducer", "mesh"},
+                {"directDraws", directDraws},
+                {"directTriangles", directTriangles},
+                {"mesh",
+                 {{"capacity", mesh->capacity},
+                  {"frustumCulling", mesh->frustumCulling},
+                  {"mayTruncate", mesh->mayTruncate},
+                  {"indirectDraws", mesh->indirectDraws},
+                  {"groups", nullptr},
+                  {"triangles", nullptr}}}};
+    }
+
     const char* InspectionName(render::GeometryWorkInspection inspection)
     {
         return inspection == render::GeometryWorkInspection::Detailed ? "Detailed" : "Statistics";

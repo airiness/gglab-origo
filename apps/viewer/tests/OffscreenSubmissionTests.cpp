@@ -107,6 +107,57 @@ namespace
                 "A unique UUID must remain selectable");
     }
 
+    void CheckMeshRejections(const std::filesystem::path& directory)
+    {
+        using namespace viewer;
+        rhi::test::TestDevice fixture{ViewerBindings(false), false, kViewerGeometryStorageBytes};
+        auto& device = fixture.GetDevice();
+        const auto shot = CourtyardShot::Overview;
+        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        const auto create = [&](const render::SceneShaderArtifacts& artifacts)
+        {
+            return render::SceneSession::Create(device, scene.GetScene(), artifacts,
+                                                kViewerGeometryStorageBytes);
+        };
+        const auto rejected = [&](const auto& result, std::string_view field)
+        {
+            const auto* error = std::get_if<render::SceneSessionError>(&result);
+            const auto* cause = error ? std::get_if<render::SceneError>(&error->cause) : nullptr;
+            Require(cause && error->kind == render::SceneSessionErrorKind::InvalidWork &&
+                        cause->kind == render::SceneErrorKind::InvalidScene &&
+                        cause->field == field &&
+                        FormatError(*error).find(field) != std::string::npos &&
+                        !fixture.GetSubmitAttempts(),
+                    "Mesh rejection lost its cause or submitted a fallback");
+        };
+        const auto shaders = SceneShaders::Load(directory, true, {}, true);
+        auto incomplete = shaders.GetArtifacts();
+        incomplete.mesh->visibility = {};
+        rejected(create(incomplete), "meshShaders");
+        rejected(create(shaders.GetArtifacts()), "meshShaderEnabled");
+
+        // A Direct session with the compact generator must not accept a Mesh request.
+        const auto direct =
+            SceneShaders::Load(directory, true, render::GeometryWorkInspection::Statistics);
+        auto session = viewer::Take(create(direct.GetArtifacts()));
+        const auto camera = OrbitCamera::ForCourtyardShot(shot);
+        const SceneSelection mesh{false, render::SceneMeshRequest{}};
+        rejected(session->SubmitView(mesh.MakeRequest(scene, camera, kCourtyardShotExtent)),
+                 "meshShaders");
+        bool restored = false;
+        {
+            const auto request = SceneSelection{}.MakeRequest(scene, camera, kCourtyardShotExtent);
+            const auto frame = viewer::Take(session->SubmitView(request));
+            fixture.Complete(frame.publication.point);
+            restored = !frame.mesh && frame.publication.sequence == 1 &&
+                       frame.raster.draws == kCourtyardMapCapacity &&
+                       frame.geometryWorkStatus == render::GeometryWorkObservationStatus::None;
+        }
+        Require(session->Close().canDestroy && restored && fixture.GetSubmitAttempts() == 1 &&
+                    !fixture.HasBackendViolations(),
+                "Direct did not recover after a rejected Mesh request");
+    }
+
     enum class SubmitFailure
     {
         Rejected,
@@ -265,7 +316,8 @@ namespace
         try
         {
             BenchmarkCourtyard(gpu.GetDevice(), shaders.GetArtifacts(), CourtyardShot::Overview,
-                               {1, 2, kCourtyardShotExtent, "all", directory}, {}, {}, &receipts);
+                               {1, 2, kCourtyardShotExtent, "all", directory}, {}, {}, {},
+                               &receipts);
         }
         catch (const std::runtime_error& error)
         {
@@ -358,6 +410,7 @@ try
 {
     if (argc == 3 && std::string_view(argv[1]) == "--retry")
     {
+        CheckMeshRejections(argv[2]);
         CheckSubmitFailure(argv[2], SubmitFailure::Rejected);
         CheckSubmitFailure(argv[2], SubmitFailure::ExecutionUnknown);
         CheckRecordingRetry(argv[2]);

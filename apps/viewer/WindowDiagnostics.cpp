@@ -110,11 +110,10 @@ namespace origo::viewer
                     {"geometryClearDispatches", raster.geometryClearDispatches},
                     {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
                     {"animationPlaying", animationPlaying},
-                    {"rasterDraws", raster.draws},
-                    {"triangles", raster.triangles},
                     {"graph", graph && *graph},
                     {"hostRead", hostRead},
                     {"probeStatus", static_cast<int>(receipt.probeStatus)}};
+        record.update(DescribeDrawing(raster.draws, raster.triangles, frame.mesh, "rasterDraws"));
         record.update(DescribeView(view));
         if (shot)
         {
