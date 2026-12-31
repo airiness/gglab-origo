@@ -178,6 +178,21 @@ namespace origo::render::detail
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "detailedWorkShaders"};
         }
+        if (artifacts.mesh)
+        {
+            if (!layout || !artifacts.work || !artifacts.mesh->Complete())
+            {
+                return SceneError{SceneErrorKind::InvalidScene, operation, "meshShaders"};
+            }
+            if (!info->meshShader)
+            {
+                return SceneError{SceneErrorKind::InvalidScene, operation, "meshShaderEnabled"};
+            }
+            if (auto error = CheckMeshShader(*info->meshShader))
+            {
+                return *error;
+            }
+        }
         if (info && kResidentDescriptors > info->resourceCapacity)
         {
             return SceneDescriptorCapacityError{kResidentDescriptors, info->resourceCapacity};
@@ -240,9 +255,10 @@ namespace origo::render::detail
                          std::move(frames), std::move(tables)));
         if (layout)
         {
-            gpu->m_Geometry = std::make_unique<SceneGeometry>(
-                device, state.id, kSceneGraphicsQueue, *layout,
-                gpu->m_Programs.clearGeometry.GetHandle(), limits.maxClearGroupsX);
+            gpu->m_Geometry =
+                std::make_unique<SceneGeometry>(device, state.id, kSceneGraphicsQueue, *layout,
+                                                gpu->m_Programs.clearGeometry.GetHandle(),
+                                                limits.maxClearGroupsX, gpu->HasMeshPrograms());
         }
         gpu->m_Raster = std::move(raster);
         return gpu;
@@ -672,10 +688,13 @@ namespace origo::render::detail
                            m_Gpu.m_Programs.probe.GetHandle(), m_Frame->root, versions, m_Queries);
         std::vector<RasterInstance> instances;
         std::vector<GeometryReadRequest> reads;
+        const bool mesh = m_View && m_View->work && m_View->work->plan.mesh;
+        MeshPlan meshPlan{};
         const auto& scene = m_Gpu.m_Scene;
         auto* workCounts = scene.GetWorkCounts();
         if (m_View)
         {
+            MeshDemand demand;
             // SubmitView freezes and builds in one host call. Section enumeration therefore
             // observes the same accepted revision as the pending table writes.
             for (uint32_t slot = 0; slot < scene.instances.size(); ++slot)
@@ -694,11 +713,39 @@ namespace origo::render::detail
                 {
                     ++workCounts->enabledInstances;
                 }
-                instances.push_back({scene.GetInstanceId(slot), instance->objectToWorld,
-                                     geometry.sections,
-                                     geometry.data && !geometry.data->normals.empty()});
+                if (mesh)
+                {
+                    demand.Include(geometry.sections);
+                    if (workCounts)
+                    {
+                        workCounts->rasterSections += geometry.sections.size();
+                    }
+                }
+                else
+                {
+                    instances.push_back({scene.GetInstanceId(slot), instance->objectToWorld,
+                                         geometry.sections,
+                                         geometry.data && !geometry.data->normals.empty()});
+                }
                 reads.push_back({instance->geometry, geometry.sections,
                                  geometry.GetRecord(instance->geometry.GetGeneration())});
+            }
+            if (mesh)
+            {
+                const auto& device = m_Gpu.m_Device;
+                const auto info = device.GetBindlessInfo();
+                const auto& work = m_View->work->plan;
+                const auto planned =
+                    PlanMeshWork(demand, work, m_View->desc.extent, *info->meshShader,
+                                 device.GetMaxDispatchGroups()[0], device.GetMaxBufferSize(),
+                                 info->maxStorageRangeBytes);
+                if (const auto* error = std::get_if<GeometryWorkError>(&planned))
+                {
+                    return *error;
+                }
+                meshPlan = std::get<MeshPlan>(planned);
+                working->mesh.emplace(work.capacity, work.request.frustumCulling,
+                                      meshPlan.mayTruncate, meshPlan.groupCapacity ? 1u : 0u);
             }
         }
         if (m_Candidate && m_Gpu.m_Geometry)
@@ -770,13 +817,34 @@ namespace origo::render::detail
                                        m_Gpu.m_Frames->GetTables(), m_Revision, m_Sequence,
                                        source ? static_cast<uint32_t>(source->range.sizeBytes) : 0,
                                        !instances.empty() || m_View->work.has_value());
-            if (std::holds_alternative<std::monostate>(status))
+            if (mesh && std::holds_alternative<std::monostate>(status))
+            {
+                const auto& programs = *m_Gpu.m_Programs.mesh;
+                const auto& work = *m_View->work;
+                working->workSources =
+                    work.AddComputePasses(graph, working->imports, working->passes, view, source);
+                std::optional<MeshDrawBatch> batch;
+                if (meshPlan.groupCapacity)
+                {
+                    if (!source)
+                    {
+                        return SceneError{SceneErrorKind::InvalidGeometry, "draw mesh", "geometry"};
+                    }
+                    batch.emplace(AddMeshPasses(graph, working->passes, view, *source,
+                                                *working->workSources, work.plan, meshPlan,
+                                                programs));
+                }
+                status = m_Gpu.m_Raster->AddPass(raster, graph, working->imports, working->passes,
+                                                 view, {}, source, nullptr, &programs,
+                                                 batch ? &*batch : nullptr);
+            }
+            else if (std::holds_alternative<std::monostate>(status))
             {
                 status = m_Gpu.m_Raster->AddPass(
                     raster, graph, working->imports, working->passes, view, instances, source,
                     workCounts ? &workCounts->rasterSections : nullptr);
             }
-            if (m_View->work && std::holds_alternative<std::monostate>(status))
+            if (!mesh && m_View->work && std::holds_alternative<std::monostate>(status))
             {
                 working->workSources = m_View->work->AddComputePasses(
                     graph, working->imports, working->passes, view, source);
@@ -849,7 +917,7 @@ namespace origo::render::detail
             return std::move(*copyError);
         }
         const rg::AccessUse tableExport{rg::Usage::ShaderResource,
-                                        m_Gpu.m_Raster ? kCompute | rhi::PipelineStage::VertexShader
+                                        m_Gpu.m_Raster ? SceneReaders(m_Gpu.HasMeshPrograms())
                                                        : kCompute};
         for (size_t i = 0; i < versions.size(); ++i)
         {
@@ -1217,6 +1285,7 @@ namespace origo::render::detail
         {
             output.color = std::move(m_Graph->raster->color);
             output.raster = m_Graph->raster->stats;
+            output.mesh = m_Graph->mesh;
         }
         ReleaseSettled();
         return output;

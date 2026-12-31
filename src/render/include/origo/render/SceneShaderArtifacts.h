@@ -33,6 +33,21 @@ namespace origo::render
         }
     };
 
+    struct SceneMeshShaders
+    {
+        std::span<const std::byte> clearGroups;
+        std::span<const std::byte> expandGroups;
+        std::span<const std::byte> finalizeDraw;
+        std::span<const std::byte> visibility;
+        std::span<const std::byte> resolve;
+
+        [[nodiscard]] bool Complete() const
+        {
+            return !clearGroups.empty() && !expandGroups.empty() && !finalizeDraw.empty() &&
+                   !visibility.empty() && !resolve.empty();
+        }
+    };
+
     // Shader container bytes borrowed for the duration of pipeline creation.
     struct SceneShaderArtifacts
     {
@@ -45,5 +60,7 @@ namespace origo::render
         std::span<const std::byte> clearGeometry{};
         // Detailed consumption extends a complete compact generator.
         std::optional<CompactWorkShaders> work{};
+        // Requires raster and compact work, independently of Detailed inspection.
+        std::optional<SceneMeshShaders> mesh{};
     };
 }

@@ -62,6 +62,15 @@ namespace origo::render::test
             return shaders;
         }
 
+        SceneShaderArtifacts Mesh(SceneShaderArtifacts shaders)
+        {
+            shaders.mesh =
+                SceneMeshShaders{Load("ClearMeshGroups.orsc"), Load("ExpandMeshGroups.orsc"),
+                                 Load("FinalizeMeshDraw.orsc"), Load("MeshVisibility.orsc"),
+                                 Load("ResolveVisibility.orsc")};
+            return shaders;
+        }
+
         SceneShaderArtifacts Detailed(SceneShaderArtifacts shaders,
                                       const std::filesystem::path& consumer = "ConsumeWork.orsc")
         {

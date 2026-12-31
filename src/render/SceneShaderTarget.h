@@ -46,6 +46,8 @@ namespace origo::render::detail
                 return rhi::ShaderStage::Fragment;
             case shader::ShaderStage::Compute:
                 return rhi::ShaderStage::Compute;
+            case shader::ShaderStage::Mesh:
+                return rhi::ShaderStage::Mesh;
             }
             std::terminate();
         }

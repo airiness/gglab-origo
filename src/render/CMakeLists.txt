@@ -56,6 +56,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
         shaders/ClearFixedWork.slang shaders/BuildFixedWork.slang
         shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang
         shaders/GeometryAccess.slangh shaders/ClearGeometry.slang
+        shaders/MeshWork.slangh shaders/ClearMeshGroups.slang shaders/ExpandMeshGroups.slang
+        shaders/FinalizeMeshDraw.slang shaders/Visibility.slangh shaders/MeshVisibility.slang
+        shaders/ResolveVisibility.slang
         shaders/Composite.slang)
     origo_add_shaders(origo_render MANIFEST shaders/programs.json)
     target_compile_definitions(origo_render PRIVATE ORIGO_RENDER_SCENE_SHADERS)
@@ -68,6 +71,7 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
             SceneGeometry.cpp SceneGeometry.h SceneGpuPrograms.cpp ScenePasses.h
             FixedGeometryWork.cpp FixedGeometryWork.h GeometryWork.cpp GeometryWork.h
             GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
+            MeshWork.cpp MeshWork.h SceneVisibility.cpp SceneVisibility.h
             WorkConsumption.cpp WorkConsumption.h WorkPush.h
             SceneReadback.cpp SceneReadback.h
             SceneProbe.cpp SceneProbe.h PreparedSceneView.cpp PreparedSceneView.h
@@ -88,6 +92,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
         # SceneShaderArtifacts order for direct rasterization without Work inspection.
         set_property(TARGET origo_render_session PROPERTY ORIGO_SCENE_RASTER_PROGRAMS
             ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry)
+        # Additional artifacts in SceneMeshShaders order. Compact work is shared with inspection.
+        set_property(TARGET origo_render_session PROPERTY ORIGO_SCENE_MESH_PROGRAMS
+            ClearMeshGroups ExpandMeshGroups FinalizeMeshDraw MeshVisibility ResolveVisibility)
         function(origo_deploy_scene_raster target)
             get_property(profiles TARGET origo::shader PROPERTY ORIGO_SHADER_PROFILES)
             get_property(programs TARGET origo::render_session PROPERTY ORIGO_SCENE_RASTER_PROGRAMS)
@@ -113,6 +120,9 @@ if(sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE))
     endif()
 else()
     origo_exclude_sources(shaders/AppendWork.slangh shaders/AppendWork.slang shaders/ConsumeWork.slangh
+        shaders/MeshWork.slangh shaders/ClearMeshGroups.slang shaders/ExpandMeshGroups.slang
+        shaders/FinalizeMeshDraw.slang shaders/Visibility.slangh shaders/MeshVisibility.slang
+        shaders/ResolveVisibility.slang
         shaders/ClearCompactWork.slang shaders/FinalizeWork.slang
         shaders/ClearWork.slangh shaders/BuildFixedWork.slangh
         shaders/ClearFixedWork.slang shaders/BuildFixedWork.slang
@@ -123,6 +133,7 @@ if(NOT (sceneShaderProfiles AND (ORIGO_BUILD_SHADERC OR ORIGO_SHADERC_EXECUTABLE
     origo_exclude_sources(SceneGpu.cpp SceneGpu.h SceneGpuCancellation.cpp SceneGpuPrograms.cpp
         SceneGeometry.cpp SceneGeometry.h ScenePasses.h FixedGeometryWork.cpp FixedGeometryWork.h
         GeometryWork.cpp GeometryWork.h GeometryWorkPlan.cpp GeometryWorkPlan.h CompactWorkInspection.h
+        MeshWork.cpp MeshWork.h SceneVisibility.cpp SceneVisibility.h
         WorkConsumption.cpp WorkConsumption.h WorkPush.h
         SceneReadback.cpp SceneReadback.h SceneProbe.cpp SceneProbe.h
         PreparedSceneView.cpp PreparedSceneView.h
@@ -147,6 +158,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_subdirectory(tests)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
+        tests/MeshWorkTests.cpp tests/MeshGraphTests.cpp tests/SceneVisibilityTests.cpp tests/support/check_visibility.py
         tests/consumer/GeometryFixture.h tests/consumer/GeometryStorageTests.cpp tests/consumer/GeometryResidencyTests.cpp
         tests/consumer/SceneGeometryTests.cpp tests/consumer/ScenePublicationTests.cpp
         tests/consumer/SceneStorageTests.cpp

@@ -28,6 +28,22 @@ namespace origo::render
 
     using SceneProbeRequest = SceneSection;
 
+    struct SceneMeshRequest
+    {
+        bool frustumCulling = true;
+        // Omit for complete rendering. An explicit experiment may drop whole sections.
+        std::optional<uint32_t> experimentalCapacity{};
+    };
+
+    struct SceneMeshReceipt
+    {
+        uint32_t capacity;
+        bool frustumCulling;
+        bool mayTruncate;
+        // Recorded commands, including an indirect command whose GPU group count is zero.
+        uint32_t indirectDraws;
+    };
+
     struct SceneViewRequest
     {
         SceneViewDesc view;
@@ -44,6 +60,8 @@ namespace origo::render
         // The caller requested Statistics and only an optional observer needs Detailed.
         // A capture required for Detailed also implies this policy.
         bool allowStatisticsFallback = false;
+        // Direct by default. Mesh and any independent observation share one compact list.
+        std::optional<SceneMeshRequest> mesh{};
     };
 
     // Separate readback storage for the two versions of one in-place access.
@@ -66,6 +84,7 @@ namespace origo::render
             workCapture{};
         // Detailed itself was refused before recording. The submitted work uses Statistics.
         std::optional<WorkAdmission> rejectedUpgrade{};
+        std::optional<SceneMeshReceipt> mesh{};
     };
 
     struct SceneProbeValue

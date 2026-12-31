@@ -80,6 +80,12 @@ namespace
                                                          static_cast<int>(value.reason),
                                                          value.geometry.GetSlot()));
                 }
+                else if constexpr (std::is_same_v<Value, GeometryWorkError>)
+                {
+                    throw std::runtime_error(std::format("{} {} was {}, expected {}",
+                                                         value.resource, value.field, value.actual,
+                                                         value.expected));
+                }
                 else if constexpr (std::is_same_v<Value, GeometryWorkBudgetError>)
                 {
                     throw std::runtime_error(

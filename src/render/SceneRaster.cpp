@@ -1,8 +1,11 @@
 #include "SceneRaster.h"
 #include "SceneShaderTarget.h"
+#include "SceneVisibility.h"
 
 #include <SceneShaders/Composite.h>
 #include <SceneShaders/Geometry.h>
+#include <SceneShaders/MeshVisibility.h>
+#include <SceneShaders/ResolveVisibility.h>
 
 #include <origo/core/Bytes.h>
 #include <origo/core/DevAssert.h>
@@ -79,15 +82,15 @@ namespace origo::render::detail
 
         struct RasterProgram
         {
-            rhi::PipelineShader vertex;
+            rhi::PipelineShader first;
             rhi::PipelineShader fragment;
         };
 
-        std::variant<RasterProgram, rhi::RhiError> LoadProgram(SceneShaderTarget target,
-                                                               std::span<const std::byte> bytes,
-                                                               shader::ShaderIdentity identity,
-                                                               uint64_t variant, uint32_t passBytes,
-                                                               uint32_t pushBytes)
+        std::variant<RasterProgram, rhi::RhiError>
+        LoadProgram(SceneShaderTarget target, std::span<const std::byte> bytes,
+                    shader::ShaderIdentity identity, uint64_t variant, uint32_t passBytes,
+                    uint32_t pushBytes,
+                    shader::ShaderStage firstStage = shader::ShaderStage::Vertex)
         {
             const auto invalid = [](const shader::ContainerError& error)
             {
@@ -102,11 +105,10 @@ namespace origo::render::detail
                 return invalid(*error);
             }
             const auto& file = std::get<shader::ShaderContainer>(container);
-            const auto vertex =
-                file.FindEntry(identity, target.MakeKey(variant, shader::ShaderStage::Vertex));
+            const auto first = file.FindEntry(identity, target.MakeKey(variant, firstStage));
             const auto fragment =
                 file.FindEntry(identity, target.MakeKey(variant, shader::ShaderStage::Fragment));
-            if (const auto* error = std::get_if<shader::ContainerError>(&vertex))
+            if (const auto* error = std::get_if<shader::ContainerError>(&first))
             {
                 return invalid(*error);
             }
@@ -114,8 +116,24 @@ namespace origo::render::detail
             {
                 return invalid(*error);
             }
+            if (firstStage == shader::ShaderStage::Mesh)
+            {
+                const auto& entry = std::get<shader::ShaderEntry>(first);
+                const auto& pixel = std::get<shader::ShaderEntry>(fragment);
+                if (entry.threadGroupSize != std::array{SceneAbi::kMeshTrianglesPerGroup, 1u, 1u} ||
+                    entry.maxOutputVertices != SceneAbi::kMeshVerticesPerGroup ||
+                    entry.maxOutputPrimitives != SceneAbi::kMeshTrianglesPerGroup ||
+                    entry.passSizeBytes != passBytes || entry.pushSizeBytes != pushBytes ||
+                    pixel.passSizeBytes != passBytes || pixel.pushSizeBytes != pushBytes)
+                {
+                    return rhi::RhiError{"load mesh visibility",
+                                         "unexpected mesh output bounds or binding layout",
+                                         {},
+                                         rhi::RhiErrorKind::InvalidUsage};
+                }
+            }
             return RasterProgram{
-                target.DescribeStage(std::get<shader::ShaderEntry>(vertex), passBytes, pushBytes),
+                target.DescribeStage(std::get<shader::ShaderEntry>(first), passBytes, pushBytes),
                 target.DescribeStage(std::get<shader::ShaderEntry>(fragment), passBytes,
                                      pushBytes)};
         }
@@ -175,6 +193,59 @@ namespace origo::render::detail
     {
     }
 
+    std::optional<rhi::RhiError> MeshPrograms::CreateRaster(rhi::Device& device,
+                                                            const SceneMeshShaders& shaders)
+    {
+        using namespace shader::ids::SceneShaders;
+        constexpr auto passBytes = sizeof(SceneAbi::SceneViewConstants);
+        constexpr auto drawBytes = sizeof(SceneAbi::MeshDrawIndices);
+        constexpr auto resolveBytes = sizeof(SceneAbi::ResolveVisibilityIndices);
+        static_assert(MeshVisibility::kDefaultMeshPassSizeBytes == passBytes &&
+                      MeshVisibility::kDefaultMeshPushSizeBytes == drawBytes);
+        static_assert(ResolveVisibility::kDefaultVertexPassSizeBytes == passBytes &&
+                      ResolveVisibility::kDefaultVertexPushSizeBytes == resolveBytes);
+        const auto target = GetSceneShaderTarget(device.GetBindlessInfo()->strategy);
+        const auto raster = LoadProgram(
+            target, shaders.visibility,
+            {MeshVisibility::kProgramId, MeshVisibility::kLayoutSignature},
+            MeshVisibility::kDefaultVariantId, passBytes, drawBytes, shader::ShaderStage::Mesh);
+        if (const auto* error = std::get_if<rhi::RhiError>(&raster))
+        {
+            return *error;
+        }
+        const auto color =
+            LoadProgram(target, shaders.resolve,
+                        {ResolveVisibility::kProgramId, ResolveVisibility::kLayoutSignature},
+                        ResolveVisibility::kDefaultVariantId, passBytes, resolveBytes);
+        if (const auto* error = std::get_if<rhi::RhiError>(&color))
+        {
+            return *error;
+        }
+        const auto& draw = std::get<RasterProgram>(raster);
+        auto mesh = device.CreateMeshPipeline({draw.first,
+                                               draw.fragment,
+                                               {SceneAbi::kMeshTrianglesPerGroup, 1, 1},
+                                               SceneAbi::kMeshVerticesPerGroup,
+                                               SceneAbi::kMeshTrianglesPerGroup,
+                                               kGeometryFormat,
+                                               rhi::CullMode::None,
+                                               rhi::TextureFormat::D32Float});
+        if (auto* error = std::get_if<rhi::RhiError>(&mesh))
+        {
+            return std::move(*error);
+        }
+        const auto& shade = std::get<RasterProgram>(color);
+        auto graphics =
+            device.CreateGraphicsPipeline({shade.first, shade.fragment, kGeometryFormat});
+        if (auto* error = std::get_if<rhi::RhiError>(&graphics))
+        {
+            return std::move(*error);
+        }
+        visibility = std::get<rhi::OwnedMeshPipeline>(std::move(mesh));
+        resolve = std::get<rhi::OwnedGraphicsPipeline>(std::move(graphics));
+        return {};
+    }
+
     std::variant<std::unique_ptr<SceneRaster>, rhi::RhiError>
     SceneRaster::Create(rhi::Device& device, const SceneShaderArtifacts& artifacts)
     {
@@ -200,7 +271,7 @@ namespace origo::render::detail
         auto raster = std::unique_ptr<SceneRaster>(new SceneRaster(device));
         const auto& geometryProgram = std::get<RasterProgram>(geometry);
         auto pipeline = device.CreateGraphicsPipeline(
-            {geometryProgram.vertex, geometryProgram.fragment, kGeometryFormat, rhi::CullMode::None,
+            {geometryProgram.first, geometryProgram.fragment, kGeometryFormat, rhi::CullMode::None,
              rhi::TextureFormat::D32Float});
         if (auto* error = std::get_if<rhi::RhiError>(&pipeline))
         {
@@ -210,7 +281,7 @@ namespace origo::render::detail
         const auto& compositeProgram = std::get<RasterProgram>(composite);
         for (size_t index = 0; index < kOutputFormats.size(); ++index)
         {
-            pipeline = device.CreateGraphicsPipeline({compositeProgram.vertex,
+            pipeline = device.CreateGraphicsPipeline({compositeProgram.first,
                                                       compositeProgram.fragment,
                                                       kOutputFormats[index],
                                                       rhi::CullMode::None,
@@ -270,7 +341,8 @@ namespace origo::render::detail
                          ScenePasses& passes, const PreparedSceneView& prepared,
                          std::span<const RasterInstance> instances,
                          const std::optional<GeometrySource>& geometry,
-                         [[maybe_unused]] uint64_t* sectionVisits)
+                         [[maybe_unused]] uint64_t* sectionVisits, const MeshPrograms* mesh,
+                         const MeshDrawBatch* batch)
     {
         const auto& view = prepared.GetView();
         const auto extent = view.extent;
@@ -312,12 +384,50 @@ namespace origo::render::detail
         const auto colorInput = graph.ImportTexture(image.desc.debugName, image.texture.GetHandle(),
                                                     image.desc, image.imported.GetSnapshot());
         rg::AddImportBinding(imports, {colorInput.GetResourceIndex(), image.imported});
+        // Either producer writes directly into the lease unless an application pass samples it.
+        const auto exportColor = [&](rg::TextureVersion produced)
+        {
+            auto finalColor = produced;
+            if (view.colorPass)
+            {
+                const auto process = graph.AddPass("Process scene color", rg::PassKind::Graphics);
+                const auto sampled =
+                    graph.Read(process, produced, kSampleColor, rg::TextureRange{});
+                const auto processed = graph.UseAttachment(process, colorInput, {}, {});
+                const std::array bindings{
+                    rg::ViewBinding{sampled, rhi::DescriptorKind::SampledTexture, 0}};
+                passes.Add(bindings.size(),
+                           {process, rg::GraphicsCallback{
+                                         [bindings, extent, color = processed.token,
+                                          pipeline = *view.colorPass](rg::GraphicsContext& commands)
+                                         {
+                                             const uint32_t index = 0;
+                                             static_cast<void>(commands.Draw(
+                                                 color, pipeline, DrawArguments(extent, 3),
+                                                 {.push = core::Bytes(index), .views = bindings},
+                                                 "Process scene color"));
+                                         }}});
+                finalColor = processed.version;
+            }
+            graph.Export(finalColor, kSampleColor, {});
+        };
+        if (mesh)
+        {
+            if (batch && (&batch->graph != &graph || &batch->view != &prepared))
+            {
+                return SceneError{SceneErrorKind::InvalidScene, "draw mesh", "meshBatch"};
+            }
+            const auto target =
+                view.colorPass ? graph.CreateTexture("Geometry Color", image.desc) : colorInput;
+            const auto output =
+                AddVisibilityPasses(graph, passes, prepared, batch, mesh->visibility.GetHandle(),
+                                    mesh->resolve.GetHandle(), target);
+            exportColor(output.color.version);
+            return std::monostate{};
+        }
         const auto depth = graph.CreateTexture("Scene Depth", {extent.width, extent.height,
                                                                rhi::TextureFormat::D32Float,
                                                                rhi::TextureUsage::DepthAttachment});
-
-        // Only the selected color crosses the submission boundary. Geometry writes directly
-        // into that lease unless the application needs to sample it first.
         const auto drawTarget =
             view.colorPass ? graph.CreateTexture("Geometry Color", image.desc) : colorInput;
         const auto pass = graph.AddPass("Geometry Pass", rg::PassKind::Graphics);
@@ -325,29 +435,7 @@ namespace origo::render::detail
             graph.UseAttachment(pass, drawTarget, {}, {.clearColor = view.clearColor});
         static_cast<void>(graph.UseAttachment(pass, depth, {rg::TextureAspect::Depth},
                                               {.store = rhi::AttachmentStoreOp::Discard}));
-        auto finalColor = output.version;
-        if (view.colorPass)
-        {
-            const auto process = graph.AddPass("Process scene color", rg::PassKind::Graphics);
-            const auto sampled =
-                graph.Read(process, output.version, kSampleColor, rg::TextureRange{});
-            const auto processed = graph.UseAttachment(process, colorInput, {}, {});
-            const std::array bindings{
-                rg::ViewBinding{sampled, rhi::DescriptorKind::SampledTexture, 0}};
-            passes.Add(bindings.size(),
-                       {process, rg::GraphicsCallback{
-                                     [bindings, extent, color = processed.token,
-                                      pipeline = *view.colorPass](rg::GraphicsContext& commands)
-                                     {
-                                         const uint32_t index = 0;
-                                         static_cast<void>(commands.Draw(
-                                             color, pipeline, DrawArguments(extent, 3),
-                                             {.push = core::Bytes(index), .views = bindings},
-                                             "Process scene color"));
-                                     }}});
-            finalColor = processed.version;
-        }
-        graph.Export(finalColor, kSampleColor, {});
+        exportColor(output.version);
         if (instances.empty())
         {
             return std::monostate{};

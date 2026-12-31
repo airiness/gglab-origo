@@ -57,16 +57,28 @@ namespace origo::render::detail
         return context.Dispatch(pipeline, groups, bindings, name);
     }
 
-    std::optional<rhi::RhiError>
-    SceneRootCommand::Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
-                           rhi::GraphicsPipelineHandle pipeline,
-                           const rhi::DrawArguments& arguments, std::span<const std::byte> push,
-                           std::span<const rendergraph::ViewBinding> pushViews,
-                           const rendergraph::ShaderInputLayout& layout) const
+    std::optional<rhi::RhiError> SceneRootCommand::Draw(
+        rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
+        rhi::GraphicsPipelineHandle pipeline, const rhi::DrawArguments& arguments,
+        std::span<const std::byte> push, std::span<const rendergraph::ViewBinding> pushViews,
+        const rendergraph::ShaderInputLayout& layout, std::string_view name) const
     {
         auto bindings = GetBindings(push, pushViews);
         bindings.inputLayout = &layout;
-        return context.Draw(color, pipeline, arguments, bindings, "Draw geometry section");
+        return context.Draw(color, pipeline, arguments, bindings, name);
+    }
+
+    std::optional<rhi::RhiError> SceneRootCommand::DrawMeshIndirect(
+        rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
+        rhi::MeshPipelineHandle pipeline, rendergraph::AccessToken arguments,
+        rhi::Viewport viewport, rhi::Scissor scissor, std::span<const std::byte> push,
+        std::span<const rendergraph::ViewBinding> pushViews,
+        const rendergraph::ShaderInputLayout& layout) const
+    {
+        auto bindings = GetBindings(push, pushViews);
+        bindings.inputLayout = &layout;
+        return context.DrawMeshIndirect(color, pipeline, arguments, viewport, scissor, bindings,
+                                        "Draw mesh visibility");
     }
 
     SceneRootBinding::SceneRootBinding(SceneFrameBuffer buffer, const SceneTableViews& views)

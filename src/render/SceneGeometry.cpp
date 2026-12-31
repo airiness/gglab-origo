@@ -14,7 +14,6 @@ namespace origo::render::detail
     {
         namespace rg = rendergraph;
         constexpr auto kCompute = rhi::PipelineStage::ComputeShader;
-        constexpr auto kReaders = rhi::PipelineStage::VertexShader | kCompute;
         constexpr uint64_t kStride = sizeof(SceneAbi::GeometryClearRecord);
     }
 
@@ -34,10 +33,11 @@ namespace origo::render::detail
 
     SceneGeometry::SceneGeometry(rhi::Device& device, uint64_t sceneId, uint64_t queue,
                                  GeometryStorageLayout layout, rhi::ComputePipelineHandle clear,
-                                 uint32_t maxClearGroupsX)
+                                 uint32_t maxClearGroupsX, bool mesh)
         : m_Device(device), m_Layout(layout), m_Residency(sceneId, queue, layout), m_Clear(clear),
           m_MaxGroups(std::min(
-              {device.GetMaxDispatchGroups()[0], kSceneMaxDispatchGroupsX, maxClearGroupsX}))
+              {device.GetMaxDispatchGroups()[0], kSceneMaxDispatchGroupsX, maxClearGroupsX})),
+          m_Readers(SceneReaders(mesh))
     {
     }
 
@@ -153,7 +153,7 @@ namespace origo::render::detail
         }
         const rhi::BufferRange range{0, m_Layout.sizeBytes};
         transaction.m_Source.emplace(GeometrySource{version, range});
-        graph.Export(version, {rg::Usage::ShaderResource, kReaders}, range);
+        graph.Export(version, {rg::Usage::ShaderResource, m_Readers}, range);
         return std::monostate{};
     }
 

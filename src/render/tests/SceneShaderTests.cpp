@@ -6,12 +6,17 @@
 #include <SceneShaders/ClearCompactWork.h>
 #include <SceneShaders/ClearFixedWork.h>
 #include <SceneShaders/ClearGeometry.h>
+#include <SceneShaders/ClearMeshGroups.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/ClearWorkChecks.h>
 #include <SceneShaders/ConsumeWork.h>
+#include <SceneShaders/ExpandMeshGroups.h>
+#include <SceneShaders/FinalizeMeshDraw.h>
 #include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/Geometry.h>
+#include <SceneShaders/MeshVisibility.h>
 #include <SceneShaders/ProbeScene.h>
+#include <SceneShaders/ResolveVisibility.h>
 #include <SceneShaders/ScatterSceneTable.h>
 #include <SceneTestShaders/AppendWork.h>
 #include <SceneTestShaders/BuildFixedWork.h>
@@ -150,6 +155,36 @@ namespace
     static_assert(ClearSceneTable::kDefaultComputePushSizeBytes == 16);
     static_assert(ScatterSceneTable::kDefaultComputePushSizeBytes == 16);
 
+    void CheckVisibility(const std::filesystem::path& path, ShaderIdentity identity,
+                         uint64_t variant, TargetProfile profile, BindingStrategy binding,
+                         bool mesh)
+    {
+        const auto file = origo::core::ReadBinaryFile(path);
+        const auto& bytes = std::get<std::vector<std::byte>>(file);
+        const auto container = std::get<ShaderContainer>(ShaderContainer::Open(bytes));
+        const auto get = [&](ShaderStage stage)
+        {
+            return std::get<ShaderEntry>(
+                container.FindEntry(identity, {profile, binding, variant, stage}));
+        };
+        const auto first = get(mesh ? ShaderStage::Mesh : ShaderStage::Vertex);
+        const auto fragment = get(ShaderStage::Fragment);
+        const ShaderKey wrong{profile, binding, variant,
+                              mesh ? ShaderStage::Vertex : ShaderStage::Mesh};
+        if (first.entryPoint != (mesh ? "emitMesh" : "fullscreen") ||
+            fragment.entryPoint != (mesh ? "writeVisibility" : "resolveVisibility") ||
+            !std::holds_alternative<ContainerError>(container.FindEntry(identity, wrong)) ||
+            (mesh && (first.threadGroupSize != std::array{16u, 1u, 1u} ||
+                      first.maxOutputVertices != 48 || first.maxOutputPrimitives != 16 ||
+                      first.passSizeBytes != 144 || fragment.passSizeBytes != 144 ||
+                      first.pushSizeBytes != 32 || fragment.pushSizeBytes != 32)))
+        {
+            throw std::runtime_error("Unexpected visibility stage or layout: " + path.string());
+        }
+        std::cout << path.filename() << " entries=" << first.entryPoint << ","
+                  << fragment.entryPoint << '\n';
+    }
+
     void CheckProgram(const std::filesystem::path& path, ShaderIdentity identity,
                       TargetProfile profile, BindingStrategy binding,
                       std::span<const uint64_t> variants, std::string_view entryPoint, bool table)
@@ -275,6 +310,24 @@ int main(int argc, char** argv)
         CheckProgram(directory / "FinalizeWork.orsc",
                      {FinalizeWork::kProgramId, FinalizeWork::kLayoutSignature}, profile, binding,
                      std::array{FinalizeWork::kDefaultVariantId}, "finalizeWork", false);
+        CheckProgram(directory / "ClearMeshGroups.orsc",
+                     {ClearMeshGroups::kProgramId, ClearMeshGroups::kLayoutSignature}, profile,
+                     binding, std::array{ClearMeshGroups::kDefaultVariantId}, "clearMeshGroups",
+                     true);
+        CheckProgram(directory / "ExpandMeshGroups.orsc",
+                     {ExpandMeshGroups::kProgramId, ExpandMeshGroups::kLayoutSignature}, profile,
+                     binding, std::array{ExpandMeshGroups::kDefaultVariantId}, "expandMeshGroups",
+                     true);
+        CheckProgram(directory / "FinalizeMeshDraw.orsc",
+                     {FinalizeMeshDraw::kProgramId, FinalizeMeshDraw::kLayoutSignature}, profile,
+                     binding, std::array{FinalizeMeshDraw::kDefaultVariantId}, "finalizeMeshDraw",
+                     false);
+        CheckVisibility(directory / "MeshVisibility.orsc",
+                        {MeshVisibility::kProgramId, MeshVisibility::kLayoutSignature},
+                        MeshVisibility::kDefaultVariantId, profile, binding, true);
+        CheckVisibility(directory / "ResolveVisibility.orsc",
+                        {ResolveVisibility::kProgramId, ResolveVisibility::kLayoutSignature},
+                        ResolveVisibility::kDefaultVariantId, profile, binding, false);
         CheckProgram(directory / "ProbeScene.orsc",
                      {ProbeScene::kProgramId, ProbeScene::kLayoutSignature}, profile, binding,
                      probeVariants, "probeScene", false);

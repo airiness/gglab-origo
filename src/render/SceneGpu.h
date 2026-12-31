@@ -1,12 +1,13 @@
 #pragma once
 
-#include "GeometryWork.h"
+#include "MeshWork.h"
 #include "RenderSceneImpl.h"
 #include "SceneObservations.h"
 #include "SceneProbe.h"
 #include "SceneRaster.h"
 
 #include <origo/render/SceneGraphDiagnostics.h>
+#include <origo/render/SceneSession.h>
 #include <origo/render/SceneShaderArtifacts.h>
 #include <origo/render/SceneSubmission.h>
 #include <origo/rhi/Pipeline.h>
@@ -34,12 +35,13 @@ namespace origo::render::detail
             std::optional<Detailed> detailed;
         };
         std::optional<Compact> work;
+        std::optional<MeshPrograms> mesh;
 
         [[nodiscard]] static std::variant<SceneGpuPrograms, rhi::RhiError>
         Create(rhi::Device& device, const SceneShaderArtifacts& artifacts);
     };
 
-    // A work dispatch always belongs to the same frozen view as the direct draws.
+    // Work and rasterization always use one frozen view.
     struct SceneGpuView
     {
         SceneViewDesc desc;
@@ -81,12 +83,13 @@ namespace origo::render::detail
         SceneGraphDiagnosticsResult graphDiagnostics;
         std::shared_ptr<SceneColorStorage> color{};
         SceneRasterStats raster{};
+        std::optional<SceneMeshReceipt> mesh{};
     };
 
     template <typename T, typename... ExtraResults>
     using SceneGpuResult =
         std::variant<T, SceneError, SceneResidencyError, SceneDescriptorCapacityError,
-                     SceneStorageError, GeometryWorkBudgetError, rhi::RhiError,
+                     SceneStorageError, GeometryWorkBudgetError, GeometryWorkError, rhi::RhiError,
                      rendergraph::GraphDiagnostic, rendergraph::CaptureDiagnostic, ExtraResults...>;
 
     using SceneGpuStatus = SceneGpuResult<std::monostate>;
@@ -112,6 +115,7 @@ namespace origo::render::detail
             std::optional<SceneGeometry::Transaction> geometry;
             std::optional<PreparedSceneView> view;
             std::optional<SceneRaster::Frame> raster;
+            std::optional<SceneMeshReceipt> mesh;
             rendergraph::Graph graph;
             std::vector<rendergraph::ImportBinding> imports;
             SceneTableViews views;
@@ -212,6 +216,7 @@ namespace origo::render::detail
         [[nodiscard]] std::optional<rhi::SyncPoint> GetPendingCompletion() const;
         [[nodiscard]] uint64_t GetCompletedValue() const { return m_Completed; }
         [[nodiscard]] SceneRaster* GetRaster() const { return m_Raster.get(); }
+        [[nodiscard]] bool HasMeshPrograms() const { return m_Programs.mesh.has_value(); }
         [[nodiscard]] std::optional<CompactGeometryWork> GetCompactWork() const;
         [[nodiscard]] GeometryWorkPrograms GetWorkPrograms(GeometryWorkInspection inspection) const;
         void QuarantinePublication() { m_Scene.QuarantinePublication(); }

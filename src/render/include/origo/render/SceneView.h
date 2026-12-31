@@ -55,6 +55,7 @@ namespace origo::render
         uint64_t geometryUploads;
         // Position, index and optional normal streams only. The remaining traffic is separate.
         uint64_t geometryUploadBytes;
+        // Direct geometry only. Indirect commands are reported in SceneMeshReceipt.
         uint64_t draws;
         uint64_t triangles;
         uint64_t geometrySectionBytes;

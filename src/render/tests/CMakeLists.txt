@@ -73,6 +73,20 @@ else()
 endif()
 
 if(TARGET origo_render_session)
+    add_executable(render-mesh-work MeshWorkTests.cpp)
+    add_executable(render-scene-visibility SceneVisibilityTests.cpp support/check_visibility.py)
+    foreach(target IN ITEMS render-mesh-work render-scene-visibility)
+        target_include_directories(${target} PRIVATE .. ../shaders "${sceneShaderHeaders}")
+        target_link_libraries(${target} PRIVATE origo::render_session origo::shader)
+        origo_set_msvc_options(${target})
+        set_property(TARGET ${target} PROPERTY FOLDER "Tests/Render")
+        origo_source_tree(${target} .)
+        add_test(NAME check-${target} COMMAND ${target})
+        set_tests_properties(check-${target} PROPERTIES LABELS core)
+    endforeach()
+    add_test(NAME verify-render-scene-visibility COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/support/check_visibility.py")
+    set_tests_properties(verify-render-scene-visibility PROPERTIES LABELS core)
     add_library(origo_render_work_test_support STATIC FixedWorkFixture.cpp FrustumReference.cpp
         CompactWorkReference.cpp WorkReservations.cpp WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h
@@ -90,7 +104,8 @@ if(TARGET origo_render_session)
     set_property(TARGET origo_render_work_test_support PROPERTY FOLDER "Tests/Render")
     origo_source_tree(origo_render_work_test_support .)
 else()
-    origo_exclude_sources(FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
+    origo_exclude_sources(MeshWorkTests.cpp SceneVisibilityTests.cpp support/check_visibility.py
+        FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h BufferDependency.cpp BufferDependency.h
         WorkGraphChecks.cpp WorkGraphChecks.h WorkBarrierTests.cpp WorkBarrierTests.h support/invalid_work.py
@@ -220,6 +235,15 @@ endif()
 
 # Only the scripted adapter requires Vulkan shader containers.
 if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+    add_executable(render-mesh-graph MeshGraphTests.cpp SceneShaderFixture.h)
+    target_include_directories(render-mesh-graph PRIVATE ..)
+    target_link_libraries(render-mesh-graph PRIVATE origo::render_session origo::shader origo_rhi_test_support)
+    add_dependencies(render-mesh-graph origo_render-deploy)
+    origo_set_msvc_options(render-mesh-graph)
+    set_property(TARGET render-mesh-graph PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(render-mesh-graph .)
+    add_test(NAME check-render-mesh-graph COMMAND render-mesh-graph "${sceneShaderDeploy}/SceneShaders")
+    set_tests_properties(check-render-mesh-graph PROPERTIES LABELS core)
     foreach(case IN ITEMS poll close timeout fault)
         add_test(NAME settle-render-scene-session-${case} COMMAND render-scene-session ${case}
             "${sceneShaderDeploy}/SceneShaders")
@@ -270,6 +294,9 @@ if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
 endif()
 if(NOT TARGET render-scene-session-allocation)
     origo_exclude_sources(SceneSessionAllocationTests.cpp)
+endif()
+if(NOT TARGET render-mesh-graph)
+    origo_exclude_sources(MeshGraphTests.cpp)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

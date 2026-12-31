@@ -6,9 +6,12 @@
 #include <SceneShaders/ClearCompactWork.h>
 #include <SceneShaders/ClearFixedWork.h>
 #include <SceneShaders/ClearGeometry.h>
+#include <SceneShaders/ClearMeshGroups.h>
 #include <SceneShaders/ClearSceneTable.h>
 #include <SceneShaders/ClearWorkChecks.h>
 #include <SceneShaders/ConsumeWork.h>
+#include <SceneShaders/ExpandMeshGroups.h>
+#include <SceneShaders/FinalizeMeshDraw.h>
 #include <SceneShaders/FinalizeWork.h>
 #include <SceneShaders/ProbeScene.h>
 #include <SceneShaders/ScatterSceneTable.h>
@@ -39,6 +42,17 @@ namespace origo::render::detail
                       sizeof(SceneAbi::AppendWorkIndices));
         static_assert(FinalizeWork::kDefaultComputePushSizeBytes ==
                       sizeof(SceneAbi::FinalizeWorkIndices));
+        static_assert(ClearMeshGroups::kDefaultComputePassSizeBytes == 0 &&
+                      ClearMeshGroups::kDefaultComputePushSizeBytes ==
+                          sizeof(SceneAbi::ClearMeshIndices));
+        static_assert(ExpandMeshGroups::kDefaultComputePassSizeBytes ==
+                          sizeof(SceneAbi::SceneViewConstants) &&
+                      ExpandMeshGroups::kDefaultComputePushSizeBytes ==
+                          sizeof(SceneAbi::ExpandMeshIndices));
+        static_assert(FinalizeMeshDraw::kDefaultComputePassSizeBytes ==
+                          sizeof(SceneAbi::SceneViewConstants) &&
+                      FinalizeMeshDraw::kDefaultComputePushSizeBytes ==
+                          sizeof(SceneAbi::FinalizeMeshIndices));
 
         struct Kernel
         {
@@ -195,6 +209,45 @@ namespace origo::render::detail
                               {1, 1, 1}}}}))
             {
                 return std::move(*error);
+            }
+            if (artifacts.mesh)
+            {
+                const auto& shaders = *artifacts.mesh;
+                auto& mesh = result.mesh.emplace();
+                if (auto error = load(
+                        {Program{shaders.clearGroups,
+                                 mesh.clearGroups,
+                                 {"Clear mesh groups",
+                                  {ClearMeshGroups::kProgramId, ClearMeshGroups::kLayoutSignature},
+                                  ClearMeshGroups::kDefaultVariantId,
+                                  0,
+                                  sizeof(SceneAbi::ClearMeshIndices),
+                                  kWorkGroup}},
+                         Program{
+                             shaders.expandGroups,
+                             mesh.expandGroups,
+                             {"Expand mesh groups",
+                              {ExpandMeshGroups::kProgramId, ExpandMeshGroups::kLayoutSignature},
+                              ExpandMeshGroups::kDefaultVariantId,
+                              sizeof(SceneAbi::SceneViewConstants),
+                              sizeof(SceneAbi::ExpandMeshIndices),
+                              kWorkGroup}},
+                         Program{
+                             shaders.finalizeDraw,
+                             mesh.finalizeDraw,
+                             {"Finalize mesh draw",
+                              {FinalizeMeshDraw::kProgramId, FinalizeMeshDraw::kLayoutSignature},
+                              FinalizeMeshDraw::kDefaultVariantId,
+                              sizeof(SceneAbi::SceneViewConstants),
+                              sizeof(SceneAbi::FinalizeMeshIndices),
+                              {1, 1, 1}}}}))
+                {
+                    return std::move(*error);
+                }
+                if (auto error = mesh.CreateRaster(device, shaders))
+                {
+                    return std::move(*error);
+                }
             }
             if (compact.detailed)
             {
