@@ -1,9 +1,9 @@
-#include "../OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 #include "../ViewerWork.h"
 #include "../SceneShaders.h"
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
-#include "../ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "../WindowCameraInput.h"
 #include "../WindowConditions.h"
 #include "../WindowDiagnostics.h"
@@ -3619,8 +3619,10 @@ namespace origo::viewer
             };
             const auto checkInput = [&](bool usable)
             {
+                auto expected = camera;
+                constexpr glm::vec2 delta{20, 10};
                 const auto before = view().worldToView;
-                core::Require(input.Move(camera, center + glm::vec2{20, 10}) == usable &&
+                core::Require(input.Move(camera, center + delta) == usable &&
                                   (view().worldToView != before) == usable,
                               "A skipped output left the wrong camera drag state");
                 input.EndDrag();
@@ -3628,6 +3630,21 @@ namespace origo::viewer
                 core::Require(input.Zoom(camera, center, 1) == usable &&
                                   (view().worldToView != moved) == usable,
                               "A skipped output left the wrong wheel mapping");
+                if (usable)
+                {
+                    expected.Orbit(delta);
+                    expected.Zoom(1);
+                    // Pan against the displayed box, not the smaller scene texture.
+                    core::Require(input.BeginDrag(platform::PointerButton::Middle, center) &&
+                                      input.Move(camera, center + delta) &&
+                                      input.Move(camera, center + delta),
+                                  "Cannot pan the displayed scene");
+                    input.EndDrag();
+                    expected.Pan(delta, target.height);
+                }
+                core::Require(
+                    view().worldToView == expected.GetView(boxed).worldToView,
+                    "Window input changed axes, used the wrong height or replayed a delta");
             };
             renderFrame();
             for (const auto status : {rhi::AcquireStatus::Timeout, rhi::AcquireStatus::NotReady})

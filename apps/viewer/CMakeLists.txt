@@ -50,11 +50,10 @@ endif()
 include("${viewerEngine}/cmake/Json.cmake")
 origo_enable_platform_process()
 
+add_subdirectory(shared)
 add_executable(origo-viewer Main.cpp)
 set_property(TARGET origo-viewer PROPERTY ORIGO_VIEWER_CHECKS "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 add_library(origo-viewer-runtime STATIC
-    Courtyard.cpp
-    CourtyardShot.h
     DetailedExport.cpp
     DetailedExport.h
     Run.cpp
@@ -64,22 +63,18 @@ add_library(origo-viewer-runtime STATIC
     OffscreenProfile.cpp
     OffscreenProfile.h
     OffscreenSubmission.h
-    OrbitCamera.cpp
-    OrbitCamera.h
     ViewerAdapters.h
     ViewerDiagnostics.cpp
     ViewerDiagnostics.h
     ViewerError.h
-    ViewerScene.cpp
-    ViewerScene.h
     ViewerWork.cpp
     ViewerWork.h
     SceneShaders.cpp
     SceneShaders.h
     ViewOptions.h
 )
-target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
-    origo::geometry nlohmann_json::nlohmann_json)
+target_link_libraries(origo-viewer-runtime PRIVATE origo::viewer_shared origo::platform_process
+    nlohmann_json::nlohmann_json)
 set(windowSources SceneEditor.cpp SceneEditor.h WindowHost.cpp WindowHost.h WindowCameraInput.h
     WindowConditions.h WindowDiagnostics.cpp WindowDiagnostics.h
     WindowOutput.cpp WindowOutput.h WindowSchedule.h WindowTiming.h)
@@ -162,8 +157,8 @@ origo_source_tree(origo-viewer .)
 # Copy from the producer. A newer module deployment can mask stale or replaced contents.
 get_target_property(sceneShaders origo::render ORIGO_SHADER_GENERATED_DIRECTORY)
 set(deployCommands)
-set(viewerScenePrograms ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
-    ClearCompactWork AppendWork FinalizeWork)
+get_property(viewerScenePrograms TARGET origo::viewer_shared PROPERTY ORIGO_SCENE_PROGRAMS)
+list(APPEND viewerScenePrograms ClearCompactWork AppendWork FinalizeWork)
 set(viewerDetailedPrograms ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork)
 set_target_properties(origo-viewer PROPERTIES ORIGO_SCENE_PROGRAMS "${viewerScenePrograms}"
     ORIGO_DETAILED_PROGRAMS "${viewerDetailedPrograms}")
@@ -219,13 +214,24 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME origo-viewer-command-output COMMAND "${Python3_EXECUTABLE}" -B -I -S
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_command_output.py" "$<TARGET_FILE:origo-viewer>")
     set_tests_properties(origo-viewer-command-output PROPERTIES LABELS "core;viewer" TIMEOUT 40)
+
+    add_executable(origo-viewer-shared-tests tests/SharedViewerTests.cpp)
+    target_link_libraries(origo-viewer-shared-tests PRIVATE origo::viewer_shared)
+    origo_set_msvc_options(origo-viewer-shared-tests)
+    origo_source_tree(origo-viewer-shared-tests .)
+    set_property(TARGET origo-viewer-shared-tests PROPERTY FOLDER "Tests/Viewer")
+    add_test(NAME origo-viewer-shared COMMAND origo-viewer-shared-tests)
+    set_tests_properties(origo-viewer-shared PROPERTIES LABELS "core;viewer" TIMEOUT 15)
+else()
+    origo_exclude_sources(tests/SharedViewerTests.cpp)
 endif()
 
 # Only the engine test suite owns the RHI fixtures and Render test programs.
 if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    set(viewerPython "${CMAKE_COMMAND}" -E env "PYTHONPATH=${viewerEngine}" "${Python3_EXECUTABLE}" -B)
     add_executable(origo-viewer-output-tests tests/OffscreenSubmissionTests.cpp
         tests/CheckOutputTimeout.cmake tests/check_command_output.py)
-    target_link_libraries(origo-viewer-output-tests PRIVATE origo::rendergraph
+    target_link_libraries(origo-viewer-output-tests PRIVATE origo::viewer_shared origo::rendergraph
         origo::viewer origo::render_session origo_rhi_test_support origo_rhi_result_test_support
         origo_render_cancellation_test_support
         nlohmann_json::nlohmann_json)
@@ -247,7 +253,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
     set_tests_properties(origo-viewer-offscreen-cancel-timeout PROPERTIES LABELS "extended;viewer" TIMEOUT 25)
 
     add_executable(origo-viewer-profile-tests tests/ProfileScenarios.cpp tests/run_cpu_profile.py)
-    target_link_libraries(origo-viewer-profile-tests PRIVATE origo::viewer origo::render_session
+    target_link_libraries(origo-viewer-profile-tests PRIVATE origo::viewer_shared origo::viewer origo::render_session
         nlohmann_json::nlohmann_json)
     target_compile_definitions(origo-viewer-profile-tests PRIVATE ${viewerProfilingDefinitions})
     if(TARGET origo::profiling AND ORIGO_ENABLE_PROFILING)
@@ -263,7 +269,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
     add_executable(origo-viewer-work-tests tests/CourtyardWorkTests.cpp
         tests/BindingInputs.cpp tests/BindingInputs.h tests/run_binding_inputs.py)
     target_compile_definitions(origo-viewer-work-tests PRIVATE ${viewerProfilingDefinitions})
-    target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer
+    target_link_libraries(origo-viewer-work-tests PRIVATE origo::viewer_shared origo::viewer
         origo_render_work_test_support origo_rhi_result_test_support nlohmann_json::nlohmann_json)
     if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE_IO)
         target_compile_definitions(origo-viewer-work-tests PRIVATE ORIGO_TEST_SNAPSHOT_IO=1)
@@ -289,7 +295,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
         origo_set_msvc_options(origo-measurement-reports)
         set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
         origo_source_tree(origo-measurement-reports .)
-        add_test(NAME origo-viewer-measurement-reports COMMAND "${Python3_EXECUTABLE}" -B
+        add_test(NAME origo-viewer-measurement-reports COMMAND ${viewerPython}
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_measurement_reports.py" "$<TARGET_FILE:origo-measurement-reports>")
         set_tests_properties(origo-viewer-measurement-reports PROPERTIES LABELS "core;viewer")
         add_custom_target(origo-viewer-measurement-tests
@@ -305,7 +311,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
     endif()
     function(origo_viewer_capture_test backend name)
         set(testName "origo-viewer-${name}-${backend}")
-        add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+        add_test(NAME ${testName} COMMAND ${viewerPython}
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_courtyard_capture.py"
             --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backend}" --offscreen-only ${ARGN})
         set_tests_properties(${testName} PROPERTIES LABELS "core;gpu;viewer"
@@ -321,7 +327,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
                 "$<SHELL_PATH:$<TARGET_FILE:origo-viewer-work-tests>>" "${backendName}"
                 "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders" "${testShaders}/SceneTestShaders")
             set(bindingTest "origo-viewer-binding-inputs-${backendName}")
-            add_test(NAME ${bindingTest} COMMAND "${Python3_EXECUTABLE}" -B
+            add_test(NAME ${bindingTest} COMMAND ${viewerPython}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_binding_inputs.py"
                 "$<TARGET_FILE:origo-viewer-work-tests>" "${backendName}"
                 "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
@@ -336,7 +342,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
             endif()
             if(TARGET origo-viewer-measurement-tests)
                 set(testName "origo-viewer-measurement-${backendName}")
-                add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+                add_test(NAME ${testName} COMMAND ${viewerPython}
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_measurement.py"
                     --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --limits)
                 set_tests_properties(${testName} PROPERTIES LABELS "extended;gpu;viewer"
@@ -347,7 +353,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
             if(NOT (TARGET origo::profiling AND ORIGO_ENABLE_PROFILING))
                 list(APPEND profileArgs --removed)
             endif()
-            add_test(NAME ${profileTest} COMMAND "${Python3_EXECUTABLE}" -B
+            add_test(NAME ${profileTest} COMMAND ${viewerPython}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_cpu_profile.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
                 --scenarios "$<TARGET_FILE:origo-viewer-profile-tests>" ${profileArgs})
@@ -355,12 +361,12 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
                 SKIP_RETURN_CODE 77 TIMEOUT 100)
 
             set(testName "origo-viewer-offscreen-${backendName}")
-            add_test(NAME ${testName} COMMAND "${Python3_EXECUTABLE}" -B
+            add_test(NAME ${testName} COMMAND ${viewerPython}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}")
             set_tests_properties(${testName} PROPERTIES LABELS "core;gpu;viewer" SKIP_RETURN_CODE 77 TIMEOUT 50)
             set(worldTestName "origo-viewer-world-${backendName}")
-            add_test(NAME ${worldTestName} COMMAND "${Python3_EXECUTABLE}" -B
+            add_test(NAME ${worldTestName} COMMAND ${viewerPython}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_offscreen_check.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}" --world)
             set_tests_properties(${worldTestName} PROPERTIES LABELS "core;gpu;viewer"
@@ -375,7 +381,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
             origo_viewer_capture_test(${backendName} detailed-deferred --geometry-work detailed:auto
                 --work-budget 3248 --work-poll-interval 2 --check-shot reverse-edited)
             set(invalidWorkTest "origo-viewer-invalid-courtyard-work-${backendName}")
-            add_test(NAME ${invalidWorkTest} COMMAND "${Python3_EXECUTABLE}" -B
+            add_test(NAME ${invalidWorkTest} COMMAND ${viewerPython}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_invalid_courtyard_work.py"
                 --viewer "$<TARGET_FILE:origo-viewer>" --backend "${backendName}"
                 --shaderc "${shaderc}")
@@ -405,7 +411,7 @@ if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND
         endif()
     endif()
     target_compile_definitions(origo-viewer-window-tests PRIVATE ${viewerProfilingDefinitions})
-    target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer origo::render_session
+    target_link_libraries(origo-viewer-window-tests PRIVATE origo::viewer_shared origo::viewer origo::render_session
         origo::window_submission origo::app_imgui origo_rhi_test_support nlohmann_json::nlohmann_json)
     if(TARGET origo::profiling AND ORIGO_ENABLE_PROFILING)
         target_sources(origo-viewer-window-tests PRIVATE tests/run_frame_pacing.py tests/test_frame_pacing.py

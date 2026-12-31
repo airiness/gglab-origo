@@ -1,7 +1,7 @@
 #include "WindowDiagnostics.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "WindowConditions.h"
 #include "WindowOutput.h"
 

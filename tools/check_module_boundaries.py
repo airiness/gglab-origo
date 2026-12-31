@@ -35,6 +35,7 @@ PRODUCTION_DEPENDENCIES = {
     "capture": {"core"},
     "math": {"core"},
     "geometry": {"math"},
+    "viewer_shared": {"core", "geometry", "render"},
     "foundry_window": {"core", "math", "geometry", "foundry_simulation", "app_entry",
                        "app_window", "app_pacing", "window_submission", "app", "imgui",
                        "render", "rhi", "rendergraph", "platform", "foundry_archive"},
@@ -67,6 +68,8 @@ PRODUCTION_DEPENDENCIES = {
 def layer(module, path):
     if path in WRITER_HEADERS:
         return "profiling_api"
+    if module.name == "viewer" and module / "shared" in path.parents:
+        return "viewer_shared"
     if module.name == "devtools" and path.stem == "ProfileInspection":
         return "profile_inspection"
     if module.name == "geometry-foundry" and (
@@ -143,6 +146,8 @@ def check_includes(root, files):
     private_names = defaultdict(list)
     for path, module in files.items():
         relative = path.relative_to(module)
+        if module.name == "viewer" and relative.parts[0] == "shared":
+            relative = relative.relative_to("shared")
         if module == Path("src/rhi") and relative.parts[:5] == ("win32", "include", "origo", "rhi", "win32"):
             platform_headers.add(path)
             relative = relative.relative_to("win32")

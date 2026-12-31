@@ -60,6 +60,64 @@ and add `-DORIGO_BUILD_VIEWER_WINDOW=OFF`. Keep Hub disabled. This build needs o
 the scene shaders and the selected backend. Supply an explicit action such as
 `--list-adapters` or [capture a fixed shot](#fixed-shots-and-offscreen-capture).
 
+### Use the courtyard in another host
+
+For a host that already adds Origo, add only the [shared target](shared/CMakeLists.txt).
+The following example uses absolute source paths, a host-provided shader compiler or
+`ORIGO_BUILD_SHADERC=ON`, and at least one graphics backend. Set backend and window
+options before the engine. Here the host only renders offscreen.
+
+```cmake
+set(BUILD_TESTING OFF)
+set(ORIGO_BUILD_VIEWER OFF)
+set(ORIGO_BUILD_HUB OFF)
+set(ORIGO_BUILD_FOUNDRY OFF)
+set(ORIGO_BUILD_FOUNDRY_WINDOW OFF)
+set(ORIGO_BUILD_GEOMETRY ON)
+set(ORIGO_BUILD_RENDER ON)
+set(ORIGO_BUILD_RENDERGRAPH ON)
+set(ORIGO_RHI_WINDOW NONE)
+add_subdirectory("${ORIGO_SOURCE_DIR}" engine EXCLUDE_FROM_ALL)
+add_subdirectory("${VIEWER_SOURCE_DIR}/shared" courtyard EXCLUDE_FROM_ALL)
+add_executable(host Main.cpp)
+target_link_libraries(host PRIVATE origo::viewer_shared)
+origo_deploy_scene_raster(host)
+if(ORIGO_ENABLE_D3D12)
+    origo_deploy_agility_sdk(host)
+endif()
+```
+
+The host chooses the launch directory, reads the six direct raster programs in
+`ORIGO_SCENE_PROGRAMS` order from `origo::viewer_shared` and creates its own session.
+The [raster deployment helper](../../src/app/tests/README.md) generates
+`SceneRasterPrograms.h` and places the files under `SceneShaders/` beside the executable.
+The Windows Viewer also deploys its Work programs and, for a window, ImGui.
+
+```cpp
+#include <origo/viewer/OrbitCamera.h>
+#include <origo/viewer/ViewerScene.h>
+
+using namespace origo::viewer;
+const auto shot = CourtyardShot::Overview;
+auto scene = ViewerScene::CreateCourtyardForShot(shot);
+auto camera = OrbitCamera::ForCourtyardShot(shot);
+const auto request = scene.MakeViewRequest(camera, kCourtyardShotExtent);
+```
+
+Keep the scene alive for the session. The host handles raw events, timing, device,
+submission and presentation. After excluding UI input, apply each operation once.
+`Orbit` takes horizontal and vertical pixel deltas. `Pan` takes the same units and
+the height of the displayed image. `Zoom` takes signed steps. `Reset` restores
+the initial pose, including any target offset. The fixed Overview centers the
+courtyard. Only the interactive Windows host requests space for the property panel.
+
+Use `SetAnimationTime` for deterministic sampling or `AdvanceAnimation` with elapsed
+seconds while playing. Reset the time and drag baselines on interruption.
+`MakeViewRequest` takes the scene extent and leaves the camera and animation unchanged.
+Attach optional observations to the returned request. Retry pending work with its
+original inputs and settle any acquired image before reuse. Redrawing after an
+output failure must not apply the same edit or camera operation again.
+
 ## Camera and scene controls
 
 | Action | Control |

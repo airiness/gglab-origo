@@ -1,8 +1,9 @@
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
-#include "ViewerError.h"
+#include "SceneResult.h"
 
 #include <origo/core/Require.h>
+#include <origo/viewer/OrbitCamera.h>
 
 #include <glm/ext/matrix_transform.hpp>
 
@@ -36,6 +37,18 @@ namespace origo::viewer
     {
     }
 
+    render::SceneViewRequest ViewerScene::MakeViewRequest(const OrbitCamera& camera,
+                                                          rhi::Extent2D extent,
+                                                          bool directionalLight) const
+    {
+        render::SceneViewRequest request{.view = camera.GetView(extent)};
+        if (directionalLight && !IsFixture())
+        {
+            request.view.directionalLight = kCourtyardLight;
+        }
+        return request;
+    }
+
     ViewerScene ViewerScene::CreateProbeFixture()
     {
         return CreateFixture(false);
@@ -48,22 +61,22 @@ namespace origo::viewer
 
     ViewerScene ViewerScene::CreateFixture(bool withGeometry)
     {
-        auto scene = Take(render::RenderScene::Create({2, 1, 2, kFixtureMapCapacity}));
-        const auto red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
-        const auto green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
+        auto scene = TakeScene(render::RenderScene::Create({2, 1, 2, kFixtureMapCapacity}));
+        const auto red = TakeScene(scene.CreateMaterial({{1, 0, 0, 1}}));
+        const auto green = TakeScene(scene.CreateMaterial({{0, 1, 0, 1}}));
         const std::array sections{render::GeometrySection{0, 1, red},
                                   render::GeometrySection{1, 1, green}};
         constexpr std::array<glm::vec3, 4> positions{
             {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}}};
         constexpr std::array<uint32_t, 6> indices{0, 1, 2, 0, 2, 3};
         const auto geometry =
-            withGeometry ? Take(scene.CreateGeometry({4, 2, {-1, -1, 0}, {1, 1, 0}, sections},
-                                                     {positions, indices}))
-                         : Take(scene.CreateGeometry({4, 2, {0, 0, 0}, {1, 1, 0}, sections}));
+            withGeometry ? TakeScene(scene.CreateGeometry({4, 2, {-1, -1, 0}, {1, 1, 0}, sections},
+                                                          {positions, indices}))
+                         : TakeScene(scene.CreateGeometry({4, 2, {0, 0, 0}, {1, 1, 0}, sections}));
         const auto left = Translate({-2, 0, 0});
         const auto right = Translate({2, 0, 0});
-        const auto leftId = Take(scene.CreateInstance({geometry, left}));
-        const auto rightId = Take(scene.CreateInstance({geometry, right}));
+        const auto leftId = TakeScene(scene.CreateInstance({geometry, left}));
+        const auto rightId = TakeScene(scene.CreateInstance({geometry, right}));
         return {"First World fixture",
                 std::move(scene),
                 {SceneInstance{leftId, geometry, "left", "Left", left, true, {{}, {}}},

@@ -103,8 +103,9 @@ if(ORIGO_BUILD_VIEWER_WINDOW)
         endif()
     endif()
 endif()
-origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_render_session
-    origo_platform_process origo_geometry nlohmann_json nlohmann_json::nlohmann_json
+origo_check_links(origo-viewer-shared PUBLIC origo_render_session PRIVATE origo_geometry)
+origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo-viewer-shared
+    origo_platform_process nlohmann_json nlohmann_json::nlohmann_json
     ${viewerOptionalLinks})
 set(hubFoundry)
 if(ORIGO_BUILD_FOUNDRY_WINDOW)

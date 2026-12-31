@@ -7,7 +7,7 @@
 #include "ViewerAdapters.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "ViewOptions.h"
 #if ORIGO_VIEWER_WINDOW
 #include "WindowHost.h"

@@ -80,7 +80,15 @@ Run from the same PowerShell session after a successful configuration.
 }
 ```
 
-The command-output check also runs in an offscreen build. Window builds add
+The command-output and shared checks also run in an offscreen build.
+`origo-viewer-shared` links only the shared application target. It verifies the nine
+placements, centered Overview, reverse pose, orbit direction, both pitch limits,
+pan at a different display height, zoom, redraw and reset without creating a device.
+The engine's `origo-viewer-window-settlement` check also compares window input with
+the resolved operations after skipped acquires and a rebuild. The engine's Viewer
+test drivers use the engine selected at configure time for their Python imports.
+
+Window builds add
 argument checks. With in-process Capture they also test the evidence index and
 live pipe. Run `ctest --test-dir $build -C Develop -R wheel-input --no-tests=error`
 separately on an available interactive Windows desktop. Keep the engine build

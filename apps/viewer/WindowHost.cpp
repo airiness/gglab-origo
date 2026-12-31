@@ -1,10 +1,10 @@
 #include "WindowHost.h"
 
-#include "OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 #include "SceneEditor.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "WindowCameraInput.h"
 #include "WindowConditions.h"
 #include "WindowDiagnostics.h"
@@ -45,6 +45,8 @@ namespace origo::viewer
         using Clock = std::chrono::steady_clock;
         using Json = nlohmann::json;
         constexpr platform::ClientExtent kInitialExtent{1000, 780};
+        // Leave space beside the courtyard for the interactive property panel.
+        constexpr glm::vec3 kPanelTargetOffset{-4.0f, 0, 0};
         constexpr auto kShutdownBudget = std::chrono::seconds(5);
         constexpr auto kShutdownPollInterval = std::chrono::milliseconds(5);
 
@@ -136,7 +138,8 @@ namespace origo::viewer
                   m_Ui(m_Shot ? nullptr : std::make_unique<app::ImGuiSession>(device, imgui)),
                   m_Scene(CreateWindowScene(options)),
                   m_Camera(options.shot        ? OrbitCamera::ForCourtyardShot(*options.shot)
-                           : options.courtyard ? OrbitCamera::ForCourtyard()
+                           : options.courtyard ? OrbitCamera::ForCourtyardShot(
+                                                     CourtyardShot::Overview, kPanelTargetOffset)
                                                : OrbitCamera{}),
                   m_Editor(m_Scene, m_Diagnostics),
                   m_Session(Take(render::SceneSession::Create(device, m_Scene.GetScene(), shaders,
@@ -657,12 +660,14 @@ namespace origo::viewer
                 const bool inspect = m_Inspect && !locked;
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
-                auto view = m_Camera.GetView(sceneExtent);
-                if (m_DirectionalLight)
+                auto sceneRequest =
+                    m_Scene.MakeViewRequest(m_Camera, sceneExtent, m_DirectionalLight);
+                const auto& view = sceneRequest.view;
+                auto& request = sceneRequest.geometryWork;
+                if (m_WorkEnabled)
                 {
-                    view.directionalLight = kCourtyardLight;
+                    request = m_Work;
                 }
-                auto request = m_WorkEnabled ? m_Work : std::nullopt;
 #if ORIGO_VIEWER_CAPTURE
                 const bool captureGraphs = m_Investigation && m_Investigation->BeginGraphs(locked);
                 recordScene |= captureGraphs;
@@ -727,19 +732,15 @@ namespace origo::viewer
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->SceneScope());
 #endif
-                    return m_Session->SubmitView(
-                        {
-                            .view = view,
-                            .probes = probes,
-                            .includeGraphDiagnostics = inspect || recordScene || projectCommands,
-                            .geometryWork = request,
+                    sceneRequest.probes = probes;
+                    sceneRequest.includeGraphDiagnostics =
+                        inspect || recordScene || projectCommands;
 #if ORIGO_VIEWER_CAPTURE
-                            .workCapture = resource,
-                            .bindingInputs = binding,
-                            .allowStatisticsFallback = upgraded,
+                    sceneRequest.workCapture = resource;
+                    sceneRequest.bindingInputs = binding;
+                    sceneRequest.allowStatisticsFallback = upgraded;
 #endif
-                        },
-                        execution);
+                    return m_Session->SubmitView(sceneRequest, execution);
                 }();
                 if (const auto* error = std::get_if<render::SceneSessionError>(&result))
                 {

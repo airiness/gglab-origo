@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shared/SceneResult.h"
+
 #include <origo/render/SceneSession.h>
 #include <origo/rhi/RhiError.h>
 
@@ -11,18 +13,6 @@
 
 namespace origo::viewer
 {
-    inline std::string FormatError(const render::SceneError& error)
-    {
-        auto text = std::format("{}: {} (scene error {})", error.operation, error.field,
-                                static_cast<int>(error.kind));
-        if (const auto* instance = std::get_if<render::InstanceId>(&error.object))
-        {
-            text += std::format(" [instance {}:{}:{}]", instance->GetSceneId(), instance->GetSlot(),
-                                instance->GetGeneration());
-        }
-        return text;
-    }
-
     inline void CheckObservations(const render::ScenePublishReceipt& receipt)
     {
         if (receipt.observationDiagnostic)

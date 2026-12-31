@@ -1,11 +1,11 @@
 #include "../OffscreenCheck.h"
 #include "../OffscreenReceipts.h"
 #include "../OffscreenSubmission.h"
-#include "../OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 #include "../SceneShaders.h"
 #include "../ViewerAdapters.h"
 #include "../ViewerError.h"
-#include "../ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
 #include <origo/core/Require.h>
 #include <origo/render/test/SceneCancellation.h>

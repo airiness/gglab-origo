@@ -1,7 +1,7 @@
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
-#include "CourtyardShot.h"
-#include "ViewerError.h"
+#include <origo/viewer/CourtyardShot.h>
+#include "SceneResult.h"
 
 #include <origo/core/Require.h>
 #include <origo/geometry/ProceduralGeometry.h>
@@ -37,7 +37,7 @@ namespace origo::viewer
             const render::GeometryDesc desc{static_cast<uint32_t>(mesh->positions.size()),
                                             static_cast<uint32_t>(mesh->triangleIndices.size() / 3),
                                             mesh->boundsMin, mesh->boundsMax, sections};
-            return {Take(scene.CreateGeometry(
+            return {TakeScene(scene.CreateGeometry(
                         desc, {mesh->positions, mesh->triangleIndices, mesh->normals})),
                     sections.size()};
         }
@@ -74,13 +74,13 @@ namespace origo::viewer
     {
         constexpr uint32_t kMeshes = 5;
         constexpr uint32_t kMaterials = 8;
-        auto scene = Take(render::RenderScene::Create(
+        auto scene = TakeScene(render::RenderScene::Create(
             {kCourtyardInstances, kMeshes, kMaterials, kCourtyardMapCapacity}));
         std::vector<SceneMaterial> materials;
         materials.reserve(kMaterials);
         const auto addMaterial = [&](const char* label, glm::vec3 color)
         {
-            const auto id = Take(scene.CreateMaterial({glm::vec4(color, 1)}));
+            const auto id = TakeScene(scene.CreateMaterial({glm::vec4(color, 1)}));
             materials.push_back({id, label});
             return id;
         };
@@ -108,7 +108,8 @@ namespace origo::viewer
         {
             const auto overrides = accent ? std::span<const render::MaterialOverride>(&*accent, 1)
                                           : std::span<const render::MaterialOverride>{};
-            const auto id = Take(scene.CreateInstance({mesh.geometry, transform, true, overrides}));
+            const auto id =
+                TakeScene(scene.CreateInstance({mesh.geometry, transform, true, overrides}));
             auto& instance = instances.emplace_back(
                 SceneInstance{id, mesh.geometry, name, label, transform, true,
                               std::vector<std::optional<render::MaterialId>>(mesh.sectionCount)});

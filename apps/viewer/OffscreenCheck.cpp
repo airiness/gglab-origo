@@ -8,10 +8,10 @@
 #include "ProfileExport.h"
 #include "ViewerProfile.h"
 #endif
-#include "OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
 #include <origo/core/Fnv1a.h>
 #include <origo/core/Require.h>
@@ -1369,8 +1369,11 @@ namespace origo::viewer
     {
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
-        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
-        view.directionalLight = kCourtyardLight;
+        auto request =
+            scene.MakeViewRequest(OrbitCamera::ForCourtyardShot(shot), kCourtyardShotExtent);
+        request.includeGraphDiagnostics = true;
+        request.geometryWork = options.request;
+        const auto& view = request.view;
         std::vector<std::byte> reference;
         auto& queue = device.GetGraphicsQueue();
         WorkHistory history(queue, true, CheckCourtyardWork, detailed);
@@ -1381,11 +1384,8 @@ namespace origo::viewer
                 uint64_t revision = 0;
                 for (const bool repeat : {false, true})
                 {
-                    auto frame = SubmitOffscreenView(session, queue,
-                                                     {.view = view,
-                                                      .includeGraphDiagnostics = true,
-                                                      .geometryWork = options.request},
-                                                     &history, receipts, repeat ? 2 : 1);
+                    auto frame = SubmitOffscreenView(session, queue, request, &history, receipts,
+                                                     repeat ? 2 : 1);
                     auto* work = history.Track(frame, view, options.request);
                     const auto& receipt = frame.publication;
                     const auto* diagnostics =
@@ -1488,9 +1488,9 @@ namespace origo::viewer
     {
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
         const auto extent = benchmark.extent;
-        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(extent);
-        view.directionalLight = kCourtyardLight;
-        const render::SceneViewRequest request{.view = view, .geometryWork = options.request};
+        auto request = scene.MakeViewRequest(OrbitCamera::ForCourtyardShot(shot), extent);
+        request.geometryWork = options.request;
+        const auto& view = request.view;
         const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
                                     rhi::TextureUsage::ColorAttachment, "Offscreen output"};
         OutputSlot slots[]{{Take(device.CreateTexture(desc))}, {Take(device.CreateTexture(desc))}};

@@ -1,4 +1,4 @@
-#include "OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 
 #include <glm/ext/matrix_transform.hpp>
 
@@ -14,17 +14,9 @@ namespace origo::viewer
         constexpr float kMaxPitchRadians = glm::radians(85.0f);
     }
 
-    OrbitCamera OrbitCamera::ForCourtyard()
+    OrbitCamera OrbitCamera::ForCourtyardShot(CourtyardShot shot, glm::vec3 targetOffset)
     {
-        // Offset the optical center so the courtyard is visible beside the property panel.
-        return OrbitCamera(Pose{{-4.0f, 0.6f, 0.0f}, 0.35f, 0.53f, 17.0f});
-    }
-
-    OrbitCamera OrbitCamera::ForCourtyardShot(CourtyardShot shot)
-    {
-        // The full client image is scene color, so center the courtyard instead of leaving room
-        // for the interactive property panel.
-        const glm::vec3 center{0, 0.6f, 0};
+        const glm::vec3 center = glm::vec3{0, 0.6f, 0} + targetOffset;
         return shot == CourtyardShot::Overview ? OrbitCamera(Pose{center, 0.35f, 0.53f, 17.0f})
                                                : OrbitCamera(Pose{center, -0.95f, 0.68f, 18.5f});
     }
@@ -51,9 +43,9 @@ namespace origo::viewer
         m_Pose.target += (-right * deltaPixels.x + up * deltaPixels.y) * metersPerPixel;
     }
 
-    void OrbitCamera::Zoom(float detents)
+    void OrbitCamera::Zoom(float steps)
     {
-        m_Pose.distance = std::clamp(m_Pose.distance * std::exp(-0.15f * detents), 1.0f, 100.0f);
+        m_Pose.distance = std::clamp(m_Pose.distance * std::exp(-0.15f * steps), 1.0f, 100.0f);
     }
 
     render::SceneViewDesc OrbitCamera::GetView(rhi::Extent2D extent) const

@@ -59,6 +59,13 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_graph_profile", "origo::capture", False),
             ("origo_measurement_report", "origo::rendergraph", False),
             ("origo_app_pacing", "$<LINK_ONLY:origo::profiling>", False),
+            ("origo-viewer-shared", "origo_render_session", True),
+            ("origo-viewer-shared", "$<LINK_ONLY:origo_geometry>", True),
+            ("origo-viewer-shared", "origo_geometry", False),
+            ("origo-viewer-shared", "$<LINK_ONLY:origo_app_entry>", False),
+            ("origo-viewer-shared", "$<LINK_ONLY:origo_profiler_panel>", False),
+            ("origo-viewer-shared", "$<LINK_ONLY:origo-viewer-runtime>", False),
+            ("origo-viewer-runtime", "$<LINK_ONLY:origo-viewer-shared>", True),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_profiler_panel>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_capture_io>", False),
             ("origo-viewer-runtime", "$<LINK_ONLY:origo_rhi_test_support>", False),
@@ -85,6 +92,7 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "add_library(origo-foundry-replay INTERFACE)\n"
                 "add_library(origo-app-entry-tests INTERFACE)\n"
                 "add_library(origo-render-geometry-tests INTERFACE)\n"
+                "add_library(origo-viewer-shared INTERFACE)\n"
                 "add_library(origo-viewer-runtime INTERFACE)\n"
                 "add_library(origo-hub-launch INTERFACE)\n"
                 "add_library(origo-hub INTERFACE)\n"
@@ -194,6 +202,7 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("apps/geometry-foundry/Offscreen.h", "origo/rhi/Device.h", None),
             ("apps/geometry-foundry/Archive.cpp", "origo/app/GraphCapture.h", None),
             ("apps/geometry-foundry/Offscreen.h", "origo/app/Window.h", "foundry_offscreen -> app_window"),
+            ("apps/viewer/shared/OrbitCamera.cpp", "imgui.h", "viewer_shared -> imgui"),
             ("apps/geometry-foundry/Output.cpp", "imgui.h", "foundry_offscreen -> imgui"),
             ("apps/geometry-foundry/World.cpp", "origo/geometry/ProceduralGeometry.h",
              "foundry_simulation -> geometry"),
@@ -338,6 +347,13 @@ class TestHeaderBoundaries(unittest.TestCase):
         private_test = rhi / "tests/bindless/DrawProbeSupport.h"
         public = rhi / "include/origo/rhi/Device.h"
         cases = (
+            (viewer, "shared/Courtyard.cpp", "../ViewerHost.h",
+             "forbidden dependency viewer_shared -> viewer"),
+            (viewer, "shared/Courtyard.cpp", "origo/viewer/Run.h",
+             "forbidden dependency viewer_shared -> viewer"),
+            (viewer, "shared/include/origo/viewer/Camera.h", "origo/viewer/Shot.h", None),
+            (viewer, "shared/include/origo/viewer/Camera.h", "origo/rhi/Device.h",
+             "forbidden dependency viewer_shared -> rhi"),
             (viewer, "WindowHost.cpp", "origo/geometry-foundry/Run.h",
              "forbidden dependency viewer -> foundry_window"),
             (Path("apps/hub"), "Launch.cpp", "origo/geometry-foundry/Run.h", None),
@@ -379,6 +395,8 @@ class TestHeaderBoundaries(unittest.TestCase):
             root = Path(directory)
             targets = dict.fromkeys((test_device, shader_abi, private_test, public), rhi)
             targets[viewer / "ViewerHost.h"] = viewer
+            targets[viewer / "include/origo/viewer/Run.h"] = viewer
+            targets[viewer / "shared/include/origo/viewer/Shot.h"] = viewer
             for header in ("include/origo/geometry-foundry/Run.h", "window/Storm.h", "World.h", "Offscreen.h", "Output.h", "Submission.h"):
                 targets[foundry / header] = foundry
             targets[graph / "ExecutionImpl.h"] = graph

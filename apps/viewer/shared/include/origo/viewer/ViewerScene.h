@@ -13,6 +13,7 @@ namespace origo::viewer
     inline constexpr uint32_t kCourtyardMapCapacity = 25;
     inline constexpr uint32_t kCourtyardInstances = 9;
 
+    class OrbitCamera;
     enum class CourtyardShot;
 
     namespace tests
@@ -53,6 +54,12 @@ namespace origo::viewer
         static ViewerScene CreateRasterFixture();
         static ViewerScene CreateCourtyard(double animationTime = 0);
         static ViewerScene CreateCourtyardForShot(CourtyardShot shot);
+
+        // Snapshot the current view without advancing input, animation or scene state.
+        // The host can attach observations and owns submission and output settlement.
+        [[nodiscard]] render::SceneViewRequest MakeViewRequest(const OrbitCamera& camera,
+                                                               rhi::Extent2D extent,
+                                                               bool directionalLight = true) const;
 
         [[nodiscard]] const char* GetName() const { return m_Name; }
         [[nodiscard]] bool IsFixture() const { return m_Fixture.has_value(); }
