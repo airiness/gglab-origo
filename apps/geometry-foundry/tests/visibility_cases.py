@@ -294,6 +294,30 @@ def expansion():
            lambda w: w.update(commands=[[0, 1, 1]]), lambda w: check_cubes(w, [0, 1], 0))
 
 
+def sparse_dispatch():
+    # Only the last slot contributes one section, one triangle and one group.
+    def last(slots, compute_x, capacity=1):
+        sizes = ((),)*(slots-1) + ((1,),)
+        passing = [slots-1]
+        work = make_work(sizes, passing, capacity)
+        prefix = verify_work(sizes, passing, capacity, work, maps=1, budget=1,
+                             limited=not capacity, compute_x=compute_x)
+        expect(prefix, [[slots-1, 0, 1, 1]] if capacity else [], "last slot")
+
+    # With X limited to one group both clears fit throughout. Only Append crosses the limit.
+    last(64, 1)
+    error = "instance dispatch needs 2 groups, limit 1"
+    reject("sparse slots", error, lambda: last(65, 1), lambda: last(64, 1))
+    last(65, 2)
+    reject("zero capacity scan", error, lambda: last(65, 1, 0), lambda: last(64, 1, 0))
+    # Cross each clear limit independently while the slot scan still fits.
+    clear = "clear dispatch needs 2 groups, limit 1"
+    reject("list clear", clear, lambda: preflight(65, 65, 1, 1, 1, instances=1, compute_x=1),
+           lambda: preflight(64, 65, 1, 1, 1, instances=1, compute_x=1))
+    reject("device clear", clear, lambda: preflight(1, 1, 1, 65, 65, instances=1, compute_x=1),
+           lambda: preflight(1, 1, 1, 64, 64, instances=1, compute_x=1))
+
+
 def limits():
     for count, dims in ((0, [0, 1, 1]), (1, [1, 1, 1]), (ROW-1, [ROW-1, 1, 1]),
                         (ROW, [ROW, 1, 1]), (ROW+1, [ROW, 2, 1]), (MAX_GROUPS, [ROW, 128, 1])):
@@ -304,25 +328,26 @@ def limits():
     check(struct.pack("<3I", *grid(ROW+1)).hex() == "008000000200000001000000", "argument bytes")
     end = THREADS*MAX_DISPATCH
     for name, error, invalid, valid in (
-        ("list bytes", "list byte range", lambda: preflight(12, 12, 12, 12, 12, view_bytes=191),
-         lambda: preflight(12, 12, 12, 12, 12, view_bytes=192)),
-        ("table bytes", "group byte range", lambda: preflight(7, 7, 7, 66, 66, view_bytes=1055),
-         lambda: preflight(7, 7, 7, 66, 66, view_bytes=1056)),
+        ("instance maximum", "instance dispatch",
+         lambda: preflight(1, 1, 1, 1, 1, instances=end+1, compute_x=MAX_DISPATCH+1),
+         lambda: preflight(1, 1, 1, 1, 1, instances=end, compute_x=MAX_DISPATCH+1)),
+        ("list bytes", "list byte range", lambda: preflight(12, 12, 12, 12, 12, instances=1, view_bytes=191),
+         lambda: preflight(12, 12, 12, 12, 12, instances=1, view_bytes=192)),
+        ("table bytes", "group byte range", lambda: preflight(7, 7, 7, 66, 66, instances=1, view_bytes=1055),
+         lambda: preflight(7, 7, 7, 66, 66, instances=1, view_bytes=1056)),
         ("mesh maximum", "mesh record limit", lambda: grid(MAX_GROUPS+1), lambda: grid(MAX_GROUPS)),
-        ("clear maximum", "clear dispatch", lambda: preflight(1, 1, 1, end+1, end+1),
-         lambda: preflight(1, 1, 1, end, end)),
-        ("padded maximum", "padded mesh grid", lambda: preflight(1, 1, 1, ROW+1, ROW+1, total=ROW+1),
-         lambda: preflight(1, 1, 1, ROW+1, ROW+1, total=2*ROW)),
-        ("device clear", "clear dispatch", lambda: preflight(1, 1, 1, 65, 65, compute_x=1),
-         lambda: preflight(1, 1, 1, 64, 64, compute_x=1)),
-        ("axis", "mesh axis", lambda: preflight(1, 1, 1, ROW+1, ROW+1, axes=(ROW, 1, 1)),
-         lambda: preflight(1, 1, 1, ROW+1, ROW+1, axes=(ROW, 2, 1))),
-        ("product", "incomplete product", lambda: preflight(6, 12, 12, 12, 12),
-         lambda: preflight(12, 12, 12, 12, 12)),
-        ("over capacity", "capacity exceeds", lambda: preflight(13, 12, 12, 12, 12),
-         lambda: preflight(12, 12, 12, 12, 12)),
-        ("uint overflow", "unsigned", lambda: preflight(1 << 32, 12, 12, 12, 12),
-         lambda: preflight(12, 12, 12, 12, 12)),
+        ("clear maximum", "clear dispatch", lambda: preflight(1, 1, 1, end+1, end+1, instances=1),
+         lambda: preflight(1, 1, 1, end, end, instances=1)),
+        ("padded maximum", "padded mesh grid", lambda: preflight(1, 1, 1, ROW+1, ROW+1, instances=1, total=ROW+1),
+         lambda: preflight(1, 1, 1, ROW+1, ROW+1, instances=1, total=2*ROW)),
+        ("axis", "mesh axis", lambda: preflight(1, 1, 1, ROW+1, ROW+1, instances=1, axes=(ROW, 1, 1)),
+         lambda: preflight(1, 1, 1, ROW+1, ROW+1, instances=1, axes=(ROW, 2, 1))),
+        ("product", "incomplete product", lambda: preflight(6, 12, 12, 12, 12, instances=1),
+         lambda: preflight(12, 12, 12, 12, 12, instances=1)),
+        ("over capacity", "capacity exceeds", lambda: preflight(13, 12, 12, 12, 12, instances=1),
+         lambda: preflight(12, 12, 12, 12, 12, instances=1)),
+        ("uint overflow", "unsigned", lambda: preflight(1 << 32, 12, 12, 12, 12, instances=1),
+         lambda: preflight(12, 12, 12, 12, 12, instances=1)),
     ):
         reject(name, error, invalid, valid)
 
@@ -403,6 +428,7 @@ if __name__ == "__main__":
     results = dict(simulated=fixed_views(views), right=discriminating_pair(views))
     reordered(views)
     expansion()
+    sparse_dispatch()
     limits()
     encoding()
     if args.runs:

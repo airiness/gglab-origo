@@ -453,14 +453,20 @@ bytes. The checks follow each code through the group, item, section and
 standard triangle, including reordered groups and same-color face changes.
 The two-cube case uses first-generation bindings, no near-plane crossings
 and a fixed unlit palette. Grid and storage checks model a 16-triangle group,
-32,768 groups per row and a 64-thread linear clear.
+32,768 groups per row and 64-thread linear dispatches. Check the instance
+scan separately from list and group-table clears. With only the last slot
+active and a one-group X limit, 64 slots fit and 65 fail even when each
+clear covers just one entry. A zero-capacity list still requires the scan
+to count demand. These are CPU limit checks for the uninstrumented model.
 
 `--right-cut` checks a tightly packed, top-left, linear RGBA8 image of the
 `right` recipe with culling on and capacity 2. Use the resolved scene before
 any optional color processing. The mask excludes centers less than 1/16
 pixel from any projected edge of B. Of 4,073 stable pixels, 31 change color
 and 29 switch faces without changing color. Passing the full Direct image
-must fail at (40,32). The image alone cannot prove the identity at (38,32).
+must exit 1 with the final diagnostic
+`ValueError: pixel 40,32 expected 0000ffff got ff0000ff`. Require exit 0
+on the correct limited image. The image alone cannot prove the identity at (38,32).
 The `left` control has identical full and limited colors.
 
 The JSON separates simulated results, optional Direct inputs and expected

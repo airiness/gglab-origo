@@ -28,24 +28,35 @@ def grid(count):
     return [min(count, ROW), max(1, (count + ROW-1)//ROW), 1]
 
 
-def preflight(capacity, maps, sections, upper, budget, *, limited=False,
+def check_dispatch(entries, compute_x, operation):
+    groups = (entries + THREADS-1)//THREADS
+    limit = min(MAX_DISPATCH, uint(compute_x, "compute X"))
+    check(groups <= limit, f"{operation} dispatch needs {groups} groups, limit {limit}")
+
+
+def preflight(capacity, maps, sections, upper, budget, *, instances, limited=False,
               compute_x=MAX_DISPATCH, axes=(MAX_DISPATCH, MAX_DISPATCH, MAX_DISPATCH),
               total=MAX_GROUPS, view_bytes=0xffffffff):
-    """Model a one-dimensional clear and the worst padded mesh dispatch without allocating."""
+    """Check the slot scan, linear clears and worst padded mesh dispatch without allocating."""
     check(uint(capacity, "capacity") <= uint(maps, "maps"), "capacity exceeds maps")
     check(uint(sections, "sections") <= maps, "sections exceed maps")
     check(limited or capacity >= sections, "incomplete product request")
     check(uint(upper, "upper") >= sections and bool(upper) == bool(sections), "group bound")
     # One four-word item is reserved even when the list has no logical slots.
     check(max(1, capacity)*16 <= view_bytes, "list byte range")
-    if not sections or not capacity:
+    if not sections:
+        return False
+    # Append scans the entire slot range even when every reservation will overflow.
+    check(uint(instances, "instance slots") > 0, "no slots for candidates")
+    check_dispatch(instances, compute_x, "instance")
+    if not capacity:
         return False
     check(uint(budget, "budget") >= upper, "group budget")
     maximum = grid(upper)
     check(upper*16 <= view_bytes, "group byte range")
     check(len(axes) == 3 and all(n <= limit for n, limit in zip(maximum, axes)), "mesh axis")
     check(math.prod(maximum) <= total, "padded mesh grid")
-    check(max(capacity, upper) <= THREADS * min(MAX_DISPATCH, compute_x), "clear dispatch")
+    check_dispatch(max(capacity, upper), compute_x, "clear")
     return True
 
 
@@ -73,11 +84,12 @@ def verify_groups(lengths, table, count, upper):
     expect(table[count:], [EMPTY_ITEM]*(upper-count), "group tail")
 
 
-def verify_work(sizes, passing, capacity, work, *, maps, budget, limited=False):
+def verify_work(sizes, passing, capacity, work, *, maps, budget, limited=False, compute_x=MAX_DISPATCH):
     """sizes lists triangle counts by instance slot and local section. Disabled slots are empty."""
     upper = sum(group_count(n) for sections in sizes for n in sections)
     candidates = sum(map(len, sizes))
-    draw = preflight(capacity, maps, candidates, upper, budget, limited=limited)
+    draw = preflight(capacity, maps, candidates, upper, budget, instances=len(sizes),
+                     limited=limited, compute_x=compute_x)
     lengths = tuple(len(row) if slot in passing else 0 for slot, row in enumerate(sizes))
     demand = sum(lengths)
     effective = min(capacity, demand)
