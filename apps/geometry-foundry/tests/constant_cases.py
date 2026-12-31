@@ -62,6 +62,12 @@ class Evidence(unittest.TestCase):
                    dict(sequence=2), dict(output=2), dict(poll=2, deliveries=2),
                    dict(work=1, after=2), dict(work=2, after=2)]
         stream(records, 2, 1)
+        for i, tag in enumerate(("sequence", "work", "reclaimed", "output", "linked", "bookmark",
+                                 "firstView", "poll")):
+            mixed = deepcopy(records)
+            mixed[i][tag] = 1
+            with self.assertRaisesRegex(ValueError, "one journal event tag"):
+                stream(mixed, 2, 1)
         for changed in (records[:3]+[dict(poll=1, deliveries=0)]+records[3:],
                         records[:-1], records+[records[-1]], records[:-1]+[dict(work=2, after=1)]):
             with self.assertRaises(ValueError):

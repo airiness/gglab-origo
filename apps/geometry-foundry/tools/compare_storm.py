@@ -101,7 +101,7 @@ def selected(view):
     return None
 
 
-def read(directory):
+def read(directory, *, hidden=False):
     text = (directory / "recording.txt").read_text(encoding="utf-8")
     header, *events = text.splitlines()
     version, _, capacity, _, _, end, count = header.split()
@@ -122,6 +122,10 @@ def read(directory):
     rows = (directory / "journal.jsonl").read_text(encoding="utf-8").splitlines()
     meta, *records, close = map(json.loads, rows)
     require(meta["capacity"] == int(capacity) and meta["run"], "Start")
+    require(meta.get("hideControls", False) is hidden, "Unexpected controls setting")
+    if hidden:
+        require(meta.get("mode") in ("perTick", "scheduled") and
+                not {"pressure", "frustum", "study"}.intersection(meta), "Expected a Storm replay")
     if "pressure" in meta or "frustum" in meta:
         require(not ("pressure" in meta and "frustum" in meta), "Conflicting experiments")
         if "frustum" in meta:
@@ -175,8 +179,10 @@ def read(directory):
                         row["workStatus"] == int(meta["observe"] and bool(active)), "Coverage")
                 check_pick(row, history, active, objects, deaths)
             elif "output" in row:
+                ui = row["ui"]
                 require(row["output"] == len(views) == len(outputs) + 1 and row["producer"] == point
-                        and row["point"] > point and row["ui"] > 0 and row["present"] == 0, "Output")
+                        and row["point"] > point and type(ui) is int and (ui == 0 if hidden else ui > 0)
+                        and row["present"] == 0, "Output")
                 point = row["point"]
                 outputs[row["output"]] = row
             elif "work" in row:
@@ -297,6 +303,7 @@ if __name__ == "__main__":
     parser.add_argument("left", type=Path)
     parser.add_argument("right", type=Path)
     parser.add_argument("--allow-disabled", action="store_true")
+    parser.add_argument("--hidden-right", action="store_true", help="Right Storm replay used --hide-controls")
     parser.add_argument("--prefix", type=Path, help="Saved .views before extra paused frames at the same tick")
     args = parser.parse_args()
-    print(compare(read(args.left), read(args.right), args.allow_disabled, args.prefix))
+    print(compare(read(args.left), read(args.right, hidden=args.hidden_right), args.allow_disabled, args.prefix))

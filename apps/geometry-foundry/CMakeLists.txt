@@ -110,7 +110,7 @@ else()
 endif()
 
 set(offscreenSources Offscreen.cpp Offscreen.h SceneAdapter.cpp SceneAdapter.h
-    Submission.h Output.cpp Output.h Win32Offscreen.cpp)
+    Submission.h Output.cpp Output.h Win32Offscreen.h Win32Offscreen.cpp)
 if(WIN32 AND TARGET origo::render_session AND "app_entry" IN_LIST ORIGO_APP_COMPONENTS)
     include("${PROJECT_SOURCE_DIR}/cmake/Json.cmake")
     set(host origo-foundry-offscreen)
@@ -164,6 +164,30 @@ if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/pressure_cases.py")
     set_tests_properties(origo-foundry-submission origo-foundry-attempts origo-foundry-pressure
         PROPERTIES LABELS core)
+    if(TARGET origo::profiling AND ORIGO_ENABLE_PROFILING AND ORIGO_BUILD_CAPTURE AND
+       ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
+        # Share the manifests and runtime directory of the no-UI host.
+        set(cycle origo-foundry-cycle)
+        add_executable(${cycle} tests/Qualification.cpp tests/Cycle.cpp tests/Cycle.h
+            tests/qualification.py tests/qualification_cases.py
+            Offscreen.h Output.cpp Output.h SceneAdapter.cpp SceneAdapter.h Win32Offscreen.h)
+        target_include_directories(${cycle} PRIVATE . "${directory}"
+            "${CMAKE_CURRENT_BINARY_DIR}/origo-foundry-offscreen-raster/$<CONFIG>")
+        target_link_libraries(${cycle} PRIVATE origo-foundry-simulation origo::geometry
+            origo::render_session origo::app_entry origo::shader origo::profiling
+            nlohmann_json::nlohmann_json bcrypt)
+        target_compile_definitions(${cycle} PRIVATE ORIGO_FOUNDRY_CAPTURE=1)
+        set_target_properties(${cycle} PROPERTIES FOLDER "Tests/Geometry Foundry"
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>")
+        add_dependencies(${cycle} origo-foundry-offscreen)
+        origo_set_msvc_options(${cycle})
+        origo_source_tree(${cycle} .)
+        add_test(NAME origo-foundry-qualification COMMAND "${Python3_EXECUTABLE}" -I -B -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/qualification_cases.py")
+        set_tests_properties(origo-foundry-qualification PROPERTIES LABELS core)
+    else()
+        origo_exclude_sources(tests/Qualification.cpp tests/Cycle.cpp tests/Cycle.h)
+    endif()
 else()
-    origo_exclude_sources(tests/SubmissionTests.cpp)
+    origo_exclude_sources(tests/SubmissionTests.cpp tests/Qualification.cpp tests/Cycle.cpp tests/Cycle.h)
 endif()

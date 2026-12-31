@@ -1,0 +1,167 @@
+#pragma once
+
+#include "Offscreen.h"
+
+#include <SceneRasterPrograms.h>
+#include <origo/core/BinaryFile.h>
+#include <origo/shader/ShaderContainer.h>
+#if ORIGO_FOUNDRY_CAPTURE
+#include <FoundryWorkPrograms.h>
+#endif
+
+#include <format>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+
+namespace origo::foundry
+{
+    namespace detail
+    {
+        using Bytes = std::vector<std::byte>;
+
+        inline std::string Digest(Bytes& bytes)
+        {
+            std::array<UCHAR, 32> hash{};
+            Require(bytes.size() <= ULONG_MAX &&
+                        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                                   reinterpret_cast<PUCHAR>(bytes.data()),
+                                   static_cast<ULONG>(bytes.size()), hash.data(),
+                                   static_cast<ULONG>(hash.size())) == 0,
+                    "SHA-256 failed");
+            std::string result;
+            for (auto value : hash)
+            {
+                result += std::format("{:02x}", value);
+            }
+            return result;
+        }
+
+        template <typename Execute>
+        void WithShaders(bool observe, rhi::Device& device, Execute& execute)
+        {
+            std::array<wchar_t, 32768> path{};
+            const auto length =
+                GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            Require(length && length < path.size(), "Cannot locate executable");
+            const auto root = fs::path(path.data()).parent_path() / "SceneShaders";
+            const auto strategy = device.GetBindlessInfo().value().strategy;
+            const bool vk = strategy == rhi::BindlessStrategy::VulkanMutableV1;
+            Require(vk || strategy == rhi::BindlessStrategy::D3d12DirectV1, "Unsupported binding");
+            const auto profile =
+                vk ? shader::TargetProfile::VulkanSpirv16 : shader::TargetProfile::D3d12Sm66;
+            const auto binding = vk ? shader::BindingStrategy::VulkanMutableV1
+                                    : shader::BindingStrategy::D3d12DirectV1;
+            std::cout << (vk ? "spirv_1_6 VulkanMutableV1" : "sm_6_6 D3d12DirectV1") << '\n';
+
+            const auto load = [&](const auto& programs)
+            {
+                std::array<Bytes, std::tuple_size_v<std::remove_cvref_t<decltype(programs)>>> files;
+                for (size_t i = 0; i < files.size(); ++i)
+                {
+                    auto& bytes = files[i];
+                    const auto& program = programs[i];
+                    const auto file = root / program.filename;
+                    Require(fs::is_regular_file(file), "Missing " + file.string());
+                    bytes = Take(core::ReadBinaryFile(file));
+                    Require(Digest(bytes) == program.sha256,
+                            "Unexpected bytes in " + file.string());
+                    const auto container = Take(shader::ShaderContainer::Open(bytes));
+                    bool found = false;
+                    for (size_t j = 0; j < container.GetEntryCount(); ++j)
+                    {
+                        const auto entry = container.GetEntry(j).value();
+                        if (entry.key.profile == profile)
+                        {
+                            Require(entry.key.binding == binding, "Wrong program binding");
+                            found = true;
+                        }
+                    }
+                    Require(found, "Missing device profile in " + file.string());
+                    std::cout << program.filename << " " << program.sha256 << '\n';
+                }
+                return files;
+            };
+            const auto [clear, scatter, probe, geometry, composite, clearGeometry] =
+                load(render::kSceneRasterPrograms);
+            render::SceneShaderArtifacts shaders{clear,    scatter,   probe,
+                                                 geometry, composite, clearGeometry};
+#if ORIGO_FOUNDRY_CAPTURE
+            if (observe)
+            {
+                const auto [compact, append, finalize, fixed, build, checks, consume] =
+                    load(kWorkPrograms);
+                shaders.work = render::CompactWorkShaders{
+                    compact, append, finalize,
+                    render::DetailedWorkShaders{fixed, build, checks, consume}};
+                execute(device, shaders);
+                return;
+            }
+#else
+            Require(!observe, "Capture components were disabled");
+#endif
+            execute(device, shaders);
+        }
+    }
+
+    template <typename Execute>
+    void WithDevice(std::string_view backend, std::string_view adapter, bool observe,
+                    Execute execute)
+    {
+        const auto request = rhi::ParseAdapterRequest(adapter);
+        Require(request.has_value(), "Specify a device UUID or luid:<hex>");
+        Require(backend == "vulkan" || backend == "d3d12", "Unknown backend");
+        auto instance = Take(rhi::Instance::Create(
+            {backend == "vulkan" ? rhi::BackendKind::Vulkan : rhi::BackendKind::D3D12}));
+        for (const auto& detail : instance.GetBackendDetails())
+        {
+            std::cout << detail.key << '=' << detail.value << '\n';
+        }
+        // Descriptors for resident tables, two views and their Detailed passes.
+        const rhi::BindlessDesc bindings{512, 8};
+        auto selection =
+            rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindings})), request);
+        auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
+            selection, "foundry", [&](const rhi::AdapterId& id)
+            { return instance.CreateDevice(id, {.bindless = bindings}); }));
+        try
+        {
+            const auto& info = device.GetAdapterInfo();
+            std::cout << "adapter=" << info.name
+                      << " request=" << rhi::FormatAdapterRequest(*request);
+            if (info.deviceLuid)
+            {
+                std::cout << " luid=" << rhi::FormatAdapterLuid(*info.deviceLuid);
+            }
+            if (info.deviceUuid)
+            {
+                std::cout << " uuid=" << rhi::FormatAdapterUuid(*info.deviceUuid);
+            }
+            if (info.driver)
+            {
+                std::cout << " driver=" << info.driver->name << " " << info.driver->info;
+            }
+            std::cout << '\n';
+            for (const auto& detail : info.backendDetails)
+            {
+                std::cout << detail.key << '=' << detail.value << '\n';
+            }
+            detail::WithShaders(observe, device, execute);
+        }
+        catch (...)
+        {
+            if (auto error = std::move(device).Shutdown())
+            {
+                std::cerr << rhi::FormatError(*error) << '\n';
+            }
+            throw;
+        }
+        if (auto error = std::move(device).Shutdown())
+        {
+            throw std::runtime_error(rhi::FormatError(*error));
+        }
+        std::cout << "shutdown=ok\n";
+    }
+}

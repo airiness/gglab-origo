@@ -92,6 +92,9 @@ def stream(records, total, pair):
     early = None
     for entry in records:
         check(not bookmarks or "firstView" in entry, "event after sealing")
+        kinds = ("poll", "sequence", "linked", "output", "work", "reclaimed", "bookmark", "firstView")
+        check(isinstance(entry, dict) and sum(name in entry for name in kinds) == 1,
+              "expected one journal event tag")
         if any(name in entry for name in ("sequence", "linked", "output", "work")):
             position += 1
         if "poll" in entry:

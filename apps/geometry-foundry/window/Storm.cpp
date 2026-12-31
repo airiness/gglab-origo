@@ -205,6 +205,8 @@ namespace origo::foundry
                     "Missing pressure schedule");
             Require(options.replay.extension() != ".frustum" || frustum,
                     "Missing spatial schedule");
+            Require(!options.hideControls || (!pressure && !frustum),
+                    "Only Geometry Storm can replay without controls");
             replay.emplace(std::move(recording));
         }
         stage = std::make_unique<StormScene>(State().start.capacity, pressure.has_value() || study,
@@ -235,6 +237,8 @@ namespace origo::foundry
             }
             if (replay)
             {
+                if (options.hideControls)
+                    header["hideControls"] = true;
                 header["mode"] = targets.empty() ? "perTick" : "scheduled";
                 header["planned"] = planned;
                 std::ofstream copy;
@@ -491,7 +495,8 @@ namespace origo::foundry
             };
             for (const auto& event : window.PumpEvents())
             {
-                app::FeedImGuiInput(ImGui::GetIO(), event);
+                if (!options.hideControls)
+                    app::FeedImGuiInput(ImGui::GetIO(), event);
                 if (const auto* key = std::get_if<platform::KeyChanged>(&event);
                     study && paused && key && key->pressed && key->key == platform::Key::Enter)
                     step = true;
@@ -794,11 +799,15 @@ namespace origo::foundry
                 Require(producer && queue.Owns(*producer) &&
                             producer->GetValue() == pub.point.GetValue(),
                         "Wrong scene producer");
-                overlay = ui.GetRenderer().AddDrawPass({graph, imports, callbacks}, color.version,
-                                                       info.format, info.extent,
-                                                       *ImGui::GetDrawData(), "Storm controls");
-                Require(overlay.has_value(), "Missing controls");
-                graph.Export(overlay->output.version, {rg::Usage::Present}, rg::TextureRange{});
+                if (!options.hideControls)
+                {
+                    overlay = ui.GetRenderer().AddDrawPass({graph, imports, callbacks},
+                                                           color.version, info.format, info.extent,
+                                                           *ImGui::GetDrawData(), "Storm controls");
+                    Require(overlay.has_value(), "Missing controls");
+                }
+                graph.Export(overlay ? overlay->output.version : color.version,
+                             {rg::Usage::Present}, rg::TextureRange{});
                 auto compiled = Check(graph.Compile({.attachmentLoadStore = true}));
                 const auto& ranges = compiled.GetResources()[source.resource].initial.ranges;
                 Require(ranges.size() == 1 &&
@@ -815,7 +824,7 @@ namespace origo::foundry
                 Log({{"output", sequence},
                      {"producer", producer->GetValue()},
                      {"point", outputPoint->GetValue()},
-                     {"ui", overlay->drawCount},
+                     {"ui", overlay ? overlay->drawCount : 0},
                      {"present", static_cast<int>(*status)},
                      {"generation", info.generation}});
                 if (options.diagnostics)
@@ -827,7 +836,7 @@ namespace origo::foundry
                               << " producer=" << pub.point.GetValue()
                               << " generation=" << info.generation
                               << " work=" << static_cast<int>(frame->geometryWorkStatus)
-                              << " ui=" << overlay->drawCount
+                              << " ui=" << (overlay ? overlay->drawCount : 0)
                               << " output=" << outputPoint->GetValue() << std::endl;
                 }
                 SaveRequested();

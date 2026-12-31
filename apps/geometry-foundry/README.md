@@ -893,3 +893,92 @@ bytes, mapping visits, consumed sections and survivors through T8.
 `editUs` measures scene edits and edit logging. `prepareUs` includes that interval
 through view submission and counter collection. Both include instrumentation and
 exclude presentation. They do not establish device time or steady-state cost.
+
+### Replay without panels
+
+For an unobstructed Geometry Storm replay use `--hide-controls` with `--replay`
+and `--exit-at-end`. The same camera, scene submissions, Work plan, composite
+and presentation run without the control panels, grid or selection overlay.
+The window still initializes its UI resources. Closing the window early cancels
+the replay as usual. Live input, paused starts, Pressure, Frustum and the joint
+investigation require their controls.
+
+```powershell
+& $exe --backend $api --adapter $adapter --replay "$original/recording.txt" `
+    --exit-at-end --hide-controls --out "$out/clean"
+python -I -B -S "$app/tools/compare_storm.py" $original "$out/clean" --hidden-right
+```
+
+The option on the reader requires a matching header and zero UI draws on every
+output of the right replay. The ordinary reader continues to require UI draws.
+Keep the original sidecar next to the recording. Compare the pixels behind
+panels separately. The offline comparison checks the published inputs and Work.
+
+## Continuous offscreen trials
+
+The top-level Windows test target `origo-foundry-cycle` uses the offscreen
+host's deployment, device selection, Scene Adapter and output path. Use the
+[offscreen configuration](#windows-offscreen-replay) with
+`-DORIGO_BUILD_PROFILING=ON -DORIGO_ENABLE_PROFILING=ON`, Capture, Capture IO,
+`app_entry;graph_capture` and testing enabled. Viewer, Hub and the Foundry
+window can all be off. Choose an explicit adapter and a fresh directory.
+Reserve the device for the entire run. Leave validation layers and GPU tools
+off for measurements. Keep the native log, executable, shader deployment,
+input plans, all results and environment with the batch.
+
+```powershell
+cmake --build $b --config Release --target origo-foundry-cycle
+if ($LASTEXITCODE) { throw "Build failed" }
+$cycle = "$b/apps/geometry-foundry/bin/Release/origo-foundry-cycle.exe"
+$audit = "$app/tests/qualification.py"
+python -I -B -S "$app/tests/qualification_cases.py"
+if ($LASTEXITCODE) { throw "Reader checks failed" }
+New-Item -ItemType Directory $out -ErrorAction Stop | Out-Null
+python -I -B -S $audit cycle "$out/short.json"
+if ($LASTEXITCODE) { throw "Plan failed" }
+& $cycle $api $adapter "$out/short.json" "$out/short" *> "$out/short.log"
+if ($LASTEXITCODE) { throw "Cycle failed" }
+python -I -B -S $audit verify "$out/short"
+if ($LASTEXITCODE) { throw "Unqualified cycle" }
+```
+
+Start with 32 rounds. After checking the drain and resource history, generate
+separate plans with `cycle path.json --seconds 1800` and then `--seconds 7200`.
+Run each plan in a new process. The timed plans pace each 20-step round at
+about one third of a second and keep the same scene and device throughout.
+They are endurance tests. Monitor process memory and handles separately.
+Each round starts a new world, changes capacity through 7, 0, 64 and 3072,
+stops emission, expires the last objects and drains the outputs, readbacks
+and timing pages. The first binding and count readback survive removal.
+The second ticket request must be refused while the first is outstanding.
+The alternating cohort, geometry and polling sequence repeats every four
+rounds. Some rounds deliberately run out of Work observation groups. The
+GPU still generates and consumes work. A missing copy gives no item evidence.
+
+For continuous comparisons choose `storm`, `pressure`, `space`, `wide` or `lab`.
+Generate a fresh plan set and preserve the printed order. The first contrast
+measures A/A noise. Five independent blocks alternate ABBA and BAAB.
+
+```powershell
+$group = "pressure"
+$order = python -I -B -S $audit plans "$out/plans" $group
+if ($LASTEXITCODE) { throw "Study plan failed" }
+foreach ($name in $order) {
+    & $cycle $api $adapter "$out/plans/$name.json" "$out/$name" *> "$out/$name.log"
+    if ($LASTEXITCODE) { throw "Trial failed for $name" }
+}
+python -I -B -S $audit analyse $out $group
+if ($LASTEXITCODE) { throw "Incomplete study" }
+```
+
+One unit is a scene submission plus its output, with two rotating targets.
+After 120 warm units and a drain, the host times 300 units (600 for the longer
+batch). It retains normal reuse waits and writes the batch after collection.
+The clock starts at zero. `t1` ends at the last submit return, `t2` confirms queue
+completion and `t3` closes observation. `exportNs` measures final serialization
+and flush from that boundary. Only complete batches get per-unit throughput.
+The reader checks the frozen plans, inventory, coverage and ordered intervals.
+It resamples whole blocks and reports differences by direction. Its noise test
+alone cannot qualify a comparison. Check the native device, binding path,
+binary, validation settings, actual work, drift and contention independently.
+Keep window experience, paced endurance and offscreen timing results separate.

@@ -249,6 +249,8 @@ namespace origo::foundry
                     launch.observe = false;
                 else if (key == "--exit-at-end")
                     launch.exitAtEnd = true;
+                else if (key == "--hide-controls")
+                    launch.hideControls = true;
                 else if (key == "--replay")
                     launch.replay = value();
                 else if (key == "--out")
@@ -265,6 +267,8 @@ namespace origo::foundry
             Require(!launch.study || !(launch.pressure || launch.frustum), "Choose one experiment");
             Require(!launch.exitAtEnd || launch.study || !launch.replay.empty(),
                     "--exit-at-end needs a plan");
+            Require(!launch.hideControls || (launch.exitAtEnd && !launch.study && !launch.paused),
+                    "--hide-controls needs an automatic Storm replay");
             Require(!(launch.pressure && launch.frustum), "Choose one experiment");
             Require(!(launch.pressure || launch.frustum) || launch.replay.empty(),
                     "Replay owns its Work plan");

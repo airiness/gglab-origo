@@ -64,6 +64,8 @@ namespace origo::foundry
         view.verticalFovRadians = glm::radians(47.f);
         view.clearColor = {0.006f, 0.012f, 0.024f, 1};
         view.directionalLight = render::SceneDirectionalLight{{-1, 2, 1}, 0.35f, 0.65f};
+        if (options.hideControls)
+            return;
         const auto projection =
             math::PerspectiveReverseZInfinite(view.verticalFovRadians,
                                               static_cast<float>(size.width) / size.height,

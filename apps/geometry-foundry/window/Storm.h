@@ -61,6 +61,7 @@ namespace origo::foundry
         bool diagnostics = false;
         bool observe = true;
         bool exitAtEnd = false;
+        bool hideControls = false;
         bool pressure = false;
         bool frustum = false;
         bool study = false;

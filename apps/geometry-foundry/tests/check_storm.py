@@ -54,9 +54,9 @@ def variant(source, destination, records):
             print(json.dumps(record), file=stream)
 
 
-def rejected(directory, reason):
+def rejected(directory, reason, *, hidden=False):
     try:
-        read(directory)
+        read(directory, hidden=hidden)
     except ValueError as error:
         require(reason in str(error), f"Unexpected failure: {error}")
         print(directory.name, error)
@@ -66,6 +66,10 @@ def rejected(directory, reason):
 
 def controls(source, output, live):
     original = rows(source)
+    silent = deepcopy(original)
+    next(row for row in silent if "output" in row)["ui"] = 0
+    variant(source, output / "missing-ui", silent)
+    rejected(output / "missing-ui", "Output")
     pick = next(i for i, row in enumerate(original) if row.get("pick"))
     require("bookmark" not in original[pick], "Expected an unbookmarked first pick")
     first = next(i for i, row in enumerate(original) if row.get("work") == original[pick]["sequence"])
@@ -134,11 +138,21 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
     parser.add_argument("--controls", type=Path)
+    parser.add_argument("--hidden", type=Path, help="Automatic Storm replay without controls")
     parser.add_argument("--cancelled", type=Path, action="append", default=[])
     args = parser.parse_args()
     live = read(args.source)
     investigate(live)
     print(compare(live, read(args.target)))
+    if args.hidden:
+        print(compare(live, read(args.hidden, hidden=True)))
+        rejected(args.target, "Unexpected controls setting", hidden=True)
+        rejected(args.hidden, "Unexpected controls setting")
+        if args.controls:
+            forged = rows(args.hidden)
+            next(row for row in forged if "output" in row)["ui"] = 1
+            variant(args.hidden, args.controls / "unexpected-ui", forged)
+            rejected(args.controls / "unexpected-ui", "Output", hidden=True)
     if args.cancelled and not args.controls:
         parser.error("Supply a new --controls directory for cancellation checks")
     if args.controls:
