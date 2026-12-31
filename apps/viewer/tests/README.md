@@ -63,6 +63,24 @@ section proof cannot establish an indirect draw. With Capture enabled, the windo
 settlement test checks that the latter reports failed command evidence and recovers
 on a valid direct record. These checks do not enable mesh rendering.
 
+The `origo-capture-compare-courtyard` test also checks the packaged offscreen reader
+and graph comparison together. To run just that case from a clean checkout, set
+`$task` to a fresh [isolated task directory](../../../AGENTS.md#build-and-verification-storage)
+and run these commands from the repository root. This case only needs Python.
+
+~~~powershell
+$compare = Join-Path $task capture-compare.pyz
+python -B -I -S tools/capture/build_reader.py $compare --compare --viewer-tests apps/viewer/tests
+python -B -I -S apps/viewer/tests/check_courtyard_comparison.py Comparison.test_command_versions $compare
+python -B -I -S -O apps/viewer/tests/check_courtyard_comparison.py Comparison.test_command_versions $compare
+~~~
+
+The test builds two frames from the courtyard reference. It compares old records with
+both a single tagged output and fully tagged frames in both directions. The original
+receipts must stay intact. Changing only the composite draw's `firstVertex` must change
+the business result. Invalid output commands must fail before comparison, and the
+next valid input must compare equal.
+
 ## Build and run
 
 Choose the [build options](#build-variants) for your check, then run the
