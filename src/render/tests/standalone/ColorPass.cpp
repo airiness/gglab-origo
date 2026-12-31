@@ -2,7 +2,11 @@
 #include "Output.h"
 #include "Squares.h"
 
+#if defined(SCENE_RESOLUTION)
+#include <Project/ResolutionPattern.h>
+#else
 #include <Project/SwapChannels.h>
+#endif
 #include <origo/core/BinaryFile.h>
 #include <origo/rhi/Device.h>
 #include <origo/shader/ShaderContainer.h>
@@ -21,11 +25,19 @@ namespace standalone
         rhi::OwnedGraphicsPipeline LoadPipeline(rhi::Device& device,
                                                 const std::filesystem::path& directory)
         {
+#if defined(SCENE_RESOLUTION)
+            namespace program = shader::ids::Project::ResolutionPattern;
+            constexpr auto path = "Project/ResolutionPattern.orsc";
+            constexpr auto mismatch = "Wrong ResolutionPattern program or profile";
+#else
             namespace program = shader::ids::Project::SwapChannels;
+            constexpr auto path = "Project/SwapChannels.orsc";
+            constexpr auto mismatch = "Wrong SwapChannels program or profile";
+#endif
             static_assert(program::kDefaultVertexPushSizeBytes == sizeof(uint32_t) &&
                           program::kDefaultFragmentPushSizeBytes == sizeof(uint32_t));
-            auto file = origo::core::ReadBinaryFile(directory / "Project/SwapChannels.orsc");
-            Require(!file.index(), "Cannot read Project/SwapChannels.orsc");
+            auto file = origo::core::ReadBinaryFile(directory / path);
+            Require(!file.index(), std::string("Cannot read ") + path);
             const auto bytes = Take(std::move(file));
             const auto container = Take(shader::ShaderContainer::Open(bytes));
             const auto binding = device.GetBindlessInfo().value().strategy;
@@ -39,7 +51,7 @@ namespace standalone
                                             program::kDefaultVariantId, entry};
                 const auto result =
                     container.FindEntry({program::kProgramId, program::kLayoutSignature}, key);
-                Require(!result.index(), "Wrong SwapChannels program or profile");
+                Require(!result.index(), mismatch);
                 const auto& code = std::get<shader::ShaderEntry>(result);
                 return rhi::PipelineShader{type,
                                            vulkan ? rhi::ShaderProfile::VulkanSpirv16
@@ -162,13 +174,40 @@ namespace standalone
     {
         const auto initial = session.GetState();
         uint64_t sequence = initial.sequence;
-        for (const bool enabled : {false, true, false})
+        struct Step
         {
-            // Asymmetric background with partial alpha also exercises uncovered pixels.
-            render::SceneViewDesc view{.extent = kExtent, .clearColor = {0.2f, 0.4f, 0.8f, 0.6f}};
+            Composition composition;
+            bool enabled = false;
+            float alpha = 0.6f;
+        };
+#if defined(SCENE_RESOLUTION)
+        constexpr rhi::Extent2D native{1280, 720};
+        constexpr rhi::Extent2D small{960, 540};
+        constexpr rhi::Extent2D standard{800, 600};
+        constexpr Step steps[]{
+            {{native}},
+            {{native, small}},
+            {{native, native}},
+            {{native, small}, true, 1},
+            {{native, small, render::SceneOutputEncoding::Srgb}, true, 1},
+            {{native, small}, true},
+            {{native, standard}, true, 1},
+            {{{1281, 720}, small}, true, 1},
+            {{{1280, 721}, small}, true, 1},
+        };
+#else
+        constexpr Step steps[]{{{}}, {{}, true}, {{}}};
+#endif
+        for (const auto& [composition, enabled, alpha] : steps)
+        {
+            render::SceneViewDesc view{.extent = composition.source.value_or(composition.target),
+                                       .clearColor = {0.2f, 0.4f, 0.8f, alpha}};
             if (enabled)
             {
-                pipeline = LoadPipeline(device, directory);
+                if (pipeline.GetHandle() == rhi::GraphicsPipelineHandle{})
+                {
+                    pipeline = LoadPipeline(device, directory);
+                }
                 view.colorPass = pipeline.GetHandle();
             }
             auto frame =
@@ -182,7 +221,7 @@ namespace standalone
                         (sequence == 1 || !pub.uploadBytes),
                     "Changing a pass changed the published scene");
             // Read the real output even when a later diagnostic rejects the selected producer.
-            WriteOutput(device, session, frame);
+            WriteOutput(device, session, frame, composition);
             std::cout << " enabled=" << enabled << " diagnostics=" << observe << '\n';
             if (observe)
             {

@@ -129,3 +129,25 @@ an error naming the missing or incompatible program and exit one. Restore
 the file and rerun all three frames. In a copy of successful output, replace
 `2.rgba` with `1.rgba` and require rejection at (40, 54). Keep the default
 five-frame run as a separate regression.
+
+## Scene resolution
+
+For a separate Windows run, configure the same client with
+`-DSCENE_RESOLUTION=ON` in a fresh directory. This selects a procedural
+application color pass in place of the channel swap. Install as above and
+use `check_resolution.py` in place of `check.py`, with and without
+`--diagnostics`. Keep both the deployed SceneShaders directory and
+`Project/ResolutionPattern.orsc` from that build.
+
+The first three views draw the original squares at 1280x720, 960x540 and
+1280x720 into a fixed 1280x720 output. The first omits `fitSource`, the
+last specifies it explicitly. Compare every byte of those two images.
+Changing the last producer to the first must fail even when pixels match.
+
+The remaining views use a step in each axis. At (1, 1), require red and
+green near 128 in linear RGBA8 and 188 after shader sRGB encoding. The
+two-axis alpha ramp must give 100 there. Check all rows including both
+160-column black bars for the 800x600 view, the extra right column at
+1281x720 and the extra bottom row at 1280x721. These are pre-UI offscreen
+images. Check presentation and hardware sRGB encoding separately on an
+actual window.

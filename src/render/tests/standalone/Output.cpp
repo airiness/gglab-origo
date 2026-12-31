@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <vector>
 
 namespace standalone
 {
@@ -60,10 +61,10 @@ namespace standalone
     }
 
     void WriteOutput(rhi::Device& device, render::SceneSession& session,
-                     render::SceneViewReceipt& frame)
+                     render::SceneViewReceipt& frame, Composition composition)
     {
         const rhi::TextureDesc desc{
-            kExtent.width, kExtent.height, rhi::TextureFormat::Rgba8Unorm,
+            composition.target.width, composition.target.height, rhi::TextureFormat::Rgba8Unorm,
             rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::CopySource, "Output"};
         auto target = Take(device.CreateTexture(desc));
         const auto layout = Take(device.GetCopyFootprint(desc));
@@ -80,16 +81,17 @@ namespace standalone
         std::vector<rg::ImportBinding> imports{{texture.GetResourceIndex(), color},
                                                {destination.GetResourceIndex(), host}};
         const auto [output, source] = Take(session.AddCompositePass(
-            graph, imports, callbacks, frame.color, {texture, kExtent, desc.format}));
+            graph, imports, callbacks, frame.color,
+            {texture, composition.target, desc.format, composition.encoding, composition.source}));
         const auto producer = source.state.get().GetLastUse();
         const auto pass = graph.AddPass("Read output", rg::PassKind::Copy);
         const auto read =
             graph.Read(pass, output.version, {rg::Usage::CopySource}, rg::TextureRange{});
-        constexpr size_t kRowBytes = kExtent.width * 4;
-        std::array<rhi::BufferRange, kExtent.height> rows;
+        const auto rowBytes = size_t{desc.width} * 4;
+        std::vector<rhi::BufferRange> rows(desc.height);
         for (size_t y = 0; y < rows.size(); ++y)
         {
-            rows[y] = {y * layout.rowPitchBytes, kRowBytes};
+            rows[y] = {y * layout.rowPitchBytes, rowBytes};
         }
         const auto write = graph.Write(pass, destination, {rg::Usage::CopyDestination}, rows,
                                        rg::WriteCoverage::FullOverwrite);
@@ -104,6 +106,15 @@ namespace standalone
                                     }}});
         graph.Export(write.version, {rg::Usage::HostRead}, rows);
         const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+        const auto& input = std::get<rhi::TextureDesc>(plan.GetResources()[source.resource].spec);
+        const auto sourceSize = rhi::GetMipExtent(input, 0);
+        const auto& targetDesc =
+            std::get<rhi::TextureDesc>(plan.GetResources()[texture.GetResourceIndex()].spec);
+        Require(sourceSize == composition.source.value_or(composition.target) &&
+                    input.format == rhi::TextureFormat::Rgba8Unorm &&
+                    rhi::GetMipExtent(targetDesc, 0) == composition.target &&
+                    targetDesc.format == desc.format,
+                "Composition does not match the actual resources");
         const auto& initial = plan.GetResources()[source.resource].initial;
         const auto& ranges = initial.ranges;
         const rg::ResourceRange fullColor = rg::TextureRange{};
@@ -161,10 +172,17 @@ namespace standalone
         image.exceptions(std::ios::badbit | std::ios::failbit);
         for (const auto& row : rows)
         {
-            const auto bytes = mapping.GetBytes().subspan(row.offsetBytes, kRowBytes);
+            const auto bytes = mapping.GetBytes().subspan(row.offsetBytes, rowBytes);
             image.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         }
         image.close();
+#if defined(SCENE_RESOLUTION)
+        std::cout << "layout sequence=" << pub.sequence << " source=" << sourceSize.width << "x"
+                  << sourceSize.height << " target=" << desc.width << "x" << desc.height
+                  << " fit=" << composition.source.has_value()
+                  << " srgb=" << (composition.encoding == render::SceneOutputEncoding::Srgb)
+                  << " pitch=" << layout.rowPitchBytes << '\n';
+#endif
         std::cout << "consume sequence=" << pub.sequence << " source=" << source.resource
                   << " sample=" << sampled.input.resource << "/" << sampled.input.version
                   << " state=" << initial.stateRevision

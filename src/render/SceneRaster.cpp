@@ -18,6 +18,33 @@
 
 namespace origo::render
 {
+    std::optional<rhi::Scissor> FitScene(rhi::Extent2D source, rhi::Extent2D target)
+    {
+        if (!source.width || !source.height || target.width < source.width ||
+            target.height < source.height)
+        {
+            return std::nullopt;
+        }
+        if (source == target)
+        {
+            return rhi::Scissor{0, 0, source.width, source.height};
+        }
+        auto [width, height] = target;
+        const auto byWidth = uint64_t{width} * source.height;
+        const auto byHeight = uint64_t{height} * source.width;
+        // Only narrow the limiting quotient. It fits the corresponding target axis.
+        if (byWidth <= byHeight)
+        {
+            height = static_cast<uint32_t>(byWidth / source.width);
+        }
+        else
+        {
+            width = static_cast<uint32_t>(byHeight / source.height);
+        }
+        return rhi::Scissor{(target.width - width) / 2, (target.height - height) / 2, width,
+                            height};
+    }
+
     SceneColor::SceneColor(std::shared_ptr<detail::SceneColorStorage> storage)
         : m_Storage(std::move(storage))
     {
@@ -45,6 +72,7 @@ namespace origo::render::detail
         constexpr auto kGeometryFormat = rhi::TextureFormat::Rgba8Unorm;
         static_assert(sizeof(SceneAbi::GeometryDrawIndices) <=
                       shader::bindless::kPushDataSizeBytes);
+        static_assert(sizeof(SceneAbi::CompositeIndices) <= shader::bindless::kPushDataSizeBytes);
         constexpr std::array kOutputFormats{
             rhi::TextureFormat::Rgba8Unorm, rhi::TextureFormat::Bgra8Unorm,
             rhi::TextureFormat::Rgba8Srgb, rhi::TextureFormat::Bgra8Srgb};
@@ -409,11 +437,17 @@ namespace origo::render::detail
         const auto format = std::ranges::find(kOutputFormats, target.format);
         const bool srgb = target.format == rhi::TextureFormat::Rgba8Srgb ||
                           target.format == rhi::TextureFormat::Bgra8Srgb;
-        if (target.extent != rhi::GetMipExtent(source.desc, 0) || format == kOutputFormats.end() ||
+        const auto extent = rhi::GetMipExtent(source.desc, 0);
+        const auto image = FitScene(extent, target.extent);
+        if (!image || target.fitSource.value_or(target.extent) != extent ||
+            format == kOutputFormats.end() ||
+            (target.encoding != SceneOutputEncoding::Linear &&
+             target.encoding != SceneOutputEncoding::Srgb) ||
             (srgb && target.encoding != SceneOutputEncoding::Srgb))
         {
             return SceneError{SceneErrorKind::InvalidScene, operation, "outputTarget"};
         }
+        const uint32_t encodeSrgb = target.encoding == SceneOutputEncoding::Srgb && !srgb ? 1u : 0u;
         const auto input = graph.ImportTexture(source.desc.debugName, source.texture.GetHandle(),
                                                source.desc, source.imported.GetSnapshot());
         const rg::ImportBinding sceneColor{input.GetResourceIndex(), source.imported};
@@ -423,13 +457,21 @@ namespace origo::render::detail
         const auto output = graph.UseAttachment(pass, target.version, {}, {});
         const auto pipeline =
             m_CompositePipelines[static_cast<size_t>(format - kOutputFormats.begin())].GetHandle();
-        const uint32_t encodeSrgb = target.encoding == SceneOutputEncoding::Srgb && !srgb ? 1u : 0u;
         callbacks.push_back(
             {pass,
              rg::GraphicsCallback{
                  [=](rg::GraphicsContext& commands)
                  {
-                     const SceneAbi::CompositeIndices push{.encodeSrgb = encodeSrgb};
+                     SceneAbi::CompositeIndices push{.encodeSrgb = encodeSrgb};
+                     if (extent != target.extent)
+                     {
+                         push.sourceWidth = extent.width;
+                         push.sourceHeight = extent.height;
+                         push.left = image->x;
+                         push.top = image->y;
+                         push.width = image->width;
+                         push.height = image->height;
+                     }
                      const rg::ViewBinding binding{sampled, rhi::DescriptorKind::SampledTexture,
                                                    offsetof(SceneAbi::CompositeIndices, color)};
                      static_cast<void>(

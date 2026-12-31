@@ -294,8 +294,12 @@ namespace SceneAbi
     {
         ORIGO_SCENE_UINT color;
         ORIGO_SCENE_UINT encodeSrgb;
-        ORIGO_SCENE_UINT padding0;
-        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_UINT sourceWidth;
+        ORIGO_SCENE_UINT sourceHeight;
+        ORIGO_SCENE_UINT left;
+        ORIGO_SCENE_UINT top;
+        ORIGO_SCENE_UINT width;
+        ORIGO_SCENE_UINT height;
     };
 
     ORIGO_SCENE_SHARED(ScatterIndices)

@@ -2,8 +2,22 @@
 
 #include "CourtyardShot.h"
 
+#include <optional>
+
 namespace origo::viewer
 {
+    // Client events identify pixels. Map their centers only after excluding UI input.
+    [[nodiscard]] inline std::optional<glm::dvec2> SceneCoordinates(rhi::Scissor image,
+                                                                    glm::vec2 pixel)
+    {
+        const auto local = glm::dvec2(pixel) + 0.5 - glm::dvec2(image.x, image.y);
+        if (!(local.x >= 0 && local.y >= 0 && local.x < image.width && local.y < image.height))
+        {
+            return std::nullopt;
+        }
+        return local / glm::dvec2(image.width, image.height);
+    }
+
     class OrbitCamera
     {
     public:

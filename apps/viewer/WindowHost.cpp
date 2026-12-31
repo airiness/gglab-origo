@@ -5,6 +5,7 @@
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
 #include "ViewerScene.h"
+#include "WindowCameraInput.h"
 #include "WindowConditions.h"
 #include "WindowDiagnostics.h"
 #include "WindowOutput.h"
@@ -265,7 +266,7 @@ namespace origo::viewer
                     {
                         // The same pump can also contain the restore.
                         m_SawMinimize = true;
-                        m_InputExtent = {};
+                        m_CameraInput.Invalidate();
                     }
                     if (!m_Shot && !RouteCamera(event))
                     {
@@ -277,13 +278,13 @@ namespace origo::viewer
 
             bool CanStartCamera(glm::vec2 point) const
             {
-                const bool inside = point.x >= 0 && point.y >= 0 &&
-                                    point.x < static_cast<float>(m_InputExtent.width) &&
-                                    point.y < static_cast<float>(m_InputExtent.height);
+                const auto client = m_Window.GetClientExtent();
+                const auto& surface = m_Presentation.conditions.surface;
                 const bool overPanel = point.x >= m_PanelMin.x && point.x < m_PanelMax.x &&
                                        point.y >= m_PanelMin.y && point.y < m_PanelMax.y;
                 // Route using the event position, not the previous ImGui frame's hover state.
-                return inside && !overPanel && !m_UiButtons &&
+                return !overPanel && !m_UiButtons && client.width == surface.extent.width &&
+                       client.height == surface.extent.height &&
 #if ORIGO_VIEWER_PROFILING
                        !m_Profiler.Panel().Contains(point.x, point.y) &&
 #endif
@@ -296,9 +297,9 @@ namespace origo::viewer
                 if ((focus && !focus->focused) ||
                     std::holds_alternative<platform::WindowMinimized>(event) ||
                     (std::holds_alternative<platform::PointerCaptureLost>(event) &&
-                     (m_Drag || m_UiButtons)))
+                     (m_CameraInput.Drag() || m_UiButtons)))
                 {
-                    m_Drag.reset();
+                    m_CameraInput.EndDrag();
                     m_UiButtons = 0;
 #if ORIGO_VIEWER_PROFILING
                     m_Profiler.Panel().CancelInput();
@@ -311,19 +312,18 @@ namespace origo::viewer
                 if (const auto* button = std::get_if<platform::PointerButtonChanged>(&event))
                 {
                     const auto mask = 1u << static_cast<unsigned>(button->button);
-                    if (m_Drag)
+                    if (const auto drag = m_CameraInput.Drag())
                     {
-                        if (!button->pressed && button->button == *m_Drag)
+                        if (!button->pressed && button->button == *drag)
                         {
-                            m_Drag.reset();
+                            m_CameraInput.EndDrag();
                         }
                         return true;
                     }
                     const glm::vec2 point{button->x, button->y};
-                    if (button->pressed && CanStartCamera(point))
+                    if (button->pressed && CanStartCamera(point) &&
+                        m_CameraInput.BeginDrag(button->button, point))
                     {
-                        m_Drag = button->button;
-                        m_DragPoint = point;
 #if ORIGO_VIEWER_PROFILING
                         m_Profiler.Panel().CancelInput();
 #endif
@@ -333,30 +333,19 @@ namespace origo::viewer
                     m_UiButtons = button->pressed ? m_UiButtons | mask : m_UiButtons & ~mask;
                 }
                 if (const auto* moved = std::get_if<platform::PointerMoved>(&event);
-                    moved && m_Drag)
+                    moved && m_CameraInput.Move(m_Camera, {moved->x, moved->y}))
                 {
-                    const glm::vec2 point{moved->x, moved->y};
-                    const auto delta = point - m_DragPoint;
-                    m_DragPoint = point;
-                    if (*m_Drag == platform::PointerButton::Left)
-                    {
-                        m_Camera.Orbit(delta);
-                    }
-                    else
-                    {
-                        m_Camera.Pan(delta, m_InputExtent.height);
-                    }
                     return true;
                 }
-                if (m_Drag && std::holds_alternative<platform::PointerScrolled>(event))
+                if (m_CameraInput.Drag() &&
+                    std::holds_alternative<platform::PointerScrolled>(event))
                 {
                     return true;
                 }
                 if (const auto* wheel = std::get_if<platform::PointerScrolled>(&event);
                     wheel && wheel->deltaY != 0 && CanStartCamera({wheel->x, wheel->y}))
                 {
-                    m_Camera.Zoom(wheel->deltaY);
-                    return true;
+                    return m_CameraInput.Zoom(m_Camera, {wheel->x, wheel->y}, wheel->deltaY);
                 }
                 return false;
             }
@@ -585,6 +574,13 @@ namespace origo::viewer
                 }
                 if (m_Output.NeedsRebuild())
                 {
+                    m_CameraInput.Invalidate();
+                    if (m_Diagnostics)
+                    {
+                        Emit({{"event", "window-rebuild"},
+                              {"previous", m_Presentation.conditions.surface.generation},
+                              {"requested", {target.width, target.height}}});
+                    }
                     const auto rebuilt = m_Swapchain.Rebuild(target);
                     if (const auto* error = std::get_if<rhi::RhiError>(&rebuilt))
                     {
@@ -598,6 +594,11 @@ namespace origo::viewer
                     m_Presentation.Publish(m_Swapchain.GetInfo());
                     m_Output.OnRebuilt();
                 }
+                const auto outputExtent = m_Presentation.conditions.surface.extent;
+                // A resize can invalidate a fixed preset. Report native output until it fits.
+                const auto fitSource =
+                    m_Preset && render::FitScene(*m_Preset, outputExtent) ? m_Preset : std::nullopt;
+                const auto sceneExtent = fitSource.value_or(outputExtent);
                 auto& queue = m_Device.GetGraphicsQueue();
                 render::SceneExecution* execution = nullptr;
                 rendergraph::ExecutionObservation* outputExecution = nullptr;
@@ -624,8 +625,9 @@ namespace origo::viewer
 #if ORIGO_VIEWER_LIVE
                     diagnosticsPending |= m_Live && m_Live->Jobs() && m_Live->Jobs()->Writing();
 #endif
-                    const auto role = m_Profiler.BeginOperation(start, m_Presentation.conditions,
-                                                                m_Timing, diagnosticsPending);
+                    const auto role =
+                        m_Profiler.BeginOperation(start, m_Presentation.conditions, sceneExtent,
+                                                  m_Timing, diagnosticsPending);
                     recordScene = role == devtools::GraphRole::Scene;
                     recordOutput = role == devtools::GraphRole::Output;
                     execution = profile->Scene();
@@ -655,7 +657,7 @@ namespace origo::viewer
                 const bool inspect = m_Inspect && !locked;
                 const auto probes = m_RequestProbe ? m_Scene.GetProbeRequests(m_ProbeSection)
                                                    : std::vector<render::SceneProbeRequest>{};
-                auto view = m_Camera.GetView(m_Presentation.conditions.surface.extent);
+                auto view = m_Camera.GetView(sceneExtent);
                 if (m_DirectionalLight)
                 {
                     view.directionalLight = kCourtyardLight;
@@ -831,7 +833,7 @@ namespace origo::viewer
                     ORIGO_PROFILE_SCOPE(profile ? profile->Cpu() : profiling::Context{},
                                         profile->UiScope());
 #endif
-                    draws = &Draw(view.extent);
+                    draws = &Draw(outputExtent);
                 }
                 {
 #if ORIGO_VIEWER_PROFILING
@@ -840,7 +842,7 @@ namespace origo::viewer
 #endif
                     m_Output.Render(*m_Session, std::move(frame), inspect || recordOutput,
                                     m_Ui ? &m_Ui->GetRenderer() : nullptr, draws, work,
-                                    outputExecution, timing);
+                                    outputExecution, timing, fitSource);
                 }
                 const auto* output = m_Output.GetLastSubmission();
                 const bool submittedOutput = output && output->sceneSequence == m_Latest->sequence;
@@ -868,6 +870,7 @@ namespace origo::viewer
                 }
                 if (const auto skipped = m_Output.GetAcquireStatus())
                 {
+                    m_CameraInput.OnAcquireSkipped(*skipped);
                     if (*skipped == rhi::AcquireStatus::OutOfDate)
                     {
                         m_Schedule.RetryRebuild(Clock::now());
@@ -1076,7 +1079,6 @@ namespace origo::viewer
 
             const ImDrawData& Draw(rhi::Extent2D extent)
             {
-                m_InputExtent = extent;
                 m_Ui->BeginFrame(extent);
                 const auto& io = ImGui::GetIO();
                 constexpr float kToolMargin = 12;
@@ -1208,6 +1210,29 @@ namespace origo::viewer
                     m_RequestProbe = true;
                 }
                 ReportControl(m_Diagnostics, "Inspect graphs");
+                const auto target = m_Presentation.conditions.surface.extent;
+                if (ImGui::RadioButton("Native", !m_Preset))
+                {
+                    m_Preset.reset();
+                }
+                ReportControl(m_Diagnostics, "Native");
+                const auto preset = [&](const char* label, rhi::Extent2D size)
+                {
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!render::FitScene(size, target));
+                    if (ImGui::RadioButton(label, m_Preset == size))
+                    {
+                        m_Preset = size;
+                    }
+                    ReportControl(m_Diagnostics, label);
+                    ImGui::EndDisabled();
+                };
+                preset("960x540", {960, 540});
+                preset("800x600", {800, 600});
+                if (m_Preset && !render::FitScene(*m_Preset, target))
+                {
+                    ImGui::TextDisabled("Using native size until the preset fits");
+                }
                 ImGui::EndDisabled();
                 if (locked)
                 {
@@ -1559,6 +1584,7 @@ namespace origo::viewer
 
             void OnOutputSettled(const OutputSubmission& output)
             {
+                m_CameraInput.OnOutputSettled(output);
                 if (output.presentation == rhi::PresentStatus::OutOfDate)
                 {
                     m_Schedule.RetryRebuild(Clock::now());
@@ -1612,11 +1638,10 @@ namespace origo::viewer
             int m_ItemIndex = 0;
             std::optional<FollowedItem> m_Followed;
             std::optional<uint32_t> m_ProbeSection;
-            rhi::Extent2D m_InputExtent{};
+            std::optional<rhi::Extent2D> m_Preset;
+            WindowCameraInput m_CameraInput;
             glm::vec2 m_PanelMin{};
             glm::vec2 m_PanelMax{};
-            glm::vec2 m_DragPoint{};
-            std::optional<platform::PointerButton> m_Drag;
             unsigned m_UiButtons = 0;
             std::optional<std::string> m_PublishError;
             std::optional<render::ScenePublishReceipt> m_Latest;

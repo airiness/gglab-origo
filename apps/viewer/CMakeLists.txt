@@ -79,7 +79,7 @@ add_library(origo-viewer-runtime STATIC
 )
 target_link_libraries(origo-viewer-runtime PRIVATE origo::render_session origo::platform_process
     origo::geometry nlohmann_json::nlohmann_json)
-set(windowSources SceneEditor.cpp SceneEditor.h WindowHost.cpp WindowHost.h
+set(windowSources SceneEditor.cpp SceneEditor.h WindowHost.cpp WindowHost.h WindowCameraInput.h
     WindowConditions.h WindowDiagnostics.cpp WindowDiagnostics.h
     WindowOutput.cpp WindowOutput.h WindowSchedule.h WindowTiming.h)
 set(windowProfileSources DisplayMeasurement.cpp DisplayMeasurement.h ViewerMeasurement.cpp

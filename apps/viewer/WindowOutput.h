@@ -35,6 +35,7 @@ namespace origo::viewer
         std::optional<rendergraph::GraphSnapshot> graph;
         rendergraph::GraphRunRecord run;
         bool presentationFailed = false;
+        rhi::Extent2D sceneExtent{};
 #if ORIGO_VIEWER_PROFILING
         void ReportPresentation(ViewerProfile& profile) const;
 #endif
@@ -56,7 +57,8 @@ namespace origo::viewer
                     devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr,
                     WorkOutput* work = nullptr,
                     rendergraph::ExecutionObservation* execution = nullptr,
-                    rendergraph::TimingRequest* timing = nullptr);
+                    rendergraph::TimingRequest* timing = nullptr,
+                    std::optional<rhi::Extent2D> fitSource = {});
         void Settle();
 #if ORIGO_VIEWER_CAPTURE
         void SetCapture(WindowCapture* capture) { m_Capture = capture; }

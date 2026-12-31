@@ -587,6 +587,12 @@ namespace
         const auto instance = Take(scene.CreateInstance({mesh}));
         auto session = Take(SceneSession::Create(device, scene, shaders, 1024));
         SceneViewDesc view{.extent = {16, 16}};
+        auto empty = view;
+        empty.extent.width = 0;
+        core::Require(
+            std::holds_alternative<SceneSessionError>(session->SubmitView({.view = empty})) &&
+                !session->GetState().sequence && !testDevice.GetBeginAttempts(),
+            "Empty view must fail before recording");
         rhi::OwnedGraphicsPipeline pipeline;
         if (processColor)
         {
@@ -650,10 +656,16 @@ namespace
         core::Require(!scene.SetInstanceGeometry(instance, replacement) &&
                           !scene.DestroyGeometry(mesh),
                       "Could not retire a mesh while its first view was pending");
-        std::optional second{Take(session->SubmitView({.view = view}))};
+        auto next = view;
+        if (processColor)
+        {
+            next.extent = {12, 12};
+        }
+        std::optional second{Take(session->SubmitView({.view = next}))};
         core::Require(second->raster.geometryUploads == 1, "Replacement geometry was not uploaded");
 
-        const rhi::TextureDesc outputDesc{16, 16, rhi::TextureFormat::Rgba8Unorm,
+        const rhi::TextureDesc outputDesc{processColor ? 24u : 16u, 16,
+                                          rhi::TextureFormat::Rgba8Unorm,
                                           rhi::TextureUsage::ColorAttachment};
         const auto target = Take(device.CreateTexture(outputDesc));
         rg::ImportedResource targetState(target.GetHandle());
@@ -663,8 +675,41 @@ namespace
                                                  targetState.GetSnapshot());
         std::vector imports{rg::ImportBinding{version.GetResourceIndex(), targetState}};
         std::vector<rg::PassCallback> callbacks;
-        const auto composite = Take(session->AddCompositePass(
-            graph, imports, callbacks, first->color, {version, view.extent, outputDesc.format}));
+        SceneOutputTarget request{version, rhi::GetMipExtent(outputDesc, 0), outputDesc.format};
+        const auto append = [&](SceneOutputTarget targetInfo)
+        { return session->AddCompositePass(graph, imports, callbacks, first->color, targetInfo); };
+        if (processColor)
+        {
+            const auto reject = [&](SceneOutputTarget invalid)
+            {
+                const auto result = append(invalid);
+                core::Require(std::holds_alternative<SceneSessionError>(result) &&
+                                  imports.size() == 1 && callbacks.empty() &&
+                                  first->color.GetContentRevision() == colorRevision,
+                              "Invalid composition consumed the lease or changed the graph");
+            };
+            reject(request);
+            request.fitSource = view.extent;
+            auto wrong = request;
+            wrong.fitSource = next.extent;
+            reject(wrong);
+            wrong = request;
+            wrong.extent.width = 15;
+            reject(wrong);
+            wrong = request;
+            wrong.extent.height = 0;
+            reject(wrong);
+            wrong = request;
+            wrong.format = rhi::TextureFormat::Rgba8Srgb;
+            reject(wrong);
+            wrong = request;
+            wrong.encoding = static_cast<SceneOutputEncoding>(99);
+            reject(wrong);
+        }
+        const auto composite = Take(append(request));
+        core::Require(std::holds_alternative<SceneSessionError>(append(request)) &&
+                          callbacks.size() == 1 && imports.size() == 2,
+                      "A staged color must not enter the graph twice");
         const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
         std::ranges::reverse(imports);
         const auto& source = composite.sceneColor;

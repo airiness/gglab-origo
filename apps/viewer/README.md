@@ -68,6 +68,7 @@ the scene shaders and the selected backend. Supply an explicit action such as
 | Pan | Middle- or right-drag. |
 | Zoom | Scroll over the viewport. |
 | Restore the initial view | **Reset camera** |
+| Change the scene resolution | Choose **Native**, **960x540** or **800x600** under **Inspect graphs**. |
 | Edit a sculpture | Select it in the list, edit its position and click **Apply**. Toggle **Raster enabled** or change section colors. |
 | Compare base colors | Clear **Directional light**. |
 | Check an edit on the GPU | Click **Read GPU** to request fresh probe results. |
@@ -79,6 +80,22 @@ Launch with `--animation-time 2` to start paused at two seconds.
 For a simple edit, run `& $viewer --raster-fixture`. Select **Right**, set **X** to `5`
 and click **Apply**. The edit uploads 112 bytes. The GPU reports `(6, 2, 3, 1)` for
 Right while Left stays at `(-1, 2, 3, 1)`.
+
+**Native** follows the current output size. The fixed presets change the camera
+aspect and scene attachments on the next view. The window keeps its target
+size and centers the complete image with opaque black bars as needed.
+Text and controls stay at target resolution. Camera gestures start inside
+the image and outside the controls. A preset that would shrink either axis
+is unavailable. If a resize makes the selected preset too large, the Viewer
+reports native output and resumes the preset when it fits again.
+
+To check the handoff, use a 1280x720 client with `--raster-fixture` and
+`--window-diagnostics`. With no edits, select **960x540**, then **Native**.
+Match each publication point and color revision to its window output. Expect
+one generation throughout the switch and no `window-rebuild` events. With
+**800x600**, the scene covers columns 160 through 1119 and the panel can
+cover part of the left bar. Compare the [offscreen checks](../../src/render/tests/standalone/README.md#scene-resolution)
+for exact pre-overlay colors.
 
 ## Rendering options
 
@@ -170,7 +187,11 @@ This example includes pass timings and Detailed geometry work.
 
 In **Profiler → Measure**, choose the anchor, warm-up, sample count (up to 300), attempt
 limit, deadline in milliseconds and required channels. **Start measurement** takes effect
-on the next operation, after frame pacing and slot checks.
+on the next operation, after frame pacing and slot checks. The report requires
+equal scene and output sizes. If they differ, the Viewer explains why it cannot
+start and keeps drawing at your chosen resolution. Select **Native** and start
+again. A fixed preset matching the output or temporarily falling back to native
+size also qualifies.
 Collection continues with the panel hidden. Resizing, minimizing, rebuilding the swapchain
 or changing recording or work settings ends the measurement.
 

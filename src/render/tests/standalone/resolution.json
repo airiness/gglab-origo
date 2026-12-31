@@ -1,0 +1,12 @@
+{
+  "namespace": "Project",
+  "programs": [
+    {
+      "name": "ResolutionPattern",
+      "source": "ResolutionPattern.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["ColorInputs.h"],
+      "entryPoints": ["fullscreen", "pattern"]
+    }
+  ]
+}

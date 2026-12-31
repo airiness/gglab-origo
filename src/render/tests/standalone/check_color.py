@@ -52,17 +52,22 @@ def verify(directory, diagnostics):
     if images[1] != expected:
         raise ValueError("The channel permutation did not preserve every pixel")
 
+    check_receipts(directory, diagnostics, [False, True, False])
+
+
+def check_receipts(directory, diagnostics, passes):
     lines = (directory / "scene.log").read_text(encoding="utf-8").splitlines()
     frames = records(lines, "frame")
     imports = records(lines, "consume")
     scenes = records(lines, "scene")
-    if len(frames) != 3 or len(imports) != 3 or len(scenes) != 3 * int(diagnostics):
+    count = len(passes)
+    if len(frames) != count or len(imports) != count or len(scenes) != count * int(diagnostics):
         raise ValueError("Unexpected receipt count")
     if lines.count("shutdown=ok") != 1 or lines[-1] != "shutdown=ok":
         raise ValueError("Missing successful shutdown")
     completed = 0
     for i, (frame, sample) in enumerate(zip(frames, imports), 1):
-        enabled = int(i == 2)
+        enabled = int(passes[i - 1])
         point = int(frame["point"])
         color = int(frame["color"])
         if not completed < point < int(frame["completed"]) or color <= 0:
