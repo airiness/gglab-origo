@@ -81,7 +81,8 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_executable(origo-foundry-tests tests/SimulationTests.cpp tests/Reference.cpp tests/Reference.h
-        tests/CheckReplayFiles.cmake tests/CheckRecording.cmake)
+        tests/CheckReplayFiles.cmake tests/CheckRecording.cmake
+        tests/visibility_reference.py tests/visibility_cases.py)
     target_link_libraries(origo-foundry-tests PRIVATE origo-foundry-simulation)
     target_include_directories(origo-foundry-tests PRIVATE .)
     origo_set_msvc_options(origo-foundry-tests)
@@ -94,6 +95,14 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/recipes")
     set_tests_properties(origo-foundry-simulation PROPERTIES LABELS core)
     set_tests_properties(origo-foundry-turnover PROPERTIES LABELS extended)
+    find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME origo-foundry-visibility COMMAND "${Python3_EXECUTABLE}" -I -B -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/visibility_cases.py")
+        set_tests_properties(origo-foundry-visibility PROPERTIES LABELS core)
+    else()
+        message(STATUS "Foundry visibility reference omitted (requires Python 3.8+)")
+    endif()
     add_test(NAME origo-foundry-replay COMMAND origo-foundry-replay
         "${CMAKE_CURRENT_SOURCE_DIR}/recipes/last-slot.txt")
     add_test(NAME origo-foundry-replay-files COMMAND "${CMAKE_COMMAND}"

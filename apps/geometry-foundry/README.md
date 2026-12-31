@@ -426,6 +426,47 @@ publication, binding or material identities. Synthetic orders exercise the
 reader only. Keep the shorter CPU cases in `origo-foundry-pressure` for
 routine regression and use this matrix when changing consumption or drawing.
 
+### CPU visibility reference
+
+Run from the repository root with Python 3.8 or later. The first command
+also runs as `origo-foundry-visibility` in a top-level Foundry test build
+when Python is available. Both graphics backends can be disabled.
+
+```powershell
+$test = "apps/geometry-foundry/tests/visibility_cases.py"
+python -I -B -S $test
+python -I -B -S $test --runs $out
+python -I -B -S $test --right-cut $image
+```
+
+`--runs` accepts one backend's eight Detailed directories from the direct
+drawing recipe above. It reads the original recipe, publication and direct
+image in each directory. It checks the first publication's FP32 transforms,
+bindings, fixed slots, compact prefix and same-index compute results.
+Use the original drawing check separately for the snapshots and plain runs.
+
+The CPU reference tests rays through all 64 × 64 pixel centers against
+the indexed triangles. Direct uses every enabled section. A capacity
+experiment uses only sections in its independently specified reservation
+prefix. A separate screen-space rasterizer produces simulated visibility
+bytes. The checks follow each code through the group, item, section and
+standard triangle, including reordered groups and same-color face changes.
+The two-cube case uses first-generation bindings, no near-plane crossings
+and a fixed unlit palette. Grid and storage checks model a 16-triangle group,
+32,768 groups per row and a 64-thread linear clear.
+
+`--right-cut` checks a tightly packed, top-left, linear RGBA8 image of the
+`right` recipe with culling on and capacity 2. Use the resolved scene before
+any optional color processing. The mask excludes centers less than 1/16
+pixel from any projected edge of B. Of 4,073 stable pixels, 31 change color
+and 29 switch faces without changing color. Passing the full Direct image
+must fail at (40,32). The image alone cannot prove the identity at (38,32).
+The `left` control has identical full and limited colors.
+
+The JSON separates simulated results, optional Direct inputs and expected
+rejections. These CPU checks do not submit draws, test a device's UNORM
+conversion or qualify an indirect rendering path.
+
 ### Capacity and dispatch boundaries
 
 The same console host supports the following independent one-tick inputs.
