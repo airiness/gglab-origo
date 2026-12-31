@@ -395,10 +395,12 @@ else()
         tests/OffscreenSubmissionTests.cpp)
 endif()
 
+set(viewerWindowTests tests/WindowOutputTests.cpp tests/GraphCommandTests.cpp
+    tests/GraphCommandTests.h tests/check_graph_commands.py)
 if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING
     AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
-    add_executable(origo-viewer-window-tests tests/WindowOutputTests.cpp)
+    add_executable(origo-viewer-window-tests ${viewerWindowTests})
     if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_VIEWER_WINDOW)
         target_sources(origo-viewer-window-tests PRIVATE tests/check_investigation.py)
         target_link_libraries(origo-viewer-window-tests PRIVATE origo::graph_capture)
@@ -427,14 +429,16 @@ if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND
     add_dependencies(origo-viewer-window-tests origo-viewer-shaders)
     add_test(NAME origo-viewer-window-settlement COMMAND origo-viewer-window-tests
         "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
+    add_test(NAME origo-viewer-graph-commands COMMAND ${viewerPython}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_graph_commands.py" "$<TARGET_FILE:origo-viewer-window-tests>")
     add_test(NAME origo-viewer-instance-identity COMMAND origo-viewer-window-tests --instance-identity)
     add_test(NAME origo-viewer-courtyard-assembly COMMAND origo-viewer-window-tests --courtyard-assembly)
     add_test(NAME origo-viewer-courtyard-animation COMMAND origo-viewer-window-tests --courtyard-animation)
-    set_tests_properties(origo-viewer-window-settlement origo-viewer-instance-identity
+    set_tests_properties(origo-viewer-window-settlement origo-viewer-graph-commands origo-viewer-instance-identity
         origo-viewer-courtyard-assembly origo-viewer-courtyard-animation
         PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
-    origo_exclude_sources(tests/WindowOutputTests.cpp)
+    origo_exclude_sources(${viewerWindowTests})
 endif()
 
 if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND TARGET origo_profiler_panel

@@ -32,6 +32,37 @@ python -I -B -S tools/capture/measurement.py --report src/devtools/capture/tests
 Expect one member, `stop=complete` and `success=True`. The report records
 uncapped frame starts and FIFO presentation. The original VSync request is unknown.
 
+## Recorded graph commands
+
+For a Windows engine build with Viewer, its window, tests and the Vulkan shader profile,
+build `origo-viewer-window-tests`. Run the CPU checks using the [build variables](#build-and-run).
+
+~~~powershell
+ctest @tests -R '^origo-viewer-(graph-commands|window-settlement)$' --no-tests=error
+~~~
+
+`origo-viewer-graph-commands` compares recorded arguments in memory and checks the Viewer
+JSON projection with a mixed command sequence. The fixture runs without a device.
+`runSchemaVersion` stays at 5. New graphs declare `commandSchemaVersion: 1` and each
+command carries a `kind` and one payload.
+
+| Kind | Payload |
+|---|---|
+| `dispatch` | `groups` with three direct dispatch counts |
+| `draw` | `draw` with the first vertex, vertex count, first instance and instance count |
+| `mesh-indirect` | `meshDraw` with `argumentAccess`, `offsetBytes`, `sizeBytes`, `viewport` and `scissor` |
+
+`argumentAccess` indexes the pass's access list. The byte range locates a device-read
+record. Actual mesh group counts remain unknown. Each rectangle has `x`, `y`, `width`
+and `height`. Shader inputs stay associated with their original command.
+
+The [courtyard reader](run_courtyard_capture.py) also accepts untagged v5 commands
+with exactly one legacy payload (`groups` or `draw`). It rejects unknown schema versions,
+unknown kinds and mismatched payloads. The direct courtyard recipe and the frozen
+section proof cannot establish an indirect draw. With Capture enabled, the window
+settlement test checks that the latter reports failed command evidence and recovers
+on a valid direct record. These checks do not enable mesh rendering.
+
 ## Build and run
 
 Choose the [build options](#build-variants) for your check, then run the

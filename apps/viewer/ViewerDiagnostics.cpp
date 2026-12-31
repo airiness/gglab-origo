@@ -2,6 +2,8 @@
 
 #include "ViewerError.h"
 
+#include <stdexcept>
+
 namespace origo::viewer
 {
     namespace
@@ -367,6 +369,8 @@ namespace origo::viewer
                               {"kind", pass.kind},
                               {"accesses", std::move(accesses)}});
         }
+        // This is the Viewer wire format. The graph's in-memory schema is independent.
+        constexpr uint32_t kCommandSchemaVersion = 1;
         auto commands = Json::array();
         for (const auto& command : run.commands)
         {
@@ -374,15 +378,38 @@ namespace origo::viewer
                 {"pass", command.pass}, {"name", command.name}, {"accesses", command.accesses}};
             if (const auto* groups = std::get_if<std::array<uint32_t, 3>>(&command.arguments))
             {
+                value["kind"] = "dispatch";
                 value["groups"] = *groups;
+            }
+            else if (const auto* draw = std::get_if<rhi::DrawArguments>(&command.arguments))
+            {
+                value["kind"] = "draw";
+                value["draw"] = {{"firstVertex", draw->firstVertex},
+                                 {"vertexCount", draw->vertexCount},
+                                 {"firstInstance", draw->firstInstance},
+                                 {"instanceCount", draw->instanceCount}};
+            }
+            else if (const auto* mesh =
+                         std::get_if<rendergraph::RecordedMeshDraw>(&command.arguments))
+            {
+                // The device reads its group counts at this pass-local argument location.
+                const auto rectangle = [](const auto& rect)
+                {
+                    return Json{{"x", rect.x},
+                                {"y", rect.y},
+                                {"width", rect.width},
+                                {"height", rect.height}};
+                };
+                value["kind"] = "mesh-indirect";
+                value["meshDraw"] = {{"argumentAccess", mesh->argumentAccess},
+                                     {"offsetBytes", mesh->bytes.offsetBytes},
+                                     {"sizeBytes", mesh->bytes.sizeBytes},
+                                     {"viewport", rectangle(mesh->viewport)},
+                                     {"scissor", rectangle(mesh->scissor)}};
             }
             else
             {
-                const auto& draw = std::get<rhi::DrawArguments>(command.arguments);
-                value["draw"] = {{"firstVertex", draw.firstVertex},
-                                 {"vertexCount", draw.vertexCount},
-                                 {"firstInstance", draw.firstInstance},
-                                 {"instanceCount", draw.instanceCount}};
+                throw std::runtime_error("Unsupported Viewer graph command");
             }
             commands.push_back(std::move(value));
         }
@@ -397,6 +424,7 @@ namespace origo::viewer
         }
         return {{"snapshotSchemaVersion", graph.schemaVersion},
                 {"runSchemaVersion", run.schemaVersion},
+                {"commandSchemaVersion", kCommandSchemaVersion},
                 {"shaderInputs", InputStatus(run.inputStatus)},
                 {"point", run.point ? Json(run.point->GetValue()) : Json(nullptr)},
                 {"resources", std::move(resources)},

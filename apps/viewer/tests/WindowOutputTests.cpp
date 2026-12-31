@@ -1,3 +1,5 @@
+#include "GraphCommandTests.h"
+
 #include <origo/viewer/OrbitCamera.h>
 #include "../ViewerWork.h"
 #include "../SceneShaders.h"
@@ -544,6 +546,8 @@ namespace origo::viewer
                 gpu.Complete(warm.publication.point);
             }
             run.Poll();
+            bool rejectedIndirect = true;
+            bool restoredDirect = true;
             std::shared_ptr<const Diagnostics> baseline;
             const auto sample = [&](uint32_t capacity, uint32_t section)
             {
@@ -576,27 +580,11 @@ namespace origo::viewer
                     return a.name == b.name && a.kind == b.kind &&
                            std::ranges::equal(a.accesses, b.accesses, sameAccess);
                 };
-                const auto sameCommand = [](const auto& a, const auto& b)
-                {
-                    using Groups = std::array<uint32_t, 3>;
-                    if (a.name != b.name || a.pass != b.pass || a.accesses != b.accesses ||
-                        a.arguments.index() != b.arguments.index())
-                    {
-                        return false;
-                    }
-                    if (const auto* dispatch = std::get_if<Groups>(&a.arguments))
-                    {
-                        return *dispatch == std::get<Groups>(b.arguments);
-                    }
-                    const auto& x = std::get<rhi::DrawArguments>(a.arguments);
-                    const auto& y = std::get<rhi::DrawArguments>(b.arguments);
-                    return x.firstVertex == y.firstVertex && x.vertexCount == y.vertexCount &&
-                           x.firstInstance == y.firstInstance && x.instanceCount == y.instanceCount;
-                };
                 Require(
                     data->graph.resources.size() == baseline->graph.resources.size() &&
                         std::ranges::equal(data->graph.passes, baseline->graph.passes, samePass) &&
-                        std::ranges::equal(data->run.commands, baseline->run.commands, sameCommand),
+                        std::ranges::equal(data->run.commands, baseline->run.commands,
+                                           tests::SameCommand),
                     "command control changed graph topology, dispatch groups or draws");
                 const auto* scene = row ? recorder.History().Scene(row->primary.id) : nullptr;
                 Require(!receipt.uploadBytes && scene &&
@@ -647,6 +635,19 @@ namespace origo::viewer
                                 !missing.draw && missing.section,
                             "inferred missing command data from related inputs");
                 }
+                auto mixed = std::make_shared<Diagnostics>(*data);
+                mixed->run.commands.push_back({0, "Indirect", rendergraph::RecordedMeshDraw{}, {}});
+                auto changed = receipt;
+                changed.graphDiagnostics = std::shared_ptr<const Diagnostics>{mixed};
+                const auto unsupported = ProjectScene(row->primary.id, changed, nullptr);
+                // Finish the pending sample before reporting a projection failure.
+                rejectedIndirect = rejectedIndirect &&
+                                   unsupported.commands == capture::Delivery::Failed &&
+                                   !unsupported.work && !unsupported.draw && unsupported.section;
+                const auto recovered = ProjectScene(row->primary.id, receipt, nullptr);
+                restoredDirect = restoredDirect &&
+                                 recovered.commands == capture::Delivery::Available &&
+                                 recovered.draw && recovered.work;
                 const auto result = *scene;
                 const auto reads = gpu.GetReadbackIds().subspan(start);
                 Require(reads.size() == 3, "unexpected Statistics copies");
@@ -671,6 +672,9 @@ namespace origo::viewer
                     "failed to distinguish commands at equal group or vertex counts");
             Require(session.Close().canDestroy && !gpu.HasBackendViolations(),
                     "command samples did not drain");
+            Require(rejectedIndirect,
+                    "Direct section evidence silently dropped an indirect command");
+            Require(restoredDirect, "Direct section evidence failed after rejection");
             std::cout << "Finalize capacity " << a.work->finalize.capacity << " -> "
                       << b.work->finalize.capacity << ", equal-length Draw firstIndex "
                       << b.draw->firstIndex << " -> " << c.draw->firstIndex << '\n';
@@ -4071,6 +4075,11 @@ try
     }
 #endif
     origo::core::Require(argc == 2, "expected the scene shader directory");
+    if (std::string_view(argv[1]) == "--graph-commands")
+    {
+        origo::viewer::tests::CheckGraphCommands();
+        return 0;
+    }
     if (std::string_view(argv[1]) == "--instance-identity")
     {
         origo::viewer::tests::ViewerSceneTestAccess::CheckIdentityAfterReorder();

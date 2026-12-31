@@ -121,6 +121,18 @@ namespace origo::viewer
         bool RecordCommands(const render::SceneGraphDiagnostics& data,
                             capture::SceneEvidence& scene)
         {
+            // The frozen section proof only represents direct draws and compute dispatches.
+            // Sparse shader inputs cannot tell us whether an indirect command was omitted.
+            if (!std::ranges::all_of(
+                    data.run.commands,
+                    [](const auto& command)
+                    {
+                        return std::holds_alternative<rhi::DrawArguments>(command.arguments) ||
+                               std::holds_alternative<std::array<uint32_t, 3>>(command.arguments);
+                    }))
+            {
+                return false;
+            }
             std::optional<capture::WorkDispatch> append, finalize;
             std::optional<capture::BufferAccess> bucket;
             bool cull = false;

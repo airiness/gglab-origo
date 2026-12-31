@@ -1,10 +1,12 @@
 """Exercise the deployed comparator with independently packed CPU controls."""
 
+import copy
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 
@@ -33,6 +35,50 @@ class Comparison(unittest.TestCase):
         report = json.loads((output / "comparison.json").read_bytes())
         self.assertEqual(report["status"], json.loads(proc.stdout)["status"])
         return report
+
+    def test_command_versions(self):
+        from comparison_rules import compare_graphs
+
+        def graph(point, name, command):
+            access = dict(resource=0, sources=[dict(importedRevision=7)])
+            return dict(point=point, runSchemaVersion=5, exports=[], synchronization="",
+                        resources=[dict(name="Scene Color"), dict(name="Offscreen output")],
+                        passes=[dict(name=name, index=0, kind=1, accesses=[access])],
+                        commands=[{"name": name, "pass": 0, "accesses": [0], **command}])
+
+        legacy = dict(sceneGraph=graph(1, "Geometry Pass", dict(groups=[1, 2, 3])),
+                      outputGraph=graph(2, "Composite scene color", dict(
+                          draw=dict(firstVertex=0, vertexCount=3, firstInstance=0, instanceCount=1))))
+        saved = copy.deepcopy(legacy)
+        tagged = copy.deepcopy(legacy)
+        for role, kind in (("sceneGraph", "dispatch"), ("outputGraph", "draw")):
+            tagged[role]["commandSchemaVersion"] = 1
+            tagged[role]["commands"][0]["kind"] = kind
+
+        def side(frame):
+            courtyard.verify_graphs(frame["sceneGraph"], frame["outputGraph"], 1, 2, 7, "Offscreen output")
+            return SimpleNamespace(case="viewer-courtyard", topology=["first"],
+                                   conditions={"inspection": "statistics"},
+                                   graphs=courtyard.comparison_frame(frame))
+
+        a, b = side(legacy), side(tagged)
+        for left, right in ((a, b), (b, a)):
+            self.assertEqual(compare_graphs(left, right)["status"], "equivalent")
+        self.assertEqual(legacy, saved)
+        changed = copy.deepcopy(tagged)
+        changed["outputGraph"]["commands"][0]["draw"]["firstVertex"] += 1
+        result = compare_graphs(a, side(changed))
+        self.assertEqual(result["status"], "different")
+        changes = result["events"]["outputGraph"]["lanes"]["business"]["firstChanges"]
+        self.assertEqual(changes["commands"]["right"][0]["draw"]["firstVertex"], 1)
+        dispatch = tagged["sceneGraph"]["commands"]
+        for commands, reason in (([], "composite draw"), (dispatch, "composite draw"),
+                                 ([dict(dispatch[0], kind="unknown")], "command kind")):
+            damaged = copy.deepcopy(tagged)
+            damaged["outputGraph"]["commands"] = commands
+            with self.assertRaisesRegex(ValueError, reason):
+                side(damaged)
+            self.assertEqual(compare_graphs(a, side(tagged))["status"], "equivalent")
 
     def test_reorder_and_loss(self):
         original = list(range(25))
@@ -107,6 +153,8 @@ class Comparison(unittest.TestCase):
 if __name__ == "__main__":
     BUNDLE = Path(sys.argv.pop()).resolve()
     TOOL = BUNDLE.with_name("origo-capture" + (".exe" if sys.platform == "win32" else ""))
-    sys.path[:0] = [str(Path(__file__).resolve().parent), str(BUNDLE)]
+    sys.path.insert(0, str(BUNDLE))
+    import run_courtyard_capture as courtyard
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from check_detailed import A, B, delivery, rejected
     unittest.main()
