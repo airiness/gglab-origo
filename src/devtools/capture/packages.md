@@ -58,6 +58,8 @@ Missing VSync requests remain unknown. Offscreen reports have no window conditio
 
 ## Archive Viewer Detailed work
 
+Use a reader built with [Viewer checks](README.md#viewer-checks).
+
 Build `origo-viewer` with the desired backends. It runs independently of Capture IO
 and can be deployed separately. Run from the source root with a fresh export directory
 and a different, fresh destination for each package.

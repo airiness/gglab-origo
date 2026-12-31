@@ -76,6 +76,24 @@ the tools are under **Tools**. The Viewer workspace omits the offline tools.
 The build uses Python 3.8 or newer and the project's pinned nlohmann JSON library.
 Capture IO uses Windows CNG or OpenSSL Crypto for SHA-256.
 
+### Viewer checks
+
+The generic reader validates Clear, measurement and execution snapshots without
+any application sources. The comparator also handles generic captures. It cannot
+verify a `viewer-detailed/1` delivery, attribute fixed placements or check a Viewer
+replay without the trusted courtyard rules. Missing rules give an explicit error.
+
+A build with Viewer supplies those rules. To include them in a CPU-only build,
+add `"-DORIGO_CAPTURE_VIEWER_TESTS=$PWD/apps/viewer/tests"` to the configure command
+above. To package just the reader with the same checks, run
+
+```powershell
+python -B -I -S tools/capture/build_reader.py viewer-reader.pyz --viewer-tests apps/viewer/tests
+```
+
+Add `--compare` or `--mcp` for the other bundles. Choose a trusted source directory
+at build time. The deployed bundles never import checks from a capture.
+
 ## Verify a measurement
 
 Use the checked-in measurement below to try the tools without launching a host.
@@ -86,7 +104,7 @@ every import.
 $tool = "$io/Release/origo-capture.exe"
 $reader = "$io/capture-reader.pyz"
 $package = "$io/measurement-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
-& $tool pack-measurement apps/viewer/tests/viewer-window-fifo-v3.json $package
+& $tool pack-measurement src/devtools/capture/tests/viewer-window-fifo-v3.json $package
 if ($LASTEXITCODE) { throw "Could not publish the package" }
 & $tool inspect $package
 python -I -B -S $reader $package

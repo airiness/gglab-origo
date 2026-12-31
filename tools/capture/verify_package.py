@@ -12,10 +12,10 @@ import sys
 import time
 from typing import NamedTuple
 
-from courtyard_reference import FIXED, INSTANCES, SHOTS, verify_courtyard_data
+from capture_features import VIEWER
 from d3d12_diagnostics import d3d12_evidence
 from rhi_diagnostics import check_teardown
-import run_measurement
+import measurement
 import verify_snapshot
 from vulkan_layers import check_diagnostics, check_layers
 from work_reference import (
@@ -326,29 +326,29 @@ def check_report_shape(header, rows, summary):
     require(header["schema"] == MEASUREMENT_SCHEMA,
             "Unsupported measurement schema: packages require " + MEASUREMENT_SCHEMA)
     require(isinstance(rows, list) and len(rows) <= MAX_MEMBERS, "Invalid measurement member array")
-    require(header["deadlineMs"] is None or run_measurement.uint(header["deadlineMs"]) < 2**32,
+    require(header["deadlineMs"] is None or measurement.uint(header["deadlineMs"]) < 2**32,
             "Invalid deadline")
     workload = header["workload"]
     if workload["event"] == "viewer-window":
-        run_measurement.number(workload["workBudgetBytes"])
-        require(all(run_measurement.uint(n) < 2**32 for n in workload["extent"]), "Invalid extent")
+        measurement.number(workload["workBudgetBytes"])
+        require(all(measurement.uint(n) < 2**32 for n in workload["extent"]), "Invalid extent")
     elif workload["event"] == "courtyard-benchmark":
         for name in ("schemaVersion", "warmup", "frames", "outputSlots", "workBudgetBytes",
                      "workBudgetGroups", "firstSequence", "lastSequence", "firstScenePoint",
                      "lastOutputPoint", "draws", "triangles", "tableBytes", "composites",
                      "observations", "budgetFull", "submittedNs", "completedNs", "collectedNs"):
-            run_measurement.uint(workload[name])
+            measurement.uint(workload[name])
     # These fixed capacities and widths belong to the exported v3 records. Check them
     # before the offline verifier allocates per-scope or per-timestamp working arrays.
     for row in rows:
         require(len(row["scopes"]) <= MAX_SCOPES and len(row["counters"]) <= MAX_COUNTERS,
                 "Too many CPU records")
         if "workload" in row:
-            require(run_measurement.text(row["workload"]), "Invalid member workload")
+            require(measurement.text(row["workload"]), "Invalid member workload")
         for graph in (row["sceneGraph"], row["outputGraph"]):
-            require(run_measurement.uint(graph["queue"]) < 2**32
-                    and run_measurement.uint(graph.get("validBits", 0)) < 2**32
-                    and run_measurement.uint(graph.get("passCount", 0)) <= MAX_TIMED_PASSES
+            require(measurement.uint(graph["queue"]) < 2**32
+                    and measurement.uint(graph.get("validBits", 0)) < 2**32
+                    and measurement.uint(graph.get("passCount", 0)) <= MAX_TIMED_PASSES
                     and len(graph.get("ticks", ())) <= MAX_TICKS,
                     "Invalid graph queue or timing capacity")
         require(row["sceneGraph"]["point"] != "0" or row["work"]["state"] != "pending-at-cutoff",
@@ -365,7 +365,7 @@ def verify_measurement(root, manifest):
     header, rows, summary = document["header"], document["members"], document["summary"]
     check_report_shape(header, rows, summary)
     # The return value is a list of courtyard records, not a measurement verdict.
-    run_measurement.verify(document)
+    measurement.verify(document)
     same(manifest["run"], dict(scope="native", id=header["run"]), "measurement run")
     same(manifest["cutoffDomain"], "history-position", "measurement cutoff domain")
     same(manifest["cutoff"], header["cutoff"], "measurement cutoff")
@@ -378,7 +378,7 @@ def verify_measurement(root, manifest):
                   cutoffDomain=manifest["cutoffDomain"], cutoff=header["cutoff"], **window)
     result.update(summary)
     if header["workload"]["event"] == "viewer-window":
-        result["windowConditions"] = run_measurement.window_conditions(header["workload"])
+        result["windowConditions"] = measurement.window_conditions(header["workload"])
     return result
 
 
@@ -395,13 +395,14 @@ def vector(values, size, *, position=False):
             require(len(value) == 1 and word(value["fp32Bits"]) & exponent == exponent,
                     "Invalid non-finite coordinate")
         else:
-            run_measurement.finite(value)
+            measurement.finite(value)
 
 
 def check_delivery(document):
+    from courtyard_reference import FIXED, INSTANCES, SHOTS
     device, receipt, work = (document[k] for k in ("device", "receipt", "work"))
     require(document["schema"] == DETAILED_SCHEMA and document["shot"] in SHOTS
-            and device["event"] == "device" and run_measurement.text(device["adapter"]["name"])
+            and device["event"] == "device" and measurement.text(device["adapter"]["name"])
             and device["binding"] == {"vulkan": "VulkanMutableV1", "d3d12": "D3d12DirectV1"}[device["backend"]],
             "Invalid Viewer Detailed source")
     require(receipt["geometryWorkStatus"] == "Submitted" and receipt["queue"] == "graphics"
@@ -409,7 +410,7 @@ def check_delivery(document):
             and work["event"] == "geometry-work", "Expected a submitted Detailed observation")
     identities = ("scene", "revision", "sequence", "point", "colorRevision", "outputSubmissionPoint")
     for key in identities:
-        require(run_measurement.uint(receipt[key]) > 0, "Missing submission identity")
+        require(measurement.uint(receipt[key]) > 0, "Missing submission identity")
     require(receipt["outputSubmissionPoint"] > receipt["point"], "Invalid output point")
     for key in (*identities, "queue", "inspection", "frustumCulling", "extent", "worldToView",
                 "verticalFovRadians", "nearPlaneMeters", "clearColor", "directionalLight", "light"):
@@ -419,10 +420,10 @@ def check_delivery(document):
     vector(work["worldToClip"], 16)
     vector(work["clearColor"], 4)
     vector(work["light"]["towardLight"], 3)
-    require(work["directionalLight"] is True and 0 < run_measurement.finite(work["verticalFovRadians"]) / 2 < math.pi / 2
-            and run_measurement.finite(work["nearPlaneMeters"]) > 0, "Invalid courtyard view")
+    require(work["directionalLight"] is True and 0 < measurement.finite(work["verticalFovRadians"]) / 2 < math.pi / 2
+            and measurement.finite(work["nearPlaneMeters"]) > 0, "Invalid courtyard view")
     for key in ("intensity", "ambient"):
-        run_measurement.finite(work["light"][key])
+        measurement.finite(work["light"][key])
     verify_projection(work)
     capacity = word(work["capacity"])
     limit = receipt["requestedCapacity"]
@@ -434,12 +435,12 @@ def check_delivery(document):
     require(("evidence" in work) == ("failure" in work) == rejected, "Invalid failure branch")
     if rejected:
         issue = work["failure"]
-        require(run_measurement.text(work["error"]) and run_measurement.text(issue["resource"])
-                and run_measurement.text(issue["field"])
+        require(measurement.text(work["error"]) and measurement.text(issue["resource"])
+                and measurement.text(issue["field"])
                 and not any(k in work for k in (*ARRAYS, *counts, "observedSequence")),
                 "Missing or ambiguous producer rejection")
-        run_measurement.uint(issue["actual"])
-        run_measurement.uint(issue["expected"])
+        measurement.uint(issue["actual"])
+        measurement.uint(issue["expected"])
         resource, field = issue["resource"], issue["field"]
         eligible = {"status", "unknownStatus", "unwrittenTail", "padding0", "padding1",
                     "materialGeneration", "geometrySlot", "materialSlot", "mapSlot", *ITEM_FIELDS}
@@ -479,6 +480,9 @@ def check_delivery(document):
 
 
 def verify_detailed(root, manifest):
+    require(VIEWER, "Cannot verify viewer-detailed/1 without the Viewer courtyard rules")
+    from courtyard_reference import FIXED, verify_courtyard_data
+
     payload = inventory(root, manifest, DETAILED_FILES)["work"]
     document = decode(payload)
     data, entry = check_delivery(document)

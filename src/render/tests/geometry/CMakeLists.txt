@@ -1,0 +1,7 @@
+add_executable(origo-render-geometry-tests GeometrySceneTests.cpp)
+target_link_libraries(origo-render-geometry-tests PRIVATE origo::geometry origo::render)
+origo_set_msvc_options(origo-render-geometry-tests)
+set_property(TARGET origo-render-geometry-tests PROPERTY FOLDER "Tests/Render")
+origo_source_tree(origo-render-geometry-tests .)
+add_test(NAME origo-render-geometry COMMAND origo-render-geometry-tests)
+set_tests_properties(origo-render-geometry PROPERTIES LABELS "core")

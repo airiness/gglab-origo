@@ -88,7 +88,7 @@ This profile cannot reconstruct a whole graph, a mesh or an arbitrary edit journ
 
 One `window` evidence item (`measurement.window/1`) refers to `report`, the original
 `origo.measurement/3` bytes in `measurement.json`. Only v3 is accepted here. Use
-the standalone `run_measurement.py --report` for v2 and final-dictionary v1 courtyard
+the standalone `tools/capture/measurement.py --report` for v2 and final-dictionary v1 courtyard
 reports. The native Run, dictionary generation, host, mode, anchor, target, actual
 count, stop and `history-position` cutoff are checked against the report. This cutoff
 is the history head at sealing, not the last operation, queue point or deadline.

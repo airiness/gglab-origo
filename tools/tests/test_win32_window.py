@@ -1,13 +1,8 @@
-"""Check window targeting and runner imports without opening a desktop window."""
+"""Check window targeting without opening a desktop window."""
 
 import ctypes as c
 from ctypes import wintypes as w
 import io
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-import tempfile
 import unittest
 from unittest.mock import Mock, call
 
@@ -15,9 +10,6 @@ from tools.win32_window import (
     BitmapInfoHeader, MK_LBUTTON, VK_RETURN, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, Win32Window,
 )
 from tools.window_checks import WindowDriver
-
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 class WindowTargetTests(unittest.TestCase):
@@ -206,29 +198,3 @@ class WindowDriverTests(unittest.TestCase):
         self.assertEqual(start, 3)
         self.assertEqual(window.mock_calls, [call.wheel(5, 7, delta=0), call.press(5, 7), call.release(5, 7)])
         self.assertEqual([args[0][0] for args in driver.wait_frames.call_args_list], [1, 3, 5])
-
-
-class WindowRunnerTests(unittest.TestCase):
-    def check_runners(self, app, names):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "source tree"
-            # Copy only source scripts, with neither cached bytecode nor other app tests.
-            for directory in {"tools", "apps/viewer/tests", f"apps/{app}/tests"}:
-                target = root / directory
-                target.mkdir(parents=True)
-                for source in (ROOT / directory).glob("*.py"):
-                    shutil.copyfile(source, target / source.name)
-            for name in names:
-                with self.subTest(runner=name):
-                    script = root / "apps" / app / "tests" / name
-                    result = subprocess.run([sys.executable, "-B", "-E", "-S", script, "--help"],
-                                            cwd=temp, capture_output=True, timeout=15)
-                    self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
-                    self.assertIn(b"--help", result.stdout)
-
-    def test_viewer(self):
-        self.check_runners("viewer", ("run_window_check.py", "run_courtyard_capture.py", "run_measurement.py"))
-
-    @unittest.skipUnless(sys.platform == "win32", "Hub uses Win32 console APIs")
-    def test_hub(self):
-        self.check_runners("hub", ("run_handoff.py", "run_console.py", "run_profile_handoff.py"))

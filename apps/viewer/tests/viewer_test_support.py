@@ -3,13 +3,12 @@
 import hashlib
 import os
 from pathlib import Path
-import sys
-
-from work_reference import ARRAYS, UNKNOWN_STATUS, require, verify_details, verify_projection
 
 # A deployed zipapp already contains these modules. Never search its surrounding directories.
 if Path(__file__).is_file():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from viewer_tools import require_tools
+    require_tools("capture/work_reference.py", "d3d12_diagnostics.py", "vulkan_layers.py")
+from work_reference import ARRAYS, UNKNOWN_STATUS, require, verify_details, verify_projection
 from tools.d3d12_diagnostics import D3D12_DEBUG_ENV, d3d12_evidence
 from tools.vulkan_layers import check_layers, layer_environment, layer_settings
 

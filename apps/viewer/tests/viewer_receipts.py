@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 from run_courtyard_capture import verify_offscreen
-from run_measurement import COURTYARD_SECTIONS, require, verify
+from measurement import COURTYARD_SECTIONS, require, verify
 from viewer_test_support import PREFIX
 
 

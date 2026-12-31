@@ -39,7 +39,7 @@ def changes(value, **fields):
     return dict(value, **fields)
 
 
-def exercise(tool, root):
+def exercise(tool, root, viewer_example):
     def invoke(*args, expected=0):
         before = snapshot(root)
         result = subprocess.run([tool, *args], cwd=root, capture_output=True, timeout=10)
@@ -131,9 +131,15 @@ def exercise(tool, root):
         check(changes(request, inputSha256=digest(encode(altered))), altered,
               rejected=("incompatible", "input"))
 
-    example = json.loads((RECIPES / "courtyard-replay.json").read_bytes())
-    conditions = example["conditions"]
+    conditions = dict(backend="vulkan", adapter=LUID, configuration="Develop",
+                      binding="VulkanMutableV1", fallback="none")
     base = changes(cases[COURTYARD]["template"], conditions=conditions)
+    example = changes(base, mode="diagnostic", allow=["capacity", "inspection"],
+                      overrides={"inspection": "detailed"})
+    if viewer_example:
+        supplied = json.loads(viewer_example.read_bytes())
+        require(supplied == example, "Viewer example differs from the registered diagnostic recipe")
+        example = supplied
     data = INPUTS[COURTYARD].read_bytes()
     plan = check(example, data)
     require(plan["observations"] == dict(capture="color", graphs="scene-and-output", inspection="detailed")
@@ -236,4 +242,4 @@ def exercise(tool, root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(), Path(directory))
+        exercise(Path(sys.argv[1]).resolve(), Path(directory), Path(sys.argv[2]) if len(sys.argv) > 2 else None)

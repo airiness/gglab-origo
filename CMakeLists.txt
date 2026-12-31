@@ -188,9 +188,9 @@ endif()
 
 # Keep the scene integration check available in RenderScene-only test builds.
 if(TARGET origo_render AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
-    add_subdirectory(apps/viewer/tests/geometry)
+    add_subdirectory(src/render/tests/geometry)
 else()
-    origo_exclude_sources(apps/viewer/tests/geometry/GeometrySceneTests.cpp)
+    origo_exclude_sources(src/render/tests/geometry/GeometrySceneTests.cpp)
 endif()
 set(ORIGO_APP_COMPONENTS "" CACHE STRING "Additional App targets to expose (names without origo::)")
 set(origoAppComponents "${ORIGO_APP_COMPONENTS}")
@@ -318,7 +318,8 @@ else()
     origo_exclude_sources(src/platform/tests/EventWaitTests.cpp)
 endif()
 
-if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND TARGET origo_app_pacing)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
+    AND (TARGET origo_app_pacing OR TARGET origo_app_entry))
     add_subdirectory(src/app/tests)
 else()
     origo_exclude_sources(src/app/tests/FramePacerTests.cpp src/app/tests/RunTests.cpp)
@@ -332,6 +333,13 @@ endif()
 
 if(ORIGO_BUILD_HUB)
     add_subdirectory(apps/hub)
+    if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+        get_target_property(viewerChecks origo-viewer ORIGO_VIEWER_CHECKS)
+        add_test(NAME origo-hub-window-runners COMMAND "${Python3_EXECUTABLE}" -B -I -S
+            "${viewerChecks}/check_window_runners.py" "${PROJECT_SOURCE_DIR}/tools"
+            --hub "${PROJECT_SOURCE_DIR}/apps/hub/tests")
+        set_tests_properties(origo-hub-window-runners PROPERTIES LABELS "core;hub;tools" TIMEOUT 60)
+    endif()
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-hub)
 elseif(ORIGO_BUILD_VIEWER)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT origo-viewer)

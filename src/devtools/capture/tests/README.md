@@ -38,8 +38,9 @@ controls, and check the reported names for missing files and directories.
 With the replay bundle deployed, `origo-capture-replay-contracts` also checks
 the frozen inputs in a Unicode output directory before host startup.
 
-`origo-capture-relocation` moves clear, measurement and Detailed packages out of the
-producer tree, removes their sources and checks both readers.
+`origo-capture-relocation` moves clear and measurement packages out of the producer
+tree, removes their sources and checks both readers. With
+[Viewer checks](../README.md#viewer-checks) it also moves Detailed packages.
 It also interrupts a child process after staging, checks both sides of publication, retries
 in a fresh directory and tests missing artifacts, cross-profile references and changed data
 with updated hashes. Keep external expectations when comparing runs. A different adapter
@@ -98,10 +99,16 @@ the producer. A change to the standalone verification rules rebuilds the Python 
 
 ## Viewer Detailed work
 
-`origo-capture-detailed` covers CPU controls including reordered reservations and invalid
-consumption. With Viewer enabled, `origo-capture-detailed-<backend>` runs the production
+`origo-capture-work` checks block reservations and tail initialization with two
+synthetic instances in every offline test build. Include [Viewer checks](../README.md#viewer-checks)
+to run `origo-capture-detailed` and `origo-capture-compare-courtyard` on real layout
+expectations, including reordered reservations and invalid consumption.
+The fixed reverse and overview JSON inputs stay with the registry because
+`check-recipe` validates their exact digests even without a launchable host.
+The Viewer supplies the diagnostic recipe with its narrower override list.
+With Viewer enabled, `origo-capture-detailed-<backend>` runs the production
 path. To repeat all three shots and six modes on a specific adapter, use the GPU
-build and the standalone [offline tools](../README.md#build-the-offline-tools).
+build and the standalone [offline tools with Viewer checks](../README.md#viewer-checks).
 
 ```powershell
 $viewer = "build/gpu/Develop/origo-viewer.exe"
@@ -109,7 +116,7 @@ $tool = "build/archive/Release/origo-capture.exe"
 $reader = "build/archive/capture-reader.pyz"
 & $viewer --backend vulkan --list-adapters
 $adapter = Read-Host 'Current adapter UUID or luid:<hex>'
-python -B -I -S src/devtools/capture/tests/check_detailed_gpu.py `
+python -B -I -S apps/viewer/tests/check_detailed_gpu.py `
     --viewer $viewer --tool $tool --reader $reader --backend vulkan --adapter $adapter `
     --matrix --strict-validation --output build/detailed-vulkan
 ```

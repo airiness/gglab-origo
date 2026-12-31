@@ -11,6 +11,11 @@ class TestHeaderBoundaries(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cmake"), "Requires CMake")
     def test_configured_links(self):
         cases = (
+            ("origo-app-entry-tests", "$<LINK_ONLY:origo::app_entry>", True),
+            ("origo-app-entry-tests", "$<LINK_ONLY:origo-viewer-runtime>", False),
+            ("origo-render-geometry-tests", "$<LINK_ONLY:origo::geometry>", True),
+            ("origo-render-geometry-tests", "$<LINK_ONLY:origo::render>", True),
+            ("origo-render-geometry-tests", "$<LINK_ONLY:origo-viewer-runtime>", False),
             ("origo_geometry", "origo::math", True),
             ("origo_geometry", "origo::render", False),
             ("origo-foundry-simulation", "origo::math", True),
@@ -78,6 +83,8 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "endforeach()\n"
                 "add_library(origo-foundry-simulation INTERFACE)\n"
                 "add_library(origo-foundry-replay INTERFACE)\n"
+                "add_library(origo-app-entry-tests INTERFACE)\n"
+                "add_library(origo-render-geometry-tests INTERFACE)\n"
                 "add_library(origo-viewer-runtime INTERFACE)\n"
                 "add_library(origo-hub-launch INTERFACE)\n"
                 "add_library(origo-hub INTERFACE)\n"

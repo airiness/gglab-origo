@@ -12,11 +12,8 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_replay_run import (MISSING, ROOT, check_replay_conflicts, compare, invoke, launch,
+from check_replay_run import (MISSING, check_replay_conflicts, compare, invoke, launch,
                               replay, request, require, source, unique_selector)
-
-sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
-import viewer_receipts
 
 COURTYARD = "viewer-courtyard"
 MEASUREMENT = "viewer-measurement"
@@ -284,6 +281,9 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     args.bundle = args.bundle.resolve()
+    sys.path.insert(0, str(args.bundle))
+    import viewer_receipts
+
     if args.output:
         args.output.mkdir(parents=True)
         check(args, args.output.resolve())

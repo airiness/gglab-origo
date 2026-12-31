@@ -1,5 +1,6 @@
 """Move mixed archives out of the producer tree and check publication and attribution."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -11,12 +12,11 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_detailed import A, B, delivery, rejected
 from check_packages import CLEAR, generate
 
 
 INTERRUPTED = 23
-PROFILES = ("clear", "measurement", "detailed")
+PROFILES = ("clear", "measurement")
 
 
 def sources(root, failure=False):
@@ -24,14 +24,17 @@ def sources(root, failure=False):
     generate(root / "run", backend="d3d12", stale=failure)
     recipe = shutil.copyfile(CLEAR, root / "recipe.json")
     window = json.loads(FIFO.read_bytes())
-    work = delivery(A+B[:2])
     if failure:
         window["summary"].update(stop="deadline", success=False)
-        work = rejected(work)
-    for name, data in (("window", window), ("work", work)):
-        (root / (name + ".json")).write_bytes(json.dumps(data).encode())
-    return {"clear": [root / "run", recipe], "measurement": [root / "window.json"],
-            "detailed": [root / "work.json"]}
+    report = root / "window.json"
+    report.write_bytes(json.dumps(window).encode())
+    inputs = {"clear": [root / "run", recipe], "measurement": [report]}
+    if "detailed" in PROFILES:
+        work = delivery(A+B[:2])
+        payload = root / "work.json"
+        payload.write_bytes(json.dumps(rejected(work) if failure else work).encode())
+        inputs["detailed"] = [payload]
+    return inputs
 
 
 def snapshot(root):
@@ -223,6 +226,10 @@ class Relocation(unittest.TestCase):
         report["summary"]["success"] = False
         replace(window, "measurement.json", json.dumps(report).encode())
         self.read(window, 1, structural=False)
+        if "detailed" in PROFILES:
+            self.check_detailed(packages)
+
+    def check_detailed(self, packages):
         detailed = shutil.copytree(packages["detailed", False], self.root / "edit detailed")
         work = delivery(A+B[:2])
         work["work"]["checks"] = delivery(B+A[:2])["work"]["checks"]
@@ -239,5 +246,13 @@ class Relocation(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    TOOL, TESTS, BUNDLE, FIFO = (Path(arg).resolve() for arg in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("files", nargs=4, type=Path, metavar="path")
+    parser.add_argument("--viewer-tests", type=Path)
+    args = parser.parse_args()
+    TOOL, TESTS, BUNDLE, FIFO = (path.resolve() for path in args.files)
+    if args.viewer_tests:
+        sys.path[:0] = [str(args.viewer_tests.resolve()), str(BUNDLE)]
+        from check_detailed import A, B, delivery, rejected
+        PROFILES += ("detailed",)
     unittest.main(argv=sys.argv[:1], verbosity=2)

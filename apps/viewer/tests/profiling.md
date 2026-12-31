@@ -54,7 +54,7 @@ $report = "$out/courtyard.json"
     --geometry-work detailed:auto --measure-offscreen all 2 300 1080 $report
 $measurementExit = $LASTEXITCODE
 if (Test-Path -LiteralPath $report -PathType Leaf) {
-    python -I -B -S apps/viewer/tests/run_measurement.py --report $report
+    python -I -B -S tools/capture/measurement.py --report $report
 }
 ```
 

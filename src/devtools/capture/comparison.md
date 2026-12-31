@@ -1,5 +1,7 @@
 # Compare runs offline
 
+For Detailed or Viewer replay inputs, include [Viewer checks](README.md#viewer-checks) when building the comparator.
+
 Select the questions your evidence can answer. For example, two runs with only
 Statistics can establish whether counts agree. They cannot establish which items
 were present. See [questions](#questions) and [exit codes](#exit-codes).

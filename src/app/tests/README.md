@@ -4,9 +4,9 @@ Run PowerShell from the repository root. The [Develop setup](../../../TESTING.md
 defines `$build`, `$config` and `$tests`. The [standalone pacer](#frame-pacing)
 uses its own build.
 
-Windowed Viewer builds also register `origo-app-entry`. Run
-`ctest @tests -R '^origo-app-entry$'` to check that the window-only entry rejects
-non-window requests and command-line help still works after each rejection.
+Request `ORIGO_APP_COMPONENTS=app_entry` with `BUILD_TESTING=ON` to run
+`origo-app-entry`. It checks initial results and execution identities using
+only the public App entry target.
 
 ## Frame pacing
 

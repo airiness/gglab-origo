@@ -3,6 +3,10 @@
 Run PowerShell from the repository root. Start with the [Python checks](#without-a-build-or-gpu)
 or [build the Viewer](#build-and-run). For interactive controls, see [Origo Viewer](../README.md).
 
+Windowed builds with tests register `origo-viewer-entry`. Run
+`ctest @tests -R '^origo-viewer-entry$'` to check that the window-only entry rejects
+non-window requests and command-line help still works after each rejection.
+
 ## Choose a check
 
 | Change | Checks |
@@ -22,7 +26,7 @@ Run the Python tests and verify a checked-in measurement report.
 
 ```powershell
 python -B -m unittest discover -s apps/viewer/tests
-python -I -B -S apps/viewer/tests/run_measurement.py --report apps/viewer/tests/viewer-window-fifo-v3.json
+python -I -B -S tools/capture/measurement.py --report src/devtools/capture/tests/viewer-window-fifo-v3.json
 ```
 
 Expect one member, `stop=complete` and `success=True`. The report records
@@ -99,15 +103,27 @@ and `shaders/DevtoolsOverlay/ImGui.orsc` only with a window. D3D12 adds
 Stop on configuration, build or installation failure. Use a new install prefix
 for recovery so stale files cannot mask a missing dependency.
 
-For the optional [offscreen check](rendering.md#first-world-offscreen-check)
-from a separate Viewer source copy, give the Python driver access to the
-matching engine's validation tools. Run in a clean directory without other
-`tools` packages. Use the backend and adapter selected for that check and a
-fresh evidence directory. Only the test driver needs these Python modules.
+For [offscreen](rendering.md#first-world-offscreen-check), courtyard and measurement
+drivers in a separate Viewer source tree, set `PYTHONPATH` to the absolute root of
+the matching engine for the child process. Use a single directory and omit
+`-E` and `-I` so Python reads it. The driver checks for its required files under
+`tools/` there. A missing module is an error, even when another copy exists near
+the Viewer. In the engine checkout, leave `PYTHONPATH` unset to use the local
+tools. Deployed reader, comparison and replay bundles use their packaged modules.
+
+Run from a clean directory. Check the three entry points before starting the
+Viewer. Use a fresh evidence directory and the selected backend and adapter.
 
 ```powershell
-cmake -E env "PYTHONPATH=$engine" python -B -S "$source/tests/run_offscreen_check.py" `
-    --viewer $viewer --backend $backend --adapter $adapter --strict-validation --output $evidence
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $true
+    foreach ($driver in 'run_offscreen_check', 'run_courtyard_capture', 'run_measurement') {
+        cmake -E env "PYTHONPATH=$engine" python -B -S "$source/tests/$driver.py" --help
+    }
+    cmake -E env "PYTHONPATH=$engine" python -B -S "$source/tests/run_offscreen_check.py" `
+        --viewer $viewer --backend $backend --adapter $adapter --strict-validation --output $evidence
+}
 ```
 
 ### Build variants

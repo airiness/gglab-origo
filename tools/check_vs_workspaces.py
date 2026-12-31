@@ -11,7 +11,7 @@ from generate_vs_filter import (
 
 
 HUB = PureWindowsPath("apps/hub/origo-hub.vcxproj")
-GEOMETRY_TEST = PureWindowsPath("apps/viewer/tests/geometry/origo-viewer-geometry-tests.vcxproj")
+GEOMETRY_TEST = PureWindowsPath("src/render/tests/geometry/origo-render-geometry-tests.vcxproj")
 WINDOW = FOUNDRY.with_name("origo-foundry-window.vcxproj")
 SIMULATION = FOUNDRY.with_name("origo-foundry-simulation.vcxproj")
 OFFSCREEN_WORK = FOUNDRY.with_name("origo-foundry-offscreen-work.vcxproj")
@@ -191,13 +191,9 @@ def check_solution(solution, startup):
         require(solution.parent.joinpath(*project.parts).is_file(),
                 f"{solution}: missing project file {project}")
     windows = (HUB, VIEWER, FOUNDRY) if startup == "hub" else (expected,)
-    applications = set(projects)
-    if startup == "foundry":
-        # RenderScene registers this CPU integration test even with Viewer disabled.
-        require(folders.get(GEOMETRY_TEST) == PureWindowsPath("Tests/Viewer"),
-                f"{solution}: missing or misplaced {GEOMETRY_TEST}")
-        applications.remove(GEOMETRY_TEST)
-    check_applications(solution, applications, windows)
+    require(folders.get(GEOMETRY_TEST) == PureWindowsPath("Tests/Render"),
+            f"{solution}: missing or misplaced {GEOMETRY_TEST}")
+    check_applications(solution, projects, windows)
     for window in windows:
         check_window(projects, folders, window)
     if FOUNDRY in windows:

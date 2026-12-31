@@ -51,6 +51,7 @@ include("${viewerEngine}/cmake/Json.cmake")
 origo_enable_platform_process()
 
 add_executable(origo-viewer Main.cpp)
+set_property(TARGET origo-viewer PROPERTY ORIGO_VIEWER_CHECKS "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 add_library(origo-viewer-runtime STATIC
     Courtyard.cpp
     CourtyardShot.h
@@ -283,7 +284,7 @@ if(ORIGO_BUILD_VIEWER AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_C
 
     if(TARGET origo::profiling AND ORIGO_ENABLE_PROFILING)
         add_executable(origo-measurement-reports tests/MeasurementReports.cpp tests/check_measurement_reports.py
-            tests/viewer-window-fifo-v3.json)
+            "${viewerEngine}/src/devtools/capture/tests/viewer-window-fifo-v3.json")
         target_link_libraries(origo-measurement-reports PRIVATE origo::measurement_report origo::core)
         origo_set_msvc_options(origo-measurement-reports)
         set_property(TARGET origo-measurement-reports PROPERTY FOLDER "Tests/Viewer")
@@ -466,6 +467,20 @@ else()
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME origo-viewer-window-runners COMMAND "${Python3_EXECUTABLE}" -B -I -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_window_runners.py" "${viewerEngine}/tools")
+    set_tests_properties(origo-viewer-window-runners PROPERTIES LABELS "core;viewer;tools" TIMEOUT 60)
+    add_executable(origo-viewer-entry-tests tests/RunTests.cpp tests/check_window_runners.py tests/viewer_tools.py)
+    target_link_libraries(origo-viewer-entry-tests PRIVATE origo::viewer)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-viewer-entry-tests)
+    endif()
+    origo_set_msvc_options(origo-viewer-entry-tests)
+    set_property(TARGET origo-viewer-entry-tests PROPERTY FOLDER "Tests/Viewer")
+    origo_source_tree(origo-viewer-entry-tests .)
+    add_test(NAME origo-viewer-entry COMMAND origo-viewer-entry-tests)
+    set_tests_properties(origo-viewer-entry PROPERTIES LABELS "core;viewer" TIMEOUT 15)
+
     add_executable(origo-viewer-window-arguments-tests tests/WindowArgumentsTests.cpp)
     target_compile_definitions(origo-viewer-window-arguments-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-window-arguments-tests PRIVATE origo::viewer)
@@ -478,7 +493,7 @@ if(ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT 
     add_test(NAME origo-viewer-window-arguments COMMAND origo-viewer-window-arguments-tests)
     set_tests_properties(origo-viewer-window-arguments PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
-    origo_exclude_sources(tests/WindowArgumentsTests.cpp)
+    origo_exclude_sources(tests/WindowArgumentsTests.cpp tests/RunTests.cpp)
 endif()
 
 if(ORIGO_BUILD_VIEWER_WINDOW AND WIN32 AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)

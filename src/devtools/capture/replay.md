@@ -20,12 +20,12 @@ It never writes back to them.
 $tool = "build/archive/Release/origo-capture.exe"
 $recipes = "src/devtools/capture/recipes"
 & $tool list-cases
-& $tool check-recipe "$recipes/courtyard-replay.json" "$recipes/reverse.json"
+& $tool check-recipe "apps/viewer/tests/recipes/courtyard-replay.json" "$recipes/reverse.json"
 ```
 
 `list-cases` returns `origo.replay-cases/1`. Each item gives an input name for
 discovery, the capabilities for its default observations and a recipe template.
-Add `conditions` to the template. Use [this example](recipes/courtyard-replay.json)
+Add `conditions` to the template. Use [the Viewer example](../../../apps/viewer/tests/recipes/courtyard-replay.json)
 for the field names. Its adapter is illustrative. Replace it with the actual
 identifier before checking deployment conditions. All cases currently have
 `caseVersion` 1.

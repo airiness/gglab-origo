@@ -9,8 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "apps/viewer/tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from courtyard_reference import SHOTS
 from run_courtyard_capture import offscreen

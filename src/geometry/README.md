@@ -28,7 +28,7 @@ asymmetric subdivisions. Viewer and [Foundry](../../apps/geometry-foundry/README
 enable the library automatically.
 
 For integration, configure a separate build with `ORIGO_BUILD_RENDER=ON` and testing
-enabled. Build `origo-viewer-geometry-tests` and run `ctest` with
-`-R '^generate-viewer-geometry$'` even if Viewer and both backends are disabled.
+enabled. Build `origo-render-geometry-tests` and run `ctest` with
+`-R '^origo-render-geometry$'` even if Viewer and both backends are disabled.
 With Viewer enabled, also follow [the fixed-shot comparison](../../apps/viewer/tests/acceptance.md)
 using a reference from before the change.

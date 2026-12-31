@@ -9,17 +9,18 @@ import tempfile
 from run_display_comparison import compare
 from run_measurement import reject, require, verify, window_conditions
 from viewer_test_support import verify_conditions
+from viewer_tools import ENGINE
 
 
 def check_offline(root):
-    reader = Path(__file__).with_name("run_measurement.py").resolve()
+    reader = ENGINE / "tools/capture/measurement.py"
 
     def review(path):
-        return subprocess.run([sys.executable, "-I", "-S", reader, "--report", path],
+        return subprocess.run([sys.executable, "-I", "-B", "-S", reader, "--report", path],
                               cwd=root, capture_output=True, text=True, timeout=15)
 
     # The original Viewer reported the actual mode, but had no VSync request field.
-    fifo = Path(__file__).with_name("viewer-window-fifo-v3.json").resolve()
+    fifo = ENGINE / "src/devtools/capture/tests/viewer-window-fifo-v3.json"
     window = review(fifo)
     require(window.returncode == 0 and "stop=complete, success=True" in window.stdout
             and all(field in window.stdout for field in ("framePacing=uncapped", "targetHz=none",

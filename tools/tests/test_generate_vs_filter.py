@@ -30,7 +30,7 @@ READER = "src/devtools/capture/origo-capture-reader.vcxproj"
 ARCHIVE_TESTS = "src/devtools/capture/origo-capture-tests.vcxproj"
 ARCHIVE_HEADERS = "src/devtools/capture/origo_capture_io_verify_interface_header_sets.vcxproj"
 MESH = "src/rendergraph/tests/origo-graph-mesh-tests.vcxproj"
-GEOMETRY = "apps/viewer/tests/geometry/origo-viewer-geometry-tests.vcxproj"
+GEOMETRY = "src/render/tests/geometry/origo-render-geometry-tests.vcxproj"
 FOUNDRY = "apps/geometry-foundry/origo-foundry.vcxproj"
 WINDOW = "apps/geometry-foundry/origo-foundry-window.vcxproj"
 SIMULATION = "apps/geometry-foundry/origo-foundry-simulation.vcxproj"
@@ -55,7 +55,7 @@ SHARED_PROJECTS = {
     ARCHIVE_TESTS: ("Tests/DevTools", ARCHIVE, PACKER),
     ARCHIVE_HEADERS: ("Build Infrastructure/Header Verification", ARCHIVE),
     MESH: ("Tests/RenderGraph",),
-    GEOMETRY: ("Tests/Viewer",),
+    GEOMETRY: ("Tests/Render",),
 }
 VIEWER_PROJECTS = {
     VIEWER: ("Apps/Viewer", RUNTIME),
@@ -173,7 +173,7 @@ class TestGenerateVsFilter(unittest.TestCase):
         output = viewer.with_suffix(".Viewer.slnf")
         data = json.loads(output.read_text(encoding="utf-8"))["solution"]
         self.assertEqual(data["path"], viewer.name)
-        expected = sorted(map(PureWindowsPath, (VIEWER, RUNTIME, BOOTSTRAP, SHADERC, OUTPUT, CAPTURE, GEOMETRY)))
+        expected = sorted(map(PureWindowsPath, (VIEWER, RUNTIME, BOOTSTRAP, SHADERC, OUTPUT, CAPTURE)))
         self.assertEqual(data["projects"], [str(path) for path in expected])
         foundry = self.write_solution(suffix, FOUNDRY_PROJECTS, "foundry")
         result = self.run_tool(GENERATOR, foundry, "foundry")
@@ -341,6 +341,7 @@ class TestGenerateVsFilter(unittest.TestCase):
                 ({REPLAY: ("Tools", SIMULATION)}, "Apps/Geometry Foundry"),
                 ({SIM_TEST: ("Tests/Viewer",)}, "Tests/Geometry Foundry"),
                 ({MESH: ("Tools",)}, "Tests/RenderGraph"),
+                ({GEOMETRY: ("Tests/Viewer",)}, "origo-render-geometry-tests"),
                 ({WINDOW: (FOUNDRY_APPS, SIMULATION, BOOTSTRAP, OFFSCREEN)}, "offline dependency"),
                 ({WINDOW: (FOUNDRY_APPS, SIMULATION, BOOTSTRAP, SUBMISSION)}, "test dependency"),
                 ({OFFSCREEN: (FOUNDRY_APPS, SIMULATION, RENDER, WORK, ARCHIVE)}, "wrong Capture"),

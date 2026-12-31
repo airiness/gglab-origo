@@ -11,9 +11,12 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "apps/viewer/tests"))
-from courtyard_reference import FIXED, INSTANCES, SECTIONS, world_position
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ == "__main__":
+    TOOL, TESTS, BUNDLE = [Path(arg).resolve() for arg in sys.argv[1:]]
+    sys.path.insert(1, str(BUNDLE))
 from work_reference import CHECK_FIELDS, ITEM_FIELDS, verify_details
+from courtyard_reference import FIXED, INSTANCES, SECTIONS, world_position
 
 
 def consumption(index):
@@ -224,5 +227,4 @@ class Detailed(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    TOOL, TESTS, BUNDLE = [Path(arg).resolve() for arg in sys.argv[1:]]
     unittest.main(argv=[sys.argv[0]])

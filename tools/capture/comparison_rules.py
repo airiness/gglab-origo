@@ -6,15 +6,17 @@ import json
 import math
 import re
 
-from courtyard_reference import INSTANCES
-from run_measurement import number
+from capture_features import VIEWER
+from measurement import number
 from verify_package import require
 
 QUESTIONS = ("alignment", "counts", "work", "graph", "resources", "image", "performance")
 POSITION_EPSILON = 2e-6
 COUNT_FIELDS = ("capacity", "requestedCount", "effectiveCount", "droppedCount", "overflow")
-PLACEMENTS = [instance[2] for instance in INSTANCES]
-require(len(set(PLACEMENTS)) == len(PLACEMENTS), "Ambiguous fixed courtyard placement")
+if VIEWER:
+    from courtyard_reference import INSTANCES
+    PLACEMENTS = [instance[2] for instance in INSTANCES]
+    require(len(set(PLACEMENTS)) == len(PLACEMENTS), "Ambiguous fixed courtyard placement")
 
 
 def outcome(status, reason, **detail):
@@ -31,6 +33,7 @@ def combined(rows):
 
 def placement(slot):
     # Fixed layout and generation checks run separately on each side. Unknowns never match.
+    require(VIEWER, "Cannot compare placements without the Viewer courtyard rules")
     return PLACEMENTS[slot] if 0 <= slot < len(PLACEMENTS) else None
 
 

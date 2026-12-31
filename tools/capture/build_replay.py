@@ -47,11 +47,11 @@ def build(args):
         archive.write(here / "replay.py", "__main__.py")
         archive.write(here / "graph_receipts.py", "graph_receipts.py")
         if args.viewer:
-            archive.write(here / "viewer_receipts.py", "viewer_receipts.py")
-            for script in ("run_measurement", "viewer_test_support", "courtyard_reference",
-                           "work_reference", "run_courtyard_capture"):
-                name = script + ".py"
-                archive.write(here.parents[1] / "apps/viewer/tests" / name, name)
+            for name in ("measurement.py", "work_reference.py"):
+                archive.write(here / name, name)
+            for name in ("viewer_receipts.py", "viewer_test_support.py", "courtyard_reference.py",
+                         "run_courtyard_capture.py"):
+                archive.write(args.viewer_tests / name, name)
         for package in ("src", "src/rhi", "src/rhi/tests", "tools"):
             archive.writestr(package + "/__init__.py", "")
         for name in ("readback.py", "offscreen_recipe.py"):
@@ -65,6 +65,7 @@ if __name__ == "__main__":
     for field in ("output", "tool", "reader", "clear", "graph", "shader"):
         parser.add_argument("--" + field, type=Path, required=field not in ("graph", "shader"))
     parser.add_argument("--viewer", type=Path)
+    parser.add_argument("--viewer-tests", type=Path)
     parser.add_argument("--measurement", action="store_true")
     for group in ("scene", "detailed"):
         parser.add_argument("--" + group, nargs="+", default=[])
@@ -72,4 +73,7 @@ if __name__ == "__main__":
     parser.add_argument("--graph-backends", nargs="*", default=[])
     for flag in ("vulkan", "d3d12", "debug-layer", "profiled"):
         parser.add_argument("--" + flag, action="store_true")
-    build(parser.parse_args())
+    args = parser.parse_args()
+    if bool(args.viewer) != bool(args.viewer_tests):
+        parser.error("--viewer and --viewer-tests must be supplied together")
+    build(args)

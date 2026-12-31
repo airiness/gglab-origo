@@ -15,7 +15,6 @@ from viewer_test_support import (
     verify_observation,
 )
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from src.render.tests.support.invalid_work import compile_invalid_append, compile_variant
 
 

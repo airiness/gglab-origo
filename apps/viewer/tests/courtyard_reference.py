@@ -1,7 +1,12 @@
 """Independent first-triangle samples for fixed and interactive First World courtyard views."""
 
 import math
+from pathlib import Path
+import sys
 
+if Path(__file__).is_file() and "work_reference" not in sys.modules:
+    from viewer_tools import require_tools
+    require_tools("capture/work_reference.py")
 from work_reference import require
 
 
