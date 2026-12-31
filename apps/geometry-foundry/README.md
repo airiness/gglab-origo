@@ -473,6 +473,52 @@ The JSON separates simulated results, optional Direct inputs and expected
 rejections. These CPU checks do not submit draws, test a device's UNORM
 conversion or qualify an indirect rendering path.
 
+### Offline Mesh consumption fixtures
+
+Run `origo-foundry-mesh-consumption` with the CPU build above or use the first
+command below. It needs no archives. For the other two commands, set `$out`
+to one backend's eight Detailed Direct directories and `$fixtures` to a fresh
+directory. Omit `--runs $out` in both commands for fully synthetic inputs.
+
+```powershell
+$test = "apps/geometry-foundry/tests/mesh_consumption_cases.py"
+python -I -B -S $test
+python -I -B -S $test --runs $out --write $fixtures
+python -I -B -S $test --runs $out --read $fixtures
+```
+
+`--write` creates and rereads a test fixture per case. After relocation,
+`--read` checks the supplied files without generating work or rasterizing.
+Require exit 0. Missing or inconsistent evidence exits 1. The simulation
+also runs rejection and recovery controls on copies. Reports separate the
+original `direct` inputs from `simulated` results in both modes.
+
+With `--runs`, the Direct reader above checks the frozen scene, original
+image, Work list and same-index compute checks. The simulation expands that
+exact prefix. Replacing it with another legal reservation fails this replay.
+When checking an independent reservation, omit the Direct pairing and use
+the supplied item's original index. Both 6 + 2 orders are legal. Group
+order may change again. The reader validates coverage per item before
+decoding each hit and comparing all 4,096 simulated pixel centers with rays.
+It checks both cubes through full, half, cut, zero and restored capacity,
+an empty world, all culled and the right-only 12 → 2 → 12 experiment.
+
+Each `foundry-mesh-fixture-1` directory contains the following test data.
+
+| File | Interpretation |
+|---|---|
+| `record.json` | Case, optional Direct provenance, simulated receipt, per-pass input versions and indirect source. Versions such as `right/items` name the current case and resource. |
+| `bucket.bin`, `items.bin` | Four little-endian uint32 words per bucket or item. Items cover the logical capacity including cleared tails. |
+| `groups.bin`, `header.bin` | Four words per group (item index, first triangle offset, count, zero) and four per header (group count, error flags, sequence low and high). |
+| `arguments.bin` | One separate 12-byte little-endian XYZ record from the simulated GPU finalizer at offset zero. All culled still records (0,1,1). No candidates or zero capacity leaves groups, header and arguments empty. |
+| `visibility.rgba`, `color.rgba` | Top-left 64 × 64 RGBA8. Visibility stores the low byte first, seven local bits and all ones for background. Color is linear, unlit and opaque. |
+
+The command source check rejects old versions, bucket or header aliases,
+CPU counts and readback even with identical XYZ bytes. A nonzero error
+flag fails even when the command correctly suppresses all groups. These
+versions and serials belong to a test fixture. Actual GPU bindings, barriers,
+device conversion, coverage and same-session recovery still need separate evidence.
+
 ### Capacity and dispatch boundaries
 
 The same console host supports the following independent one-tick inputs.

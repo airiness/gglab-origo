@@ -82,7 +82,8 @@ endif()
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_executable(origo-foundry-tests tests/SimulationTests.cpp tests/Reference.cpp tests/Reference.h
         tests/CheckReplayFiles.cmake tests/CheckRecording.cmake
-        tests/visibility_reference.py tests/visibility_cases.py)
+        tests/visibility_reference.py tests/visibility_cases.py
+        tests/mesh_consumption.py tests/mesh_consumption_cases.py)
     target_link_libraries(origo-foundry-tests PRIVATE origo-foundry-simulation)
     target_include_directories(origo-foundry-tests PRIVATE .)
     origo_set_msvc_options(origo-foundry-tests)
@@ -99,9 +100,12 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME origo-foundry-visibility COMMAND "${Python3_EXECUTABLE}" -I -B -S
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/visibility_cases.py")
-        set_tests_properties(origo-foundry-visibility PROPERTIES LABELS core)
+        add_test(NAME origo-foundry-mesh-consumption COMMAND "${Python3_EXECUTABLE}" -I -B -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_consumption_cases.py")
+        set_tests_properties(origo-foundry-visibility origo-foundry-mesh-consumption
+            PROPERTIES LABELS core)
     else()
-        message(STATUS "Foundry visibility reference omitted (requires Python 3.8+)")
+        message(STATUS "Foundry visibility and Mesh references omitted (requires Python 3.8+)")
     endif()
     add_test(NAME origo-foundry-replay COMMAND origo-foundry-replay
         "${CMAKE_CURRENT_SOURCE_DIR}/recipes/last-slot.txt")

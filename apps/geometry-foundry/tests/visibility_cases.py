@@ -45,8 +45,12 @@ def damage(label, field, sample, change, verify):
 def make_work(sizes, order, capacity, reverse=False):
     """Simulate whole-instance reservations. Expansion can run in the opposite order."""
     requested = [[s, i, 1, 1] for s in order for i in range(len(sizes[s]))]
-    prefix = requested[:capacity]
-    dropped = len(requested)-len(prefix)
+    return expand(sizes, requested[:capacity], len(requested), capacity, reverse)
+
+
+def expand(sizes, prefix, demand, capacity, reverse=False):
+    """Simulate expansion from a supplied prefix, preserving every original list index."""
+    dropped = demand-len(prefix)
     table = []
     indices = list(range(len(prefix)))
     if reverse:
@@ -58,7 +62,7 @@ def make_work(sizes, order, capacity, reverse=False):
     count = len(table)
     storage = sum((n+15)//16 for row in sizes for n in row) if capacity else 0
     # All allocated fixture tables fit in one row.
-    return dict(bucket=[len(requested), len(prefix), dropped, int(bool(dropped))],
+    return dict(bucket=[demand, len(prefix), dropped, int(bool(dropped))],
                 items=prefix + [[0]*4 for _ in range(capacity-len(prefix))],
                 count=count, groups=table + [[0]*4 for _ in range(storage-count)],
                 commands=[[count, 1, 1]] if storage else [])
@@ -380,24 +384,30 @@ def encoding():
     reject("triangle bits", "local field", lambda: encode(0, 16), lambda: encode(0, 15))
 
 
+def read_direct(folder, scene, capacity, view):
+    """Read an existing Direct image and its separate same-index compute reference."""
+    check((folder / "recipe.txt").read_bytes() == recording(scene), "recording")
+    data = json.loads((folder / "replay.json").read_bytes())
+    origins, passing = SCENES[scene]
+    case = Workload("outside", origins, outside=True, in_frustum=passing)
+    frozen(data, case)
+    (items,) = schedule(data, "capture", capacity, None, case)
+    triangles, slots = geometry(case, data)
+    check((triangles, slots) == view[:2], "input geometry")
+    mask, rays = view[2:]
+    image = (folder / "color.rgba").read_bytes()
+    compare_pixels(image, expected_hits(rays), mask)
+    return case, data, items, image
+
+
 def originals(root, views):
     """Read only existing Direct and Detailed records. Never run the host or an archive tool."""
     reports = {}
     for name, scene, capacity in RUNS:
         if capacity is None:
             continue
-        folder = root / name
-        check((folder / "recipe.txt").read_bytes() == recording(scene), "recording")
-        data = json.loads((folder / "replay.json").read_bytes())
-        origins, passing = SCENES[scene]
-        case = Workload("outside", origins, outside=True, in_frustum=passing)
-        frozen(data, case)
-        (items,) = schedule(data, "capture", capacity, None, case)
-        triangles, slots = geometry(case, data)
-        check((triangles, slots) == views[scene][:2], "input geometry")
-        mask, rays = views[scene][2:]
-        compare_pixels((folder / "color.rgba").read_bytes(), expected_hits(rays), mask)
-        reports[name] = dict(run=data["run"], items=items, stable=len(mask))
+        case, data, items, _ = read_direct(root / name, scene, capacity, views[scene])
+        reports[name] = dict(run=data["run"], items=items, stable=len(views[scene][2]))
         if name == "right":
             def validate(record):
                 frozen(record, case)
