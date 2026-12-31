@@ -151,7 +151,7 @@ endif()
 if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     add_executable(origo-foundry-submission-tests tests/SubmissionTests.cpp tests/check_damage.py
-        tests/check_attempts.py tests/pressure_cases.py)
+        tests/check_attempts.py tests/pressure_cases.py tests/draw_reference.py)
     target_include_directories(origo-foundry-submission-tests PRIVATE .)
     target_link_libraries(origo-foundry-submission-tests PRIVATE origo::render_session)
     origo_set_msvc_options(origo-foundry-submission-tests)

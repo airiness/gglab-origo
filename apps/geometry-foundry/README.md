@@ -364,6 +364,68 @@ carries an absent item payload. IDs, counts and flags retain their JSON types.
 The CPU prefix, consumer and pass-order controls also run with
 `python -I -B -S "$app/tests/pressure_cases.py"` without a device.
 
+### Direct drawing and compact Work references
+
+Use the Develop or Release offscreen build with Capture, the deployed programs,
+the trusted reader and an explicit adapter from [offscreen replay](#windows-offscreen-replay).
+Keep a separate fresh output directory for each backend. With the same PowerShell
+variables, run the following once per backend under its validation layer.
+
+```powershell
+$test = "$app/tests/draw_reference.py"
+$inputs = "$out/inputs"
+python -I -B -S $test prepare $inputs
+if ($LASTEXITCODE) { throw "Input preparation failed" }
+foreach ($run in (Get-Content "$inputs/runs.json" -Raw | ConvertFrom-Json)) {
+    $options = $run.options
+    & $exe $api $adapter $run.plan "$inputs/$($run.recipe)" "$out/$($run.name)" @options
+    if ($LASTEXITCODE) { throw "Failed $($run.name)" }
+}
+python -I -B -S $test check $out --reader $reader
+if ($LASTEXITCODE) { throw "Reference check failed" }
+```
+
+Keep the native streams, deployed binaries, inputs and entire result directories.
+The last command works offline after relocation. It reconstructs the expected
+recordings independently of `runs.json`. Each row starts a new process. Identify
+a publication by Run, scene, sequence, revision and completion point together.
+Recovery at capacity 12 is a fresh replay of the same input.
+
+The `outside` plan enables Work frustum culling. At the end of tick 1 (120 Hz,
+seed 0), A and B share the unit mesh, scaled to 0.5 m. Each centre is at
+y = 0.26 m and z = 0. Keep both bindings and change only the x coordinates.
+Read probes at y = 32 in the 64 by 64 direct image, with origin at top left.
+
+| Recording | A and B x (m) | Passing objects | x = 22 (A1) | x = 40 (B5) | x = 45 (B1) |
+|---|---|---|---|---|---|
+| left | −0.625, 8 | A | red | blue | blue |
+| right | 7, 0.625 | B | blue | red | green |
+| empty | 7, 8 | none | blue | blue | blue |
+| both | −0.625, 0.625 | A and B | red | red | green |
+
+Direct raster submits all 12 sections in every row. The separate Work path
+reserves a contiguous block per passing object. Check the fixed map at the
+original addresses, the compact list in reservation order and the actual
+consumer result at each retained index. The report lists the four words per
+item (instance slot, section, instance generation, geometry generation).
+The empty view dispatches Consume with no valid items. At zero storage with
+both objects visible, all 12 are dropped and Consume is omitted. Plain runs
+omit the Work request entirely and must reproduce the full direct image.
+
+For both objects, capacities 12, 6, 8, 0 and 12 retain 12, 6, 8, 0 and 12
+items. When truncated, check the actual prefix, including either legal order
+at 6 + 2. A probe's `retained` flag describes its front section only. At
+capacity 8 with A first, B1 survives and B5 does not, yet both are visible
+in the direct image. A future list-driven raster test must resolve coverage
+from the surviving triangles before comparing a truncated image. These runs
+do not issue indirect draws.
+
+The offline controls pair real checks with each legal block order, then
+reject an early switch, an unmatched reorder, stale A evidence and incorrect
+publication, binding or material identities. Synthetic orders exercise the
+reader only. Keep the shorter CPU cases in `origo-foundry-pressure` for
+routine regression and use this matrix when changing consumption or drawing.
+
 ### Capacity and dispatch boundaries
 
 The same console host supports the following independent one-tick inputs.

@@ -47,6 +47,8 @@ class Workload:
     enabled: bool = True
     outside: bool = False
     uneven: bool = False
+    # The outside plan enables frustum culling. Its stock recipe rejects both cubes.
+    in_frustum: tuple = ()
 
     def mesh(self, slot):
         return int(self.uneven and slot == 1)
@@ -60,8 +62,12 @@ class Workload:
         return len(self.origins) if self.enabled else 0
 
     @property
+    def passing_slots(self):
+        return self.in_frustum if self.outside else tuple(range(self.tested))
+
+    @property
     def passed(self):
-        return self.lengths if self.tested and not self.outside else ()
+        return tuple(self.lengths[i] for i in self.passing_slots)
 
     @property
     def demand(self):
@@ -175,7 +181,7 @@ def blocks(items, effective, lengths=TWO.lengths):
         check(slot < len(lengths) and slot not in seen, f"block at {start}")
         seen.add(slot)
         count = min(lengths[slot], effective-start)
-        check(count > 0, "empty block")
+        check(count > 0, f"empty block for slot {slot} at list[{start}]")
         for face in range(count):
             expect(items[start+face], [slot, face, 1, 1], f"list[{start+face}]")
         start += count
@@ -224,14 +230,18 @@ def verify_result(data, pub, capacity, detailed, case=TWO):
     if not detailed:
         check(not {"list", "checks", "fixed"}.intersection(result), "statistics payload")
         return None
-    fixed = reference(case.passed)
+    # Culling keeps the original map addresses and instance slots, even if
+    # the first surviving instance is not slot zero.
+    fixed = [item if item[0] in case.passing_slots else EMPTY_ITEM
+             for item in reference(case.lengths)]
     expect(result["fixed"], fixed+[EMPTY_ITEM]*(case.maps-len(fixed)), "fixed map")
     items = array(result["list"], "list")
     checks = array(result["checks"], "checks")
     check(len(items) == capacity, "list length")
     check(len(checks) == capacity, "check length")
     prefix = items[:effective]
-    blocks(prefix, effective, case.passed)
+    blocks(prefix, effective, tuple(n if i in case.passing_slots else 0
+                                    for i, n in enumerate(case.lengths)))
     expect(items[effective:], [EMPTY_ITEM]*(capacity-effective), "list tail")
     expect(checks[effective:], [EMPTY_CHECK]*(capacity-effective), "check tail")
     for i, item in enumerate(prefix):
@@ -246,8 +256,7 @@ def direct(root, case):
     pixels = (root / "color.rgba").read_bytes()
     width = 64
     check(len(pixels) == width*width*4, "output extent")
-    # All outside centres have x >= 7. Even the nearest point lies outside
-    # the unit-slope right plane. Disabled and empty scenes clear the same image.
+    # Rejected centres have x >= 7. Disabled and empty scenes also clear to blue.
     if not case.passed:
         check(pixels == BLUE*(width*width), "clear image")
         return
@@ -275,7 +284,8 @@ def direct(root, case):
                 start = 4*(width*y+x)
                 check(pixels[start:start+4] == color, f"direct pixel {x},{y}")
                 colors.add(color)
-    check(colors == {RED, GREEN, BLUE}, "direct sample coverage")
+    expected = {RED, GREEN, BLUE} if 1 in case.passing_slots else {RED, BLUE}
+    check(colors == expected, "direct sample coverage")
 
 
 def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry_bytes=16*1024):

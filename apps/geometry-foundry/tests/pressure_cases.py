@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_offscreen import key
 from check_pressure import INDICES, floats, positions
-from check_pressure import CASES, bits, blocks, execution, schedule, snapshot, verify_result
+from check_pressure import CASES, Workload, bits, blocks, execution, schedule, snapshot, verify_result
 
 
 def reject(label, action, reason=None):
@@ -107,6 +107,24 @@ for name in ("fixed", "list", "checks"):
     del stats[name]
 verify(stats, False)
 reject("statistics as Detailed", lambda: verify(stats))
+
+# Frustum rejection clears A's map range. B keeps its slot, map base and checks.
+right = Workload("outside", (7, .625), outside=True, in_frustum=(1,))
+only_b = dict(original, culling=True, capacity=6, fixed=[[0]*4]*6 + rows("6789ab"),
+              list=original["list"][:6], checks=original["checks"][:6],
+              statistics=dict(original["statistics"], passed=1, requested=6, effective=6,
+                              dropped=0, overflow=0))
+
+
+def sparse(result):
+    pub = dict(sequence=1, revision=6, point=17, result=result)
+    verify_result(data, pub, 6, True, right)
+
+
+sparse(only_b)
+reject("moved fixed map", lambda: sparse(dict(only_b, fixed=rows("6789ab")+[[0]*4]*6)), "fixed map")
+reject("culled block", lambda: sparse(dict(only_b, list=rows("012345"))), "empty block")
+sparse(only_b)
 
 
 def pass_record(index, name, command=None, groups=1):
