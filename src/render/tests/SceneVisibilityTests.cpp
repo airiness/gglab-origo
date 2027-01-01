@@ -12,6 +12,26 @@ namespace
     using core::Require;
     namespace rg = rendergraph;
 
+    // The independent pixel reader unpacks the bound tables directly from little-endian bytes.
+    static_assert(sizeof(SceneAbi::InstanceRecord) == 96);
+    static_assert(offsetof(SceneAbi::InstanceRecord, geometrySlot) == 4);
+    static_assert(offsetof(SceneAbi::InstanceRecord, geometryGeneration) == 8);
+    static_assert(offsetof(SceneAbi::InstanceRecord, flags) == 12);
+    static_assert(offsetof(SceneAbi::InstanceRecord, materialMapBase) == 80);
+    static_assert(sizeof(SceneAbi::GeometryRecord) == 48);
+    static_assert(offsetof(SceneAbi::GeometryRecord, sectionCount) == 12);
+    static_assert(sizeof(SceneAbi::GeometryAddress) == 32);
+    static_assert(offsetof(SceneAbi::GeometryAddress, sectionOffsetBytes) == 28);
+    static_assert(sizeof(SceneAbi::MaterialMapRecord) == 16);
+    static_assert(offsetof(SceneAbi::MaterialMapRecord, materialGeneration) == 4);
+    static_assert(sizeof(SceneAbi::MaterialRecord) == 32);
+    static_assert(offsetof(SceneAbi::MaterialRecord, baseColor) == 16);
+    static_assert(sizeof(SceneAbi::WorkItem) == 16);
+    static_assert(offsetof(SceneAbi::WorkItem, sectionIndex) == 4);
+    static_assert(offsetof(SceneAbi::WorkItem, instanceGeneration) == 8);
+    static_assert(offsetof(SceneAbi::WorkItem, geometryGeneration) == 12);
+    static_assert(sizeof(SceneAbi::WorkBucket) == 16);
+    static_assert(offsetof(SceneAbi::WorkBucket, overflow) == 12);
     static_assert(sizeof(SceneAbi::MeshGroup) == 16);
     static_assert(offsetof(SceneAbi::MeshGroup, workIndex) == 0);
     static_assert(offsetof(SceneAbi::MeshGroup, firstTriangleOffset) == 4);

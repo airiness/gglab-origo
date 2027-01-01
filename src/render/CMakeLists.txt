@@ -159,6 +159,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
 else()
     origo_exclude_sources(tests/consumer/Main.cpp tests/consumer/SceneEditing.cpp
         tests/MeshWorkTests.cpp tests/MeshGraphTests.cpp tests/SceneVisibilityTests.cpp tests/support/check_visibility.py
+        tests/support/visibility_identity.py tests/support/mesh_evidence.py
+        tests/MeshEvidence.h tests/MeshBindings.cpp tests/MeshConsumptionTests.cpp
+        tests/MeshQualification.cpp tests/MeshCapture.cpp tests/shaders/MeshProbeLayout.h
+        tests/shaders/ProbeMeshArguments.slang tests/shaders/ProbeMeshBytes.slang tests/shaders/ProbeLinearColor.slang
         tests/consumer/GeometryFixture.h tests/consumer/GeometryStorageTests.cpp tests/consumer/GeometryResidencyTests.cpp
         tests/consumer/SceneGeometryTests.cpp tests/consumer/ScenePublicationTests.cpp
         tests/consumer/SceneStorageTests.cpp

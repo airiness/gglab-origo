@@ -1,10 +1,16 @@
 """Offline checks of the shader wire format and a clipped work prefix. No device is used."""
 
+from functools import lru_cache
+import itertools
 import math
 from pathlib import Path
 import re
 import struct
+from typing import NamedTuple
 import unittest
+
+from visibility_identity import (Binding, CreationKeys, Frame, Handle, Hit, Source, compare_runs,
+                                 decode, validate_groups, verify_visibility)
 
 
 SHADERS = Path(__file__).resolve().parents[2] / "shaders"
@@ -58,23 +64,6 @@ def check_channels(writer, reader):
                 raise ValueError("Wrong byte order on read")
 
 
-def triangle(code, groups, sections):
-    """Recover a standard triangle using the captured group order and original section table."""
-    if code == BACKGROUND:
-        return None
-    group, local = divmod(code, 1 << LOCAL_BITS)
-    if not 0 <= group < len(groups):
-        raise ValueError("group")
-    index, offset, count, reserved = groups[group]
-    if reserved or not 0 <= index < len(sections):
-        raise ValueError("entry")
-    first, length = sections[index]
-    if (not 0 <= offset < length or offset % TRIANGLES_PER_GROUP or
-            count != min(TRIANGLES_PER_GROUP, length - offset) or local >= count):
-        raise ValueError("triangle")
-    return first + offset + local
-
-
 # One cube of side 0.5 m at x=0.625 m, two metres down the camera's negative Z axis.
 # Its Y translation cancels the camera height. Intersect local face planes directly.
 YAW = math.tau * 3435967894806604 / (1 << 53)
@@ -88,12 +77,12 @@ def axis(vector, direction):
     return vector[abs(direction) - 1] * (1 if direction > 0 else -1)
 
 
-def intersections(x, y):
+def intersections(x, y, center=X, c=C, s=S):
     half = SIZE / 2
     dx, dy = (x + 0.5 - half) / half, (half - y - 0.5) / half
-    determinant = C * C + S * S
-    origin = ((-X * C - 2 * S) / determinant, 0, (2 * C - X * S) / determinant)
-    ray = ((dx * C + S) / determinant, 2 * dy, (dx * S - C) / determinant)
+    determinant = c * c + s * s
+    origin = ((-center * c - 2 * s) / determinant, 0, (2 * c - center * s) / determinant)
+    ray = ((dx * c + s) / determinant, 2 * dy, (dx * s - c) / determinant)
     hits = []
     for face, (normal, right, up) in enumerate(FACES):
         t = (0.5 - axis(origin, normal)) / axis(ray, normal)
@@ -128,6 +117,192 @@ def stable(x, y, segments):
     return True
 
 
+# Frozen creation records differ across Runs. Neither a slot nor its generation is portable.
+class Scene(NamedTuple):
+    instances: tuple
+    cube: Handle
+    bases: tuple
+    paints: tuple
+
+    def keys(self):
+        return CreationKeys(dict(zip(self.instances, ((0, 1, 0), (0, 2, 0)))),
+                            {self.cube: "unit cube, six sections"},
+                            dict(zip(self.paints, ("default red", "override green"))))
+
+    def binding(self, actor, face):
+        return Binding(self.instances[actor], self.cube, face, self.bases[actor] + face,
+                       self.paints[int((actor, face) == (1, 1))], 2 * face, 2)
+
+
+FIRST = Scene((Handle(0, 1), Handle(1, 1)), Handle(0, 1), (0, 6),
+              (Handle(0, 1), Handle(1, 1)))
+REUSED = Scene((Handle(1, 8), Handle(0, 3)), Handle(1, 4), (6, 0),
+               (Handle(1, 9), Handle(0, 5)))
+RED, GREEN, BLUE = (bytes((*rgb, 255)) for rgb in ((255, 0, 0), (0, 255, 0), (0, 0, 255)))
+FRAME = Frame("first", 1, (1 << 32) - 1, 2, 1, 15, (1, 37))
+FACES_PER_CUBE = len(FACES)
+CAPACITY = 2 * FACES_PER_CUBE
+A_YAW = math.tau * 2688133479351102 / (1 << 53)
+POSES = ((-X, fp32(0.5 * math.cos(A_YAW)), fp32(0.5 * math.sin(A_YAW))), (X, C, S))
+# Original face corners in submission order. The fixture projects indexed triangles,
+# independently of the oracle's ray/plane intersections.
+CORNERS = ("+-+ +-- ++- +++", "--- --+ -++ -+-", "-++ +++ ++- -+-",
+           "--- +-- +-+ --+", "--+ +-+ +++ -++", "+-- --- -+- ++-")
+POINTS = [tuple(0.5 if sign == "+" else -0.5 for sign in corner)
+          for face in CORNERS for corner in face.split()]
+
+
+@lru_cache(maxsize=None)
+def ray_image(scene, prefix):
+    retained = {(binding.instance, binding.section) for binding in prefix}
+    pixels = []
+    for y in range(SIZE):
+        for x in range(SIZE):
+            # The two projected cubes occupy disjoint halves of the image.
+            actor = int(x >= SIZE // 2)
+            hits = intersections(x, y, *POSES[actor])
+            hit = None
+            color = BLUE
+            for triangle in hits:
+                face = triangle // TRIANGLES_PER_FACE
+                if (scene.instances[actor], face) in retained:
+                    hit = Hit(scene.binding(actor, face), triangle)
+                    color = GREEN if actor == 1 and face == 1 else RED
+                    break
+            pixels.append(((hit, color),))
+    return tuple(pixels)
+
+
+def reference(scene, passing, capacity):
+    choices = {}
+    for order in itertools.permutations(passing):
+        prefix = tuple(scene.binding(actor, face) for actor in order
+                       for face in range(FACES_PER_CUBE))[:capacity]
+        choices[prefix] = ray_image(scene, prefix)
+    return choices
+
+
+def draw_fixture(order, maps, scene):
+    # Encode the generated work in its own group order. No expected hit enters this path.
+    vb = bytearray(b"\xff" * (4 * SIZE * SIZE))
+    colors = bytearray(BLUE * (SIZE * SIZE))
+    depth = [0.0] * (SIZE * SIZE)
+    for group, (actor, face) in enumerate(order):
+        center, c, s = POSES[actor]
+        corners = []
+        for x, y, z in POINTS[4 * face:4 * face + 4]:
+            w = 1 / (2 + s * x - c * z)
+            corners.append(((1 + (center + c * x + s * z) * w) * SIZE / 2,
+                            (1 - y * w / 2) * SIZE / 2, w))
+        color = maps[scene.bases[actor] + face]
+        for local, indices in enumerate(((0, 1, 2), (0, 2, 3))):
+            (ax, ay, az), (bx, by, bz), (cx, cy, cz) = (corners[i] for i in indices)
+            area = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            for y in range(math.floor(min(ay, by, cy)), math.ceil(max(ay, by, cy))):
+                for x in range(math.floor(min(ax, bx, cx)), math.ceil(max(ax, bx, cx))):
+                    dx, dy = x + 0.5 - cx, y + 0.5 - cy
+                    a = ((by - cy) * dx + (cx - bx) * dy) / area
+                    b = ((cy - ay) * dx + (ax - cx) * dy) / area
+                    z = a * az + b * bz + (1 - a - b) * cz
+                    pixel = y * SIZE + x
+                    if min(a, b, 1 - a - b) >= 0 and z > depth[pixel]:
+                        depth[pixel] = z
+                        WORD.pack_into(vb, pixel * 4, (group << LOCAL_BITS) | local)
+                        colors[pixel * 4:pixel * 4 + 4] = color
+    return bytes(vb), bytes(colors)
+
+
+def cube_storage(generation):
+    positions = b"".join(struct.pack("<3f", *p) for p in POINTS)
+    indices = b"".join(WORD.pack(i * 4 + j) for i in range(6) for j in (0, 1, 2, 0, 2, 3))
+    sections = b"".join(struct.pack("<2I", first, 2) for first in range(0, 12, 2))
+    block = positions + indices + sections
+    # Keep a second, equally valid slot with the same generation and identical geometry.
+    directory = b"".join(struct.pack("<8I", generation, 64 + i * len(block), len(block), 1,
+                                     0, len(positions), 0, len(positions) + len(indices))
+                         for i in range(2))
+    return directory + block * 2
+
+
+def rows(records):
+    return b"".join(struct.pack("<4I", *row) for row in records)
+
+
+def capture(scene, frame, order, capacity, reverse):
+    """Synthetic little-endian input bytes only. No GPU result is implied."""
+    draws = [(actor, face) for actor in order for face in range(6)][:capacity]
+    group_order = list(range(len(draws)))
+    if reverse:
+        group_order.reverse()
+    requested, count = 6 * len(order), len(draws)
+    files = {"bucket.bin": rows([(requested, count, requested - count, int(requested > count))]),
+             "items.bin": rows((scene.instances[a].slot, face, scene.instances[a].generation,
+                                scene.cube.generation) for a, face in draws)
+             + bytes((capacity - count) * 16)}
+    colors = [RED] * CAPACITY
+    colors[scene.bases[1] + 1] = GREEN
+    files["visibility.rgba"], files["color.rgba"] = draw_fixture(
+        [draws[i] for i in group_order], colors, scene)
+    if not capacity:
+        return files
+
+    instances = [None, None]
+    for i, instance in enumerate(scene.instances):
+        center, c, s = POSES[i]
+        if i not in order:
+            center = 7 + i
+        instances[instance.slot] = struct.pack(
+            "<4I16f4I", instance.generation, *scene.cube, 1,
+            c, 0, -s, 0, 0, 0.5, 0, 0, s, 0, c, 0, center, 0.26, 0, 1, scene.bases[i], 0, 0, 0)
+    files["instances.bin"] = b"".join(instances)
+    files["geometryData.bin"] = cube_storage(scene.cube.generation)
+    files["geometries.bin"] = struct.pack("<4I8f", scene.cube.generation, 24, 12, 6,
+                                          -0.5, -0.5, -0.5, 0, 0.5, 0.5, 0.5, 0) * 2
+    files["materialMaps.bin"] = rows((*scene.paints[int(color == GREEN)], 0, 0)
+                                     for color in colors)
+    materials = [None, None]
+    for paint, color in zip(scene.paints, (RED, GREEN)):
+        materials[paint.slot] = struct.pack("<4I4f", paint.generation, 0, 0, 0,
+                                            *(v / 255 for v in color))
+    files["materials.bin"] = b"".join(materials)
+    files["groups.bin"] = rows((i, 0, 2, 0) for i in group_order) + bytes((CAPACITY - count) * 16)
+    files["header.bin"] = rows([(count, 0, frame.publication & 0xffffffff,
+                                 frame.publication >> 32)])
+    return files
+
+
+def replace_word(raw, offset, value):
+    copy = bytearray(raw)
+    WORD.pack_into(copy, offset, value)
+    return bytes(copy)
+
+
+class Trial:
+    def __init__(self, order=(0, 1), capacity=8, *, reverse=False, scene=FIRST, frame=FRAME):
+        self.frame = frame
+        self.files = capture(scene, frame, order, capacity, reverse)
+        # Pin producer ranges independently of observed lengths, including cleared tails.
+        self.sources = {
+            "bucket.bin": Source(0, 1, 0, 16), "items.bin": Source(1, 1, 0, 16 * capacity),
+            "groups.bin": Source(2, 1, 0, 16 * CAPACITY), "header.bin": Source(3, 1, 0, 16),
+            "instances.bin": Source(4, 1, 0, 2 * 96), "geometries.bin": Source(5, 1, 0, 2 * 48),
+            "materialMaps.bin": Source(6, 1, 0, 16 * CAPACITY),
+            "materials.bin": Source(7, 1, 0, 2 * 32),
+            "geometryData.bin": Source(8, 1, 0, 2 * (32 + 24 * 12 + 36 * 4 + 6 * 8)),
+            "visibility.rgba": Source(9, 1, 0, SIZE * SIZE * 4),
+            "color.rgba": Source(10, 1, 0, SIZE * SIZE * 4)}
+        self.options = dict(capacity=capacity, requested=len(order) * FACES_PER_CUBE,
+                            group_capacity=CAPACITY if capacity else 0, extent=(SIZE, SIZE),
+                            references=reference(scene, sorted(order), capacity), keys=scene.keys())
+
+    def verify(self, *, changes=None, observed=None, sources=None, **options):
+        def read(name):
+            return ((observed or self.frame), (sources or self.sources)[name],
+                    (changes or {}).get(name, self.files[name]))
+
+        return verify_visibility(self.frame, self.sources, read, **{**self.options, **options})
+
+
 class VisibilityTests(unittest.TestCase):
     def test_channels(self):
         write = source("MeshVisibility.slang")
@@ -142,36 +317,161 @@ class VisibilityTests(unittest.TestCase):
             check_channels(write, read.replace("bytes.w<<24", "bytes.w<<16"))
 
     def test_identity_and_tail(self):
-        # A0..5 followed by B0..1. Reordering the second expansion changes only the local code.
-        sections = [(TRIANGLES_PER_FACE * (i % len(FACES)), TRIANGLES_PER_FACE)
-                    for i in range(len(FACES) + CUT_SECTIONS)]
-        groups = [(i, 0, length, 0) for i, (_, length) in enumerate(sections)]
-        self.assertEqual(triangle(0, groups, sections), 0)
-        self.assertIsNone(triangle(BACKGROUND, [], []))
-        self.assertEqual(triangle(WORD.unpack(bytes((129, 3, 0, 0)))[0], groups, sections), 3)
-        self.assertEqual(triangle(1, groups[::-1], sections), 3)
-        tail = [(0, 0, 16, 0), (0, 16, 1, 0)]
-        self.assertEqual(triangle(15, tail, [(10, 17)]), 25)
-        self.assertEqual(triangle(128, tail, [(10, 17)]), 26)
-        for code in (16, 127, 129, 256, BACKGROUND - 1):
+        binding = FIRST.binding(0, 0)._replace(first=10, count=17)
+        tail = ((0, 0, 16, 0), (0, 16, 1, 0))
+        groups = validate_groups(tail, (binding,), 2)
+        self.assertEqual(decode(0, groups, (binding,)), Hit(binding, 10))
+        self.assertEqual(decode(15, groups, (binding,)), Hit(binding, 25))
+        self.assertEqual(decode(128, groups, (binding,)), Hit(binding, 26))
+        self.assertIsNone(decode(BACKGROUND, (), ()))
+        for code in (TRIANGLES_PER_GROUP, 127, 129, 256, BACKGROUND - 1):
             with self.assertRaises(ValueError):
-                triangle(code, tail, [(10, 17)])
+                decode(code, groups, (binding,))
         for bad in ((1, 0, 16, 0), (0, 1, 16, 0), (0, 0, 15, 0), (0, 0, 16, 1)):
             with self.assertRaises(ValueError):
-                triangle(0, [bad], [(10, 17)])
+                validate_groups((bad, tail[1]), (binding,), 2)
+
+    def test_same_triangle_wrong_instance(self):
+        trial = Trial()
+        offset = (32 * SIZE + 45) * 4
+        vb = trial.files["visibility.rgba"]
+        self.assertEqual(vb[offset:offset + 4], bytes((129, 3, 0, 0)))
+        actual = trial.verify()
+        self.assertEqual(actual[45, 32], ((0, 2, 0), "unit cube, six sections",
+                                         1, 3, "override green"))
+        # A1 and B1 both contain standard triangle 3. Keep the correct green pixel unchanged.
+        with self.assertRaisesRegex(ValueError, r"identity \(45, 32\).*0x81"):
+            trial.verify(changes={"visibility.rgba": replace_word(vb, offset, 0x081)})
+        self.assertEqual(actual, trial.verify())
+
+    def test_reordered_work_and_runs(self):
+        a_first = Trial()
+        b_first = Trial((1, 0))
+        reordered = Trial(reverse=True)
+        pixel = 4 * (32 * SIZE + 45)
+        for trial, code in ((a_first, 0x381), (reordered, 1), (b_first, 0x081)):
+            self.assertEqual(WORD.unpack_from(trial.files["visibility.rgba"], pixel)[0], code)
+            self.assertEqual(trial.verify()[45, 32], a_first.verify()[45, 32])
+        self.assertEqual(a_first.verify(), reordered.verify())
+        with self.assertRaisesRegex(ValueError, "identity"):
+            a_first.verify(changes={"groups.bin": reordered.files["groups.bin"]})
+        with self.assertRaisesRegex(ValueError, "reservation"):
+            a_first.verify(changes={"items.bin": a_first.files["items.bin"][16:32] +
+                                    a_first.files["items.bin"][0:16] +
+                                    a_first.files["items.bin"][32:]})
+        # Different raw handles, mapping allocations, block order and group indices.
+        reference_image = Trial(capacity=CAPACITY).verify()
+        second = Trial((1, 0), CAPACITY, reverse=True, scene=REUSED,
+                       frame=FRAME._replace(run="second", scene=3))
+        compare_runs(reference_image, second.verify())
+        keys = REUSED.keys()
+        births = tuple(keys.instances.values())
+        wrong = dict(zip(REUSED.instances, reversed(births)))
+        for broken in (keys._replace(instances=wrong),
+                       keys._replace(geometries={REUSED.cube: "different cube"}),
+                       keys._replace(materials=dict(zip(REUSED.paints, ("other red", "green"))))):
+            with self.assertRaisesRegex(ValueError, "cross-Run identity"):
+                compare_runs(reference_image, second.verify(keys=broken))
+        with self.assertRaisesRegex(ValueError, "ambiguous creation"):
+            second.verify(keys=keys._replace(instances=dict.fromkeys(REUSED.instances, births[0])))
+        compare_runs(reference_image, second.verify())
+
+    def test_wrong_binding_and_recovery(self):
+        trial = Trial()
+        original = trial.verify()
+        # Each edit replaces one observed word and leaves both images untouched.
+        for name, byte, value, field in (
+                ("instances", 96 + 4, 1, "scene binding"),    # identical, same-generation cube
+                ("instances", 96 + 80, 0, "scene binding"),   # valid but wrong map interval
+                ("instances", 96, 2, "instance generation"),
+                ("instances", 96 + 12, 0, "flags"),
+                ("items", 16 * 7 + 12, 2, "geometry generation"),
+                ("geometryData", 0, 2, "directory generation"),
+                ("geometryData", 4, 0, "geometry block"),
+                ("geometryData", 64 + 24 * 12, 24, "vertex"),
+                ("geometries", 0, 2, "geometry generation"),
+                ("materialMaps", 7 * 16, 0, "scene binding"),
+                ("materialMaps", 7 * 16 + 4, 2, "material generation"),
+                ("materials", 32, 2, "material generation"),
+                ("header", 12, 1, "header publication"),
+                ("header", 4, 1, "header flags"),
+                ("groups", 8 * 16, 1, "group tail"),
+                ("groups", 0, 1, "group owner")):
+            with self.subTest(name=name, byte=byte):
+                key = name + ".bin"
+                bad = replace_word(trial.files[key], byte, value)
+                with self.assertRaisesRegex(ValueError, field):
+                    trial.verify(changes={key: bad})
+                self.assertEqual(original, trial.verify())
+
+        # A legal old reservation from a different view has the same length and generations.
+        right = Trial((1,), CAPACITY)
+        left = Trial((0,), CAPACITY)
+        with self.assertRaisesRegex(ValueError, "reservation.*item 0"):
+            right.verify(changes={"items.bin": left.files["items.bin"]})
+        right.verify()
+
+    def test_same_color_different_material(self):
+        trial = Trial()
+        # Add a live third material identical to red, including its generation.
+        materials = trial.files["materials.bin"]
+        trial.files["materials.bin"] = materials + materials[:32]
+        trial.sources["materials.bin"] = trial.sources["materials.bin"]._replace(size=3 * 32)
+        original = trial.verify()
+        key = "materialMaps.bin"
+        substitute = replace_word(trial.files[key], 6 * 16, 2)
+        with self.assertRaisesRegex(ValueError, "scene binding at item 6"):
+            trial.verify(changes={key: substitute})
+        self.assertEqual(original, trial.verify())
+
+    def test_frame_and_sources(self):
+        trial = Trial()
+        for name, value in zip(Frame._fields, ("other", 2, 1, 3, 2, 16, (1, 38))):
+            with self.subTest(field=name), self.assertRaisesRegex(ValueError, "frame"):
+                trial.verify(observed=FRAME._replace(**{name: value}))
+        for name, source in trial.sources.items():
+            with self.subTest(name=name):
+                for field in Source._fields:
+                    wrong = source._replace(**{field: getattr(source, field) + 1})
+                    with self.assertRaisesRegex(ValueError, "source"):
+                        trial.verify(sources={**trial.sources, name: wrong})
+                with self.assertRaisesRegex(ValueError, "range"):
+                    trial.verify(changes={name: trial.files[name][:-1]})
+        missing = trial.files.pop("instances.bin")
+        with self.assertRaisesRegex(ValueError, "missing observation instances.bin"):
+            trial.verify()
+        trial.files["instances.bin"] = missing
+        trial.verify()
 
     def test_same_color_does_not_identify_a_triangle(self):
-        # The ray at (38, 32) hits B5 first. B0 is still red and has a different identity.
         self.assertEqual(intersections(38, 32), [11, 0])
-        sections = [(TRIANGLES_PER_FACE * i, TRIANGLES_PER_FACE) for i in range(len(FACES))]
-        groups = [(i, 0, length, 0) for i, (_, length) in enumerate(sections)]
-        old_code = (5 << LOCAL_BITS) | 1
-        self.assertEqual(triangle(old_code, groups, sections), 11)
-        prefix = groups[:CUT_SECTIONS]
-        with self.assertRaisesRegex(ValueError, "group"):
-            triangle(old_code, prefix, sections)
-        self.assertEqual(triangle(0, prefix, sections), 0)
-        self.assertEqual(triangle(old_code, groups, sections), 11)
+        right = (1,)
+        full = Trial(right, CAPACITY)
+        cut = Trial(right, CUT_SECTIONS, frame=FRAME._replace(
+            publication=FRAME.publication + 1, execution=16, submission=(1, 38)))
+        restored = Trial(right, CAPACITY, reverse=True, frame=FRAME._replace(
+            publication=FRAME.publication + 2, execution=17, submission=(1, 39)))
+        initial = full.verify()
+        clipped = cut.verify()
+        self.assertEqual(initial[38, 32][2:4], (5, 11))
+        self.assertEqual(clipped[38, 32][2:4], (0, 0))
+        self.assertIsNone(clipped[40, 32])
+        self.assertEqual(initial[45, 32], clipped[45, 32])
+        offset = (32 * SIZE + 38) * 4
+        vb = full.files["visibility.rgba"]
+        self.assertEqual(WORD.unpack_from(vb, offset)[0], (5 << LOCAL_BITS) | 1)
+        with self.assertRaisesRegex(ValueError, r"identity \(38, 32\)"):
+            full.verify(changes={"visibility.rgba": replace_word(vb, offset, 0)})
+        with self.assertRaisesRegex(ValueError, "group outside"):
+            cut.verify(changes={"visibility.rgba": vb})
+        with self.assertRaisesRegex(ValueError, r"color \(40, 32\)"):
+            pixel = (32 * SIZE + 40) * 4
+            raw = cut.files["color.rgba"]
+            cut.verify(changes={"color.rgba": raw[:pixel] + RED + raw[pixel + 4:]})
+        self.assertEqual(clipped, cut.verify())
+        self.assertEqual(initial, restored.verify())
+        for empty in (Trial(capacity=0), Trial((), CAPACITY)):
+            self.assertEqual(set(empty.verify().values()), {None})
 
     def test_right_cut(self):
         segments = list(edges())

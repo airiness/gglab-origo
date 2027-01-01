@@ -1,0 +1,265 @@
+"""Read a single frozen set of scene bindings and compare its visibility with an external oracle.
+
+The caller supplies independent creation records, admissible ordered reservations and ray hits.
+read(name) must return (Frame, Source, bytes) from the observed binding, including the actual
+resource version and byte range. Texture bytes are tightly packed RGBA8 in top-left row order.
+This is a test adapter, not a capture format. Missing observations cannot be inferred from pixels.
+"""
+
+import math
+import struct
+from typing import NamedTuple
+
+
+WORD = struct.Struct("<I")
+ROW = struct.Struct("<4I")
+INSTANCE = struct.Struct("<4I64xI12x")
+GEOMETRY = struct.Struct("<4I32x")
+DIRECTORY = struct.Struct("<8I")
+SECTION = struct.Struct("<2I")
+POSITION = struct.Struct("<3f")
+MATERIAL = struct.Struct("<I12x4f")
+EMPTY = (0, 0, 0, 0)
+BACKGROUND = 0xffffffff
+GROUP_SIZE = 16
+LOCAL_BITS = 7
+
+
+class Frame(NamedTuple):
+    run: str
+    scene: int
+    publication: int
+    revision: int
+    view: int
+    execution: int
+    submission: tuple
+
+
+class Source(NamedTuple):
+    resource: int
+    version: int
+    offset: int
+    size: int
+
+
+class Handle(NamedTuple):
+    slot: int
+    generation: int
+
+
+class Binding(NamedTuple):
+    instance: Handle
+    geometry: Handle
+    section: int
+    mapping: int
+    material: Handle
+    first: int
+    count: int
+
+
+class Hit(NamedTuple):
+    binding: Binding
+    triangle: int
+
+
+class CreationKeys(NamedTuple):
+    """Run-local handles mapped to unique birth keys and immutable resource creation keys."""
+    instances: dict
+    geometries: dict
+    materials: dict
+
+
+def check(condition, field):
+    if not condition:
+        raise ValueError(field)
+
+
+def match(actual, expected, field):
+    if actual != expected:
+        raise ValueError(f"{field}: expected {expected}, got {actual}")
+
+
+def element(data, layout, index, field):
+    check(0 <= index < len(data) // layout.size, field)
+    return layout.unpack_from(data, layout.size * index)
+
+
+def geometry_section(storage, geometry, handle, section):
+    generation, vertices, triangles, sections = element(
+        geometry, GEOMETRY, handle.slot, "geometry slot")
+    match(generation, handle.generation, "geometry generation")
+    check(0 <= section < sections, "section")
+    entry = element(storage, DIRECTORY, handle.slot, "geometry directory")
+    epoch, base, length, flags, positions, indices, _, ranges = entry
+    match(epoch, generation, "directory generation")
+    check(flags & 1 and base >= len(geometry) // GEOMETRY.size * DIRECTORY.size and
+          base % 16 == length % 16 == 0 and base + length <= len(storage), "geometry block")
+
+    def stream(offset, layout, count, name):
+        end = offset + layout.size * count
+        check(offset % WORD.size == 0 and end <= length, name)
+        return memoryview(storage)[base + offset:base + end]
+
+    first, count = element(stream(ranges, SECTION, sections, "section range"), SECTION,
+                           section, "section")
+    check(count and first + count <= triangles, "triangle range")
+    vertex_data = stream(positions, POSITION, vertices, "positions")
+    index_data = stream(indices, WORD, triangles * 3, "indices")
+    for corner in range(3 * first, 3 * (first + count)):
+        index, = element(index_data, WORD, corner, "corner")
+        position = element(vertex_data, POSITION, index, "vertex")
+        check(all(map(math.isfinite, position)), "non-finite position")
+    return first, count
+
+
+def load_binding(item, tables):
+    slot, section, generation, geometry_generation = item
+    epoch, geometry_slot, version, flags, base = element(
+        tables["instances"], INSTANCE, slot, "instance slot")
+    check(epoch and epoch == generation and flags & 1, "instance generation or flags")
+    check(version and version == geometry_generation, "instance geometry generation")
+    geometry = Handle(geometry_slot, version)
+    first, count = geometry_section(tables["geometryData"], tables["geometries"],
+                                    geometry, section)
+    mapping = base + section
+    material, version, _, _ = element(tables["materialMaps"], ROW, mapping, "mapping slot")
+    epoch, *color = element(tables["materials"], MATERIAL, material, "material slot")
+    check(epoch and epoch == version, "material generation")
+    check(all(map(math.isfinite, color)), "non-finite material")
+    return Binding(Handle(slot, generation), geometry, section, mapping,
+                   Handle(material, version), first, count)
+
+
+def validate_groups(groups, bindings, count):
+    check(count <= len(groups), "group count")
+    seen = set()
+    cursor = 0
+    while cursor < count:
+        owner = groups[cursor][0]
+        check(owner < len(bindings) and owner not in seen, "group owner")
+        seen.add(owner)
+        length = bindings[owner].count
+        for offset in range(0, length, GROUP_SIZE):
+            check(cursor < count, "short expansion")
+            match(groups[cursor], (owner, offset, min(GROUP_SIZE, length - offset), 0),
+                  f"group {cursor}")
+            cursor += 1
+    match(len(seen), len(bindings), "missing expansion")
+    check(all(row == EMPTY for row in groups[count:]), "group tail")
+    return groups[:count]
+
+
+def decode(code, groups, bindings):
+    """Consume only a validated expansion. WorkItem has no geometry slot."""
+    check(0 <= code <= BACKGROUND, "invalid visibility word")
+    if code == BACKGROUND:
+        return None
+    group, local = divmod(code, 1 << LOCAL_BITS)
+    check(group < len(groups), "group outside effective range")
+    owner, offset, count, _ = groups[group]
+    check(local < count, "triangle outside group")
+    binding = bindings[owner]
+    return Hit(binding, binding.first + offset + local)
+
+
+def aligned(hit, keys):
+    if hit is None:
+        return None
+    binding, triangle = hit
+    return (keys.instances[binding.instance], keys.geometries[binding.geometry],
+            binding.section, triangle, keys.materials[binding.material])
+
+
+def compare_runs(first, second):
+    """Compare verified images for the same experiment, using the same stable pixel mask."""
+    check(first and first.keys() == second.keys(), "stable pixel mask")
+    for xy, expected in first.items():
+        match(second[xy], expected, f"cross-Run identity {xy}")
+
+
+def expected_image(bindings, references):
+    if bindings in references:
+        return references[bindings]
+    # Report the first difference against the closest legal original order, before sorting.
+    possible = list(references)
+    for index, binding in enumerate(bindings):
+        matching = [p for p in possible if index < len(p) and p[index] == binding]
+        if not matching:
+            alternatives = [p[index] for p in possible if index < len(p)]
+            raise ValueError(f"reservation or scene binding at item {index}: "
+                             f"got {binding}, allowed {alternatives}")
+        possible = matching
+    raise ValueError("incomplete reservation")
+
+
+def verify_visibility(frame, sources, read, *, capacity, requested, group_capacity, extent,
+                      references, keys):
+    """Return stable, Run-independent hits after exact checks inside the current Run.
+
+    references maps each legal ordered prefix (tuple of Binding) to an independent row-major
+    sequence of allowed (Hit or None, RGBA bytes) pairs per pixel. A stable pixel has one pair.
+    Register only orders justified by the input and, if available, the original reservation.
+    """
+    def data(name, layout, count=None):
+        check(name in sources, f"missing source {name}")
+        try:
+            observed, source, raw = read(name)
+        except (KeyError, FileNotFoundError) as error:
+            raise ValueError(f"missing observation {name}") from error
+        match(observed, frame, f"{name} frame")
+        match(source, sources[name], f"{name} source")
+        check(isinstance(raw, bytes) and source.offset >= 0 and len(raw) == source.size and
+              len(raw) % layout.size == 0, f"{name} range")
+        if count is not None:
+            match(len(raw), layout.size * count, f"{name} bytes")
+        return raw
+
+    width, height = extent
+    check(width > 0 and height > 0 and min(capacity, requested, group_capacity) >= 0,
+          "dimensions")
+    effective = min(requested, capacity)
+    bucket = ROW.unpack(data("bucket.bin", ROW, 1))
+    match(bucket, (requested, effective, requested - effective, int(requested > capacity)),
+          "bucket")
+    items = tuple(ROW.iter_unpack(data("items.bin", ROW, capacity)))
+    check(all(row == EMPTY for row in items[effective:]), "item tail")
+    bindings = groups = ()
+    if group_capacity:
+        count, errors, low, high = ROW.unpack(data("header.bin", ROW, 1))
+        match(low | high << 32, frame.publication, "header publication")
+        match(errors, 0, "header flags")
+        layouts = dict(instances=INSTANCE, geometries=GEOMETRY, geometryData=WORD,
+                       materialMaps=ROW, materials=MATERIAL)
+        tables = {name: data(name + ".bin", layout) for name, layout in layouts.items()}
+        bindings = tuple(load_binding(item, tables) for item in items[:effective])
+        raw = data("groups.bin", ROW, group_capacity)
+        groups = validate_groups(tuple(ROW.iter_unpack(raw)), bindings, count)
+    else:
+        match(effective, 0, "missing groups")
+
+    # No shader-produced group, color or code selects the expected triangle.
+    pixels = expected_image(bindings, references)
+    match(len(pixels), width * height, "reference pixels")
+    for table in keys:
+        check(len(set(table.values())) == len(table), "ambiguous creation key")
+    for binding in bindings:
+        check(binding.instance in keys.instances and binding.geometry in keys.geometries and
+              binding.material in keys.materials, "missing creation key")
+    vb = data("visibility.rgba", WORD, width * height)
+    color = data("color.rgba", WORD, width * height)
+    stable = {}
+    for index, (code,) in enumerate(WORD.iter_unpack(vb)):
+        xy = index % width, index // width
+        try:
+            hit = decode(code, groups, bindings)
+        except ValueError as error:
+            raise ValueError(f"identity {xy} code {code:#x}: {error}") from error
+        allowed = pixels[index]
+        if not any(hit == target for target, _ in allowed):
+            raise ValueError(f"identity {xy} code {code:#x} got {hit}, allowed {allowed}")
+        actual = color[index * WORD.size:(index + 1) * WORD.size]
+        if (hit, actual) not in allowed:
+            raise ValueError(f"color {xy} got {actual!r}, allowed {allowed}")
+        if len(allowed) == 1:
+            stable[xy] = aligned(hit, keys)
+    return stable

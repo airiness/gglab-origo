@@ -43,7 +43,7 @@ if(sceneShaderHeaders)
     get_target_property(sceneShaderDeploy origo_render ORIGO_SHADER_DEPLOY_DIRECTORY)
     get_target_property(sceneShaderProfiles origo_shader ORIGO_SHADER_PROFILES)
     add_executable(render-scene-shaders SceneShaderTests.cpp shaders/TableReadbackLayout.h
-        shaders/GeometryProbeLayout.h shaders/FixedWorkLayout.h)
+        shaders/GeometryProbeLayout.h shaders/FixedWorkLayout.h shaders/MeshProbeLayout.h)
     find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
     target_sources(render-scene-shaders PRIVATE support/check_work_access.py)
     add_test(NAME verify-render-scene-work-access COMMAND "${Python3_EXECUTABLE}" -B
@@ -69,12 +69,15 @@ else()
         shaders/TableReadbackLayout.h shaders/GeometryProbeLayout.h shaders/ProbeGeometry.slang
         shaders/FixedWorkLayout.h shaders/BuildFixedWork.slang shaders/ClearFixedWork.slang
         shaders/ClearCompactWork.slang shaders/AppendWork.slang
-        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang)
+        shaders/ClearWorkChecks.slang shaders/ConsumeWork.slang
+        shaders/MeshProbeLayout.h shaders/ProbeMeshArguments.slang shaders/ProbeMeshBytes.slang
+        shaders/ProbeLinearColor.slang)
 endif()
 
 if(TARGET origo_render_session)
     add_executable(render-mesh-work MeshWorkTests.cpp)
-    add_executable(render-scene-visibility SceneVisibilityTests.cpp support/check_visibility.py)
+    add_executable(render-scene-visibility SceneVisibilityTests.cpp
+        support/check_visibility.py support/visibility_identity.py)
     foreach(target IN ITEMS render-mesh-work render-scene-visibility)
         target_include_directories(${target} PRIVATE .. ../shaders "${sceneShaderHeaders}")
         target_link_libraries(${target} PRIVATE origo::render_session origo::shader)
@@ -105,6 +108,7 @@ if(TARGET origo_render_session)
     origo_source_tree(origo_render_work_test_support .)
 else()
     origo_exclude_sources(MeshWorkTests.cpp SceneVisibilityTests.cpp support/check_visibility.py
+        support/visibility_identity.py
         FixedWorkFixture.cpp FrustumReference.cpp CompactWorkReference.cpp WorkReservations.cpp
         WorkEvidence.cpp WorkEvidence.h
         WorkPrograms.cpp WorkPrograms.h SceneShaderFixture.h BufferDependency.cpp BufferDependency.h
@@ -235,6 +239,36 @@ endif()
 
 # Only the scripted adapter requires Vulkan shader containers.
 if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
+    add_executable(render-mesh-consumption MeshEvidence.h MeshBindings.cpp MeshConsumptionTests.cpp
+        MeshQualification.cpp MeshCapture.cpp SceneShaderFixture.h consumer/GeometryFixture.h)
+    target_sources(render-mesh-consumption PRIVATE support/mesh_evidence.py)
+    get_target_property(sceneDigests origo::render ORIGO_SHADER_DIGEST_DIRECTORY)
+    get_target_property(testDigests render-scene-shaders ORIGO_SHADER_DIGEST_DIRECTORY)
+    set(meshInputs "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/mesh-inputs.txt")
+    file(GENERATE OUTPUT "${meshInputs}" CONTENT
+"$<TARGET_FILE:render-mesh-consumption>
+${sceneShaderHeaders}/SceneShaders
+${sceneShaderDeploy}/SceneShaders
+${sceneDigests}/SceneShaders
+${sceneTestShaderHeaders}/SceneTestShaders
+${sceneTestShaderDeploy}/SceneTestShaders
+${testDigests}/SceneTestShaders
+")
+    add_test(NAME verify-render-mesh-evidence COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/support/mesh_evidence.py" check "${meshInputs}")
+    set_tests_properties(verify-render-mesh-evidence PROPERTIES LABELS core)
+    target_include_directories(render-mesh-consumption PRIVATE .. ../shaders shaders
+        "${sceneShaderHeaders}" "${sceneTestShaderHeaders}")
+    target_link_libraries(render-mesh-consumption PRIVATE
+        origo_render_work_test_support origo::shader origo_rhi_test_support)
+    add_dependencies(render-mesh-consumption origo_render-deploy render-scene-shaders-deploy)
+    origo_set_msvc_options(render-mesh-consumption)
+    set_property(TARGET render-mesh-consumption PROPERTY FOLDER "Tests/Render")
+    origo_source_tree(render-mesh-consumption .)
+    add_test(NAME check-render-mesh-consumption COMMAND render-mesh-consumption scripted
+        "${sceneShaderDeploy}/SceneShaders" "${sceneTestShaderDeploy}/SceneTestShaders")
+    set_tests_properties(check-render-mesh-consumption PROPERTIES LABELS core)
+
     add_executable(render-mesh-graph MeshGraphTests.cpp SceneShaderFixture.h)
     target_include_directories(render-mesh-graph PRIVATE ..)
     target_link_libraries(render-mesh-graph PRIVATE origo::render_session origo::shader origo_rhi_test_support)
@@ -296,7 +330,8 @@ if(NOT TARGET render-scene-session-allocation)
     origo_exclude_sources(SceneSessionAllocationTests.cpp)
 endif()
 if(NOT TARGET render-mesh-graph)
-    origo_exclude_sources(MeshGraphTests.cpp)
+    origo_exclude_sources(MeshGraphTests.cpp MeshEvidence.h MeshBindings.cpp MeshConsumptionTests.cpp
+        MeshQualification.cpp MeshCapture.cpp support/mesh_evidence.py)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

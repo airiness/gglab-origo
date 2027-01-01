@@ -1,0 +1,475 @@
+#include "MeshEvidence.h"
+#include <origo/core/Bytes.h>
+#include <algorithm>
+#include <fstream>
+#include <set>
+
+namespace origo::rendergraph::detail
+{
+    // Captures need opaque tokens. Use only the actual compiled pass and access.
+    struct GraphTestAccess
+    {
+        static uint64_t Id(const Graph& graph) { return graph.m_Id; }
+        static AccessToken Token(const Graph& graph, const ExecutionPlan& plan, size_t pass,
+                                 size_t index)
+        {
+            const auto& a = graph.m_Passes.at(pass).accesses.at(index);
+            const auto& b = plan.GetPasses()[pass].accesses.at(index);
+            core::Require(a.graph == graph.m_Id && a.access.input == b.input &&
+                              a.access.output == b.output && a.access.ranges == b.ranges,
+                          "Wrong compiled token");
+            return {graph.m_Id, pass, index};
+        }
+
+        static void Reject(Graph& graph, std::string_view resource, DiagnosticCode code)
+        {
+            const auto it = std::ranges::find_if(graph.m_Resources, [&](const auto& r)
+                                                 { return r.resource.name == resource; });
+            core::Require(it != graph.m_Resources.end(), "Missing mutation target");
+            const auto index = static_cast<size_t>(it - graph.m_Resources.begin());
+            if (code == DiagnosticCode::MissingUsage)
+            {
+                auto& desc = std::get<rhi::BufferDesc>(it->resource.spec);
+                const auto flag = resource == "Mesh arguments" ? rhi::BufferUsage::IndirectArgument
+                                                               : rhi::BufferUsage::ShaderRead;
+                desc.usage = static_cast<rhi::BufferUsage>(uint32_t(desc.usage) & ~uint32_t(flag));
+            }
+            else
+            {
+                for (auto& pass : graph.m_Passes)
+                {
+                    for (auto& d : pass.accesses)
+                    {
+                        auto& a = d.access;
+                        if (a.input.resource != index)
+                        {
+                            continue;
+                        }
+                        if (code == DiagnosticCode::StaleRead && pass.name == "Mesh visibility")
+                        {
+                            --a.input.version;
+                        }
+                        if (code == DiagnosticCode::UndefinedRead && a.mode == AccessMode::Write)
+                        {
+                            a.coverage = WriteCoverage::PartialOrUnknown;
+                        }
+                    }
+                }
+            }
+            const auto result = graph.Compile({.attachmentLoadStore = true});
+            const auto* error = std::get_if<GraphDiagnostic>(&result);
+            core::Require(error && error->code == code && error->requestedVersion &&
+                              error->requestedVersion->resource == index,
+                          std::format("Wrong graph rejection for {}, expected {}, got {}", resource,
+                                      int(code), error ? int(error->code) : -1));
+        }
+    };
+}
+
+namespace origo::render::test::mesh
+{
+    struct Copies
+    {
+        uint64_t scene = 0, publication = 0, revision = 0, execution = 0;
+        std::vector<rg::CaptureRequest> requests;
+        std::vector<std::string> files;
+        std::vector<rg::VersionId> versions;
+
+        void Select(const rg::Graph& graph, const rg::ExecutionPlan& plan, uint32_t capacity,
+                    bool draw)
+        {
+            execution = rg::detail::GraphTestAccess::Id(graph);
+            const auto add = [&](std::string_view pass, std::string_view name, const char* file,
+                                 bool before = false)
+            {
+                const auto passes = plan.GetPasses();
+                const auto p = std::ranges::find(passes, pass, &rg::PlannedPass::name);
+                Require(p != passes.end(), "Missing capture pass");
+                const auto matches = [&](const auto& a)
+                { return plan.GetResources()[a.input.resource].name == name; };
+                const auto it = std::ranges::find_if(p->accesses, matches);
+                Require(it != p->accesses.end() &&
+                            std::ranges::count_if(p->accesses, matches) == 1 &&
+                            it->ranges.size() == 1,
+                        std::format("Missing capture access {}", name));
+                const auto token = rg::detail::GraphTestAccess::Token(
+                    graph, plan, static_cast<size_t>(p - passes.begin()),
+                    static_cast<size_t>(it - p->accesses.begin()));
+                requests.push_back({token,
+                                    before ? rg::PassBoundary::Before : rg::PassBoundary::After,
+                                    it->ranges.front()});
+                files.emplace_back(file);
+                versions.push_back(before ? it->input : it->output.value());
+            };
+            add("Append work", "Work counts", "counts.bin");
+            add("Finalize work", "Work bucket", "bucket.bin");
+            add("Append work", "Compact work", capacity ? "items.bin" : "storage.bin");
+            add("Mesh visibility", "Visibility", "visibility.rgba");
+            add("Resolve visibility", "Geometry Color", "color.rgba");
+            if (!draw)
+            {
+                return;
+            }
+            add("Expand mesh groups", "Mesh groups", "groups.bin");
+            add("Finalize mesh draw", "Mesh draw header", "header.bin");
+            add("Finalize mesh draw", "Mesh arguments", "arguments.bin");
+            add("Resolve visibility", "instances", "instances.bin", true);
+            add("Resolve visibility", "geometries", "geometries.bin", true);
+            add("Resolve visibility", "materials", "materials.bin", true);
+            add("Resolve visibility", "material maps", "materialMaps.bin", true);
+            add("Resolve visibility", "Scene geometry", "geometryData.bin", true);
+        }
+
+        void Read(detail::SceneSubmission& frame, const fs::path& directory, bool scripted) const
+        {
+            auto& tickets = frame.data->captures;
+            Require(tickets.size() == requests.size(), "Missing capture");
+            std::set<size_t> seen;
+            std::ofstream sources;
+            if (!scripted)
+            {
+                sources.exceptions(std::ios::badbit | std::ios::failbit);
+                sources.open(directory / "sources.tsv");
+                sources << "file\tresource\tversion\toffset\tsize\tpass\tboundary\tpoint\tscene\tpu"
+                           "blication\trevision\texecution\n";
+            }
+            for (auto& ticket : tickets)
+            {
+                const auto& info = ticket.GetCapture();
+                const auto i = info.requests.at(0);
+                Require(info.requests.size() == 1 && seen.insert(i).second &&
+                            info.version == versions.at(i) && info.range == requests[i].range &&
+                            info.position == requests[i].position &&
+                            ticket.GetPoint().value().GetValue() == frame.point.GetValue(),
+                        "Stale capture or duplicate");
+                if (scripted)
+                {
+                    ticket.Discard();
+                    continue;
+                }
+                const auto data = Take(ticket.Read());
+                const auto* range = std::get_if<rhi::BufferRange>(&info.range);
+                const auto size = range ? range->sizeBytes : kSide * kSide * 4;
+                Require(data.bytes.size() == size &&
+                            data.point.GetValue() == frame.point.GetValue(),
+                        "Capture byte count or point");
+                Save(directory / files[i], data.bytes);
+                sources << files[i] << '\t' << info.version.resource << '\t' << info.version.version
+                        << '\t' << (range ? range->offsetBytes : 0) << '\t' << size << '\t'
+                        << info.pass << '\t' << int(info.position) << '\t' << data.point.GetValue()
+                        << '\t' << scene << '\t' << publication << '\t' << revision << '\t'
+                        << execution << '\n';
+            }
+            if (!scripted)
+            {
+                sources.close();
+            }
+        }
+    };
+
+    detail::SceneGpuView View(detail::SceneGpu& gpu, rhi::Device& device, const SceneViewDesc& desc,
+                              uint32_t capacity)
+    {
+        detail::SceneGpuView view{desc};
+        auto programs = gpu.GetWorkPrograms(GeometryWorkInspection::Statistics);
+        const auto info = device.GetBindlessInfo().value();
+        const auto plan =
+            Take(programs.Plan({.capacity = capacity}, kScene,
+                               {.maxStorageRangeBytes = info.maxStorageRangeBytes,
+                                .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
+                                .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]},
+                               device.GetMaxBufferSize()));
+        view.work.emplace(std::move(programs), plan);
+        view.work->plan.mesh = true;
+        return view;
+    }
+}
+
+namespace origo::render::detail
+{
+    struct SceneGpuTestAccess
+    {
+        static void Reject(SceneGpu::Work& work, std::string_view resource,
+                           rendergraph::DiagnosticCode code)
+        {
+            std::unique_ptr<SceneGpu::FrameGraph> frame;
+            test::mesh::Take(work.Assemble(frame));
+            rendergraph::detail::GraphTestAccess::Reject(frame->graph, resource, code);
+            frame.reset();
+            core::Require(!work.Cancel(), "Could not cancel graph fault");
+        }
+
+        static std::unique_ptr<SceneGpu> Create(RenderScene& scene, rhi::Device& device,
+                                                const SceneShaderArtifacts& shaders)
+        {
+            // Only imported resources need extra copy usage. Keep normal publication and residency.
+            using enum rhi::BufferUsage;
+            auto gpu = test::mesh::Take(SceneGpu::Create(scene, device, shaders,
+                                                         ShaderRead | ShaderReadWrite | CopySource,
+                                                         test::mesh::kBytes));
+            rhi::BufferDesc desc{test::mesh::kBytes, rhi::MemoryUsage::GpuOnly,
+                                 ShaderRead | ShaderReadWrite | CopyDestination | CopySource,
+                                 "Scene geometry"};
+            gpu->m_Geometry->m_Buffer = std::make_unique<SceneGeometry::Buffer>(
+                desc, test::mesh::Take(device.CreateBuffer(desc)));
+            return gpu;
+        }
+
+        static void Record(SceneGpu::Work& work, rendergraph::CapturePool& pool,
+                           test::mesh::Copies& copies, uint32_t capacity, bool draw)
+        {
+            copies.scene = work.m_Gpu.m_Scene.id;
+            copies.publication = work.m_Sequence;
+            copies.revision = work.m_Revision;
+            copies.Select(work.m_Graph->graph, *work.m_Plan, capacity, draw);
+            test::mesh::Take(work.Record(&pool, copies.requests, nullptr, nullptr, true));
+            // Real views, access indices and visible ranges are known before enqueue.
+            const auto& batch = *work.m_Batch;
+            test::mesh::CheckBindings(
+                {rendergraph::SnapshotGraph(*work.m_Plan, batch.GetSynchronization()),
+                 batch.GetRunRecord()},
+                capacity, draw ? 12 : 0, false);
+        }
+    };
+}
+
+namespace origo::render::test::mesh
+{
+    void CheckGraphFaults(rhi::Device& device, const SceneShaderArtifacts& shaders)
+    {
+        Cubes cubes;
+        auto gpu = Take(detail::SceneGpu::Create(cubes.scene, device, shaders, kBytes));
+        const auto reject = [&](std::string_view resource, rg::DiagnosticCode code)
+        {
+            auto work = Take(gpu->PrepareSceneSubmission({}, View(*gpu, device, cubes.view, 12)));
+            detail::SceneGpuTestAccess::Reject(*work, resource, code);
+            std::cout << "graph rejected " << resource << " code=" << int(code) << '\n';
+        };
+        for (const auto* resource : {"Compact work", "Work counts", "Work bucket", "Mesh groups",
+                                     "Mesh group counter", "Mesh draw header", "Mesh arguments"})
+        {
+            reject(resource, rg::DiagnosticCode::MissingUsage);
+        }
+        for (const auto* resource : {"Compact work", "Mesh groups"})
+        {
+            reject(resource, rg::DiagnosticCode::StaleRead);
+            reject(resource, rg::DiagnosticCode::UndefinedRead);
+        }
+        auto restored = Take(gpu->PrepareSceneSubmission({}, View(*gpu, device, cubes.view, 12)));
+        Take(restored->Build());
+        Require(!restored->Cancel() && !gpu->Close(), "Could not recover after graph faults");
+    }
+
+    void SaveBindings(const fs::path& path, const SceneGraphDiagnostics& d)
+    {
+        std::ofstream declarations(path / "graph.tsv");
+        declarations.exceptions(std::ios::badbit | std::ios::failbit);
+        declarations
+            << "pass\tname\taccess\tresource\tinput\toutput\tbuffer\toffset\tsize\tpoint\n";
+        for (size_t p = 0; p < d.graph.passes.size(); ++p)
+        {
+            const auto& pass = d.graph.passes[p];
+            for (size_t i = 0; i < pass.accesses.size(); ++i)
+            {
+                const auto& a = pass.accesses[i];
+                const auto& resource = d.graph.resources.at(a.input.resource);
+                for (const auto& range : a.ranges)
+                {
+                    const auto* bytes = std::get_if<rhi::BufferRange>(&range);
+                    declarations << p << '\t' << pass.name << '\t' << i << '\t' << a.input.resource
+                                 << '\t' << a.input.version << '\t'
+                                 << (a.output ? std::to_string(a.output->version) : "-") << '\t'
+                                 << resource.name << '\t' << (bytes ? bytes->offsetBytes : 0)
+                                 << '\t' << (bytes ? bytes->sizeBytes : kSide * kSide * 4) << '\t'
+                                 << d.run.point.value().GetValue() << '\n';
+                }
+            }
+        }
+        declarations.close();
+        std::ofstream out(path / "bindings.tsv");
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "command\tpass\tprogram\tvariant\tfield\tvalue_or_"
+               "access\tresource\tinput\toutput\tname\tkind\toffset\tsize\tstride\tmode\tusage\tsta"
+               "ge\n";
+        for (const auto& input : d.run.shaderInputs)
+        {
+            const auto& cmd = d.run.commands.at(input.commandIndex);
+            const auto& pass = d.graph.passes.at(cmd.pass);
+            const auto prefix = std::format("{}\t{}\t{}\t{}\t", input.commandIndex, cmd.pass,
+                                            input.programId, input.variantId);
+            const auto record = [&](std::string_view name, size_t index, int kind,
+                                    rhi::BufferRange range, uint32_t stride)
+            {
+                const auto& a = pass.accesses.at(index);
+                out << prefix << name << '\t' << index << '\t' << a.input.resource << '\t'
+                    << a.input.version << '\t'
+                    << (a.output ? std::to_string(a.output->version) : "-") << '\t'
+                    << d.graph.resources.at(a.input.resource).name << '\t' << kind << '\t'
+                    << range.offsetBytes << '\t' << range.sizeBytes << '\t' << stride << '\t'
+                    << int(a.mode) << '\t' << int(a.use.usage) << '\t' << int(a.use.stages) << '\n';
+            };
+            for (const auto& field : input.fields)
+            {
+                if (const auto* v = std::get_if<rg::RecordedView>(&field.value))
+                {
+                    record(field.name, v->access, int(v->kind), v->bytes, v->strideBytes);
+                }
+                else
+                {
+                    out << prefix << field.name << '\t' << std::get<uint32_t>(field.value) << '\n';
+                }
+            }
+            if (const auto* draw = std::get_if<rg::RecordedMeshDraw>(&cmd.arguments))
+            {
+                record("indirect", draw->argumentAccess, -1, draw->bytes, 0);
+            }
+            for (const auto index : cmd.accesses)
+            {
+                const auto& range = pass.accesses.at(index).ranges.front();
+                const auto* bytes = std::get_if<rhi::BufferRange>(&range);
+                record("access", index, -1, bytes ? *bytes : rhi::BufferRange{}, 0);
+            }
+        }
+        out.close();
+        std::ofstream sync(path / "sync.txt");
+        sync.exceptions(std::ios::badbit | std::ios::failbit);
+        sync << rg::DumpSynchronization(d.graph.synchronization);
+        sync.close();
+    }
+
+    void SaveFrame(const fs::path& directory, const Cubes& cubes,
+                   const detail::SceneSubmission& frame, uint64_t execution)
+    {
+        std::ofstream out(directory / "frame.tsv");
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "scene\tpublication\trevision\tpoint\tcapacity\tindirect\tdirect\texecution\n"
+            << cubes.a.GetSceneId() << '\t' << frame.sequence << '\t' << frame.revision << '\t'
+            << frame.point.GetValue() << '\t' << (frame.mesh ? frame.mesh->capacity : 0) << '\t'
+            << (frame.mesh ? frame.mesh->indirectDraws : 0) << '\t' << frame.raster.draws << '\t'
+            << execution << '\n';
+        out.close();
+        std::ofstream keys(directory / "births.tsv");
+        keys.exceptions(std::ios::badbit | std::ios::failbit);
+        const auto key = [&](const char* name, const auto id)
+        { keys << name << '\t' << id.GetSlot() << '\t' << id.GetGeneration() << '\n'; };
+        key("red", cubes.red);
+        key("green", cubes.green);
+        key("cube", cubes.geometry);
+        key("A", cubes.a);
+        key("B", cubes.b);
+        keys.close();
+        Save(directory / "worldToClip.bin", core::Bytes(frame.data->worldToClip));
+    }
+
+    void RunEvidence(rhi::Device& device, const SceneShaderArtifacts& shaders,
+                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script)
+    {
+        Cubes cubes;
+        auto gpu = detail::SceneGpuTestAccess::Create(cubes.scene, device, shaders);
+        const auto linear = LinearColor(device, probes);
+        rg::CapturePool pool(device, {32, 4 * 1024 * 1024});
+        uint64_t sequence = 0;
+        const auto frame = [&](const char* name, uint32_t capacity = 12, bool observe = true,
+                               bool direct = false, bool enabled = true)
+        {
+            std::cout << "frame " << name << '\n';
+            const auto directory = output / name;
+            Require(script || fs::create_directory(directory), "Reused frame directory");
+            const bool draw = enabled && capacity && !direct;
+            auto view = direct ? detail::SceneGpuView{cubes.view}
+                               : View(*gpu, device, cubes.view, capacity);
+            if (observe && !direct)
+            {
+                view.desc.colorPass = linear.GetHandle();
+            }
+            auto work = Take(gpu->PrepareSceneSubmission({}, std::move(view)));
+            Take(work->Build());
+            Copies copies;
+            const bool capture = observe && !direct;
+            try
+            {
+                if (capture)
+                {
+                    detail::SceneGpuTestAccess::Record(*work, pool, copies, capacity, draw);
+                }
+                else
+                {
+                    Take(work->Record());
+                }
+            }
+            catch (...)
+            {
+                static_cast<void>(work->Cancel());
+                throw;
+            }
+            auto submission = work->Submit(capture);
+            if (!std::holds_alternative<detail::SceneSubmission>(submission))
+            {
+                static_cast<void>(work->Cancel());
+            }
+            auto receipt = Take(std::move(submission));
+            Complete(device, receipt.point, script);
+            Require(receipt.sequence == ++sequence && receipt.mesh.has_value() != direct &&
+                        receipt.color &&
+                        (direct ? receipt.raster.draws == 12
+                                : (receipt.mesh->indirectDraws == uint32_t(draw) &&
+                                   !receipt.raster.draws)),
+                    "Unexpected publication or execution path");
+            std::cout << "publication=" << sequence << " revision=" << receipt.revision
+                      << " point=" << receipt.point.GetValue() << '\n';
+            if (capture)
+            {
+                const auto& diagnostics = *std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+                    receipt.graphDiagnostics);
+                Require(diagnostics.run.point.value().GetValue() == receipt.point.GetValue(),
+                        "Mismatched submission");
+                if (!script)
+                {
+                    SaveBindings(directory, diagnostics);
+                }
+                CheckBindings(diagnostics, capacity, draw ? 12 : 0);
+                copies.Read(receipt, directory, script != nullptr);
+            }
+            else
+            {
+                Require(receipt.data->captures.empty() && receipt.graphDiagnostics.index() == 0,
+                        "Unexpected capture or diagnostics");
+            }
+            if (!script)
+            {
+                SaveFrame(directory, cubes, receipt, copies.execution);
+            }
+            auto pixels = ReadColor(device, *receipt.color, shaders.composite, script, directory);
+            Take(gpu->CollectCompleted());
+            return pixels;
+        };
+        const auto reference = frame("direct", 12, false, true);
+        for (const auto* name : {"full", "unobserved"})
+        {
+            Require(frame(name, 12, std::string_view(name) == "full") == reference,
+                    "Mesh differs from Direct");
+        }
+        frame("half", 6);
+        frame("cut", 8);
+        frame("zero", 0);
+        Require(frame("restored") == reference, "Capacity recovery mismatch");
+        cubes.Place(-0.625f, 8);
+        frame("left", 6);
+        cubes.Place(7, 0.625f);
+        frame("right", 6);
+        cubes.Place(7, 8);
+        frame("empty", 6);
+        Require(!cubes.scene.SetRasterEnabled(cubes.a, false) &&
+                    !cubes.scene.SetRasterEnabled(cubes.b, false),
+                "Disable failed");
+        frame("disabled", 12, true, false, false);
+        Require(!cubes.scene.SetRasterEnabled(cubes.a, true) &&
+                    !cubes.scene.SetRasterEnabled(cubes.b, true),
+                "Enable failed");
+        cubes.Place(-0.625f, 0.625f);
+        Require(frame("reenabled") == reference &&
+                    frame("direct-after", 12, false, true) == reference,
+                "Scene recovery mismatch");
+        Require(!gpu->Close(), "Capture session still busy");
+    }
+}

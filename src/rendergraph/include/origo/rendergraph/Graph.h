@@ -98,6 +98,7 @@ namespace origo::rendergraph
     private:
         friend class Graph;
         friend class ExecutionPlan;
+        friend struct detail::GraphTestAccess;
         friend class detail::Recorder;
         friend struct detail::CapturePlanner;
         AccessToken(uint64_t graph, PassIndex pass, size_t access)
