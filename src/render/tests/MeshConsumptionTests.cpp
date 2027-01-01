@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 
 namespace origo::render::test::mesh
@@ -269,6 +270,16 @@ namespace origo::render::test::mesh
         }
     }
 
+    // The runner checks the layer's actual output from this process before allowing work.
+    void AwaitValidation(std::string_view phase)
+    {
+        Require(std::fflush(nullptr) == 0, "Cannot flush validation log");
+        std::cout << "validation checkpoint " << phase << std::endl;
+        std::string answer;
+        Require(std::getline(std::cin, answer) && answer == phase,
+                "Missing validation confirmation from mesh_evidence.py");
+    }
+
     void Run(const fs::path& programs, const fs::path& probes, const fs::path& output,
              std::string_view name)
     {
@@ -330,7 +341,9 @@ namespace origo::render::test::mesh
             Require(gpu->HasMeshPrograms() && !gpu->Close(),
                     "Failed to qualify production pipelines");
         }
+        AwaitValidation("device");
         Qualify(device, programs, probes, output, nullptr);
+        AwaitValidation("probes");
         RunEvidence(device, shaders, probes, output, nullptr);
         CheckSession(device, shaders, nullptr);
     }

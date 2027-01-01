@@ -19,6 +19,7 @@ DIRECTORY = struct.Struct("<8I")
 SECTION = struct.Struct("<2I")
 POSITION = struct.Struct("<3f")
 MATERIAL = struct.Struct("<I12x4f")
+BASE_COLOR = struct.Struct("<4f")
 EMPTY = (0, 0, 0, 0)
 BACKGROUND = 0xffffffff
 GROUP_SIZE = 16
@@ -130,6 +131,19 @@ def load_binding(item, tables):
                    Handle(material, version), first, count)
 
 
+def verify_materials(table, colors, keys):
+    # Use the independent edit plan, including overrides with no surviving pixels.
+    match(colors.keys(), keys.materials.keys(), "material plan")
+    for handle, rgba in colors.items():
+        check(type(rgba) is bytes and len(rgba) == 4, "material RGBA8")
+        generation, *actual = element(table, MATERIAL, handle.slot, "material slot")
+        check(generation and generation == handle.generation, "material generation")
+        # Round the expected linear channels to the table ABI, before comparing. A nearby
+        # float can produce the same 8-bit pixel while belonging to a different edit.
+        expected = BASE_COLOR.pack(*(channel / 255 for channel in rgba))
+        match(BASE_COLOR.pack(*actual), expected, f"material base color {handle}")
+
+
 def validate_groups(groups, bindings, count):
     check(count <= len(groups), "group count")
     seen = set()
@@ -193,12 +207,14 @@ def expected_image(bindings, references):
 
 
 def verify_visibility(frame, sources, read, *, capacity, requested, group_capacity, extent,
-                      references, keys):
+                      references, keys, material_colors=None):
     """Return stable, Run-independent hits after exact checks inside the current Run.
 
     references maps each legal ordered prefix (tuple of Binding) to an independent row-major
     sequence of allowed (Hit or None, RGBA bytes) pairs per pixel. A stable pixel has one pair.
     Register only orders justified by the input and, if available, the original reservation.
+    Pass the independent Handle -> RGBA8 edit plan to check a bound material table. Omitting it
+    preserves the legacy identity and pixel checks without attesting to material contents.
     """
     def data(name, layout, count=None):
         check(name in sources, f"missing source {name}")
@@ -231,6 +247,8 @@ def verify_visibility(frame, sources, read, *, capacity, requested, group_capaci
         layouts = dict(instances=INSTANCE, geometries=GEOMETRY, geometryData=WORD,
                        materialMaps=ROW, materials=MATERIAL)
         tables = {name: data(name + ".bin", layout) for name, layout in layouts.items()}
+        if material_colors is not None:
+            verify_materials(tables["materials"], material_colors, keys)
         bindings = tuple(load_binding(item, tables) for item in items[:effective])
         raw = data("groups.bin", ROW, group_capacity)
         groups = validate_groups(tuple(ROW.iter_unpack(raw)), bindings, count)
@@ -260,6 +278,10 @@ def verify_visibility(frame, sources, read, *, capacity, requested, group_capaci
         actual = color[index * WORD.size:(index + 1) * WORD.size]
         if (hit, actual) not in allowed:
             raise ValueError(f"color {xy} got {actual!r}, allowed {allowed}")
+        if hit is not None and material_colors is not None:
+            # Detect a stale image even when the caller also supplied an old ray image.
+            base = material_colors[hit.binding.material]
+            match(actual, base[:3] + b"\xff", f"material pixel {xy}")
         if len(allowed) == 1:
             stable[xy] = aligned(hit, keys)
     return stable

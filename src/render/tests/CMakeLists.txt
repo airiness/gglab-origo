@@ -241,7 +241,8 @@ endif()
 if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     add_executable(render-mesh-consumption MeshEvidence.h MeshBindings.cpp MeshConsumptionTests.cpp
         MeshQualification.cpp MeshCapture.cpp SceneShaderFixture.h consumer/GeometryFixture.h)
-    target_sources(render-mesh-consumption PRIVATE support/mesh_evidence.py)
+    target_sources(render-mesh-consumption PRIVATE support/mesh_evidence.py
+        support/mesh_audit.py support/check_mesh_audit.py)
     get_target_property(sceneDigests origo::render ORIGO_SHADER_DIGEST_DIRECTORY)
     get_target_property(testDigests render-scene-shaders ORIGO_SHADER_DIGEST_DIRECTORY)
     set(meshInputs "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/mesh-inputs.txt")
@@ -256,7 +257,9 @@ ${testDigests}/SceneTestShaders
 ")
     add_test(NAME verify-render-mesh-evidence COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/support/mesh_evidence.py" check "${meshInputs}")
-    set_tests_properties(verify-render-mesh-evidence PROPERTIES LABELS core)
+    add_test(NAME verify-render-mesh-audit COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/support/check_mesh_audit.py")
+    set_tests_properties(verify-render-mesh-evidence verify-render-mesh-audit PROPERTIES LABELS core)
     target_include_directories(render-mesh-consumption PRIVATE .. ../shaders shaders
         "${sceneShaderHeaders}" "${sceneTestShaderHeaders}")
     target_link_libraries(render-mesh-consumption PRIVATE
@@ -331,7 +334,8 @@ if(NOT TARGET render-scene-session-allocation)
 endif()
 if(NOT TARGET render-mesh-graph)
     origo_exclude_sources(MeshGraphTests.cpp MeshEvidence.h MeshBindings.cpp MeshConsumptionTests.cpp
-        MeshQualification.cpp MeshCapture.cpp support/mesh_evidence.py)
+        MeshQualification.cpp MeshCapture.cpp support/mesh_evidence.py
+        support/mesh_audit.py support/check_mesh_audit.py)
 endif()
 
 if(TARGET origo_rendergraph AND TARGET origo_rhi_test_support)

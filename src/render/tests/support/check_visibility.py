@@ -9,8 +9,8 @@ import struct
 from typing import NamedTuple
 import unittest
 
-from visibility_identity import (Binding, CreationKeys, Frame, Handle, Hit, Source, compare_runs,
-                                 decode, validate_groups, verify_visibility)
+from visibility_identity import (Binding, CreationKeys, Frame, Handle, Hit, Source, aligned, check,
+                                 compare_runs, decode, match, validate_groups, verify_visibility)
 
 
 SHADERS = Path(__file__).resolve().parents[2] / "shaders"
@@ -153,7 +153,7 @@ POINTS = [tuple(0.5 if sign == "+" else -0.5 for sign in corner)
 
 
 @lru_cache(maxsize=None)
-def ray_image(scene, prefix):
+def ray_image(scene, prefix, colors=(RED, GREEN)):
     retained = {(binding.instance, binding.section) for binding in prefix}
     pixels = []
     for y in range(SIZE):
@@ -167,19 +167,79 @@ def ray_image(scene, prefix):
                 face = triangle // TRIANGLES_PER_FACE
                 if (scene.instances[actor], face) in retained:
                     hit = Hit(scene.binding(actor, face), triangle)
-                    color = GREEN if actor == 1 and face == 1 else RED
+                    # The resolve writes opaque alpha even when the material has another alpha.
+                    color = colors[int(actor == 1 and face == 1)][:3] + b"\xff"
                     break
             pixels.append(((hit, color),))
     return tuple(pixels)
 
 
-def reference(scene, passing, capacity):
+def reference(scene, passing, capacity, *, colors=(RED, GREEN)):
+    check(len(colors) == 2 and all(type(c) is bytes and len(c) == 4 for c in colors),
+          "expected two RGBA8 materials")
     choices = {}
     for order in itertools.permutations(passing):
         prefix = tuple(scene.binding(actor, face) for actor in order
                        for face in range(FACES_PER_CUBE))[:capacity]
-        choices[prefix] = ray_image(scene, prefix)
+        choices[prefix] = ray_image(scene, prefix, tuple(colors))
     return choices
+
+
+RIGHT_CAMERA = struct.Struct("<16f")
+WORLD_TO_CLIP = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, -0.26, 0.1, 2)
+RIGHT_PROBES = ((40, 32), (38, 32), (45, 32))
+
+
+@lru_cache(maxsize=1)
+def right_mask():
+    """Fix the mask from all projected B edges before accessing a capture."""
+    segments = tuple(edges())
+    return frozenset((x, y) for y in range(SIZE) for x in range(SIZE) if stable(x, y, segments))
+
+
+def verify_right_sequence(steps):
+    """Verify one continuous right-view run. Only compare colors for an unobserved triplet.
+
+    Each step supplies (Frame, process/session key, worldToClip bytes, capacity, verified hits
+    or None, linear color bytes). The recorder must attest to the session and capture sources.
+    """
+    mask = right_mask()
+    ordered = (*RIGHT_PROBES, *sorted(mask.difference(RIGHT_PROBES)))
+    steps = tuple(steps)
+    match(len(steps), 3, "right sequence length")
+    first, session, camera, _, first_hits, _ = steps[0]
+    check(first.run and session, "missing Run or session")
+    check(type(camera) is bytes and len(camera) == RIGHT_CAMERA.size and
+          all(abs(a - b) < 1e-6 for a, b in zip(RIGHT_CAMERA.unpack(camera), WORLD_TO_CLIP)),
+          "right camera")
+    seen = set()
+    previous = 0
+    keys = FIRST.keys()
+    for i, (step, limit) in enumerate(zip(steps, (CAPACITY, CUT_SECTIONS, CAPACITY))):
+        frame, owner, transform, capacity, hits, color = step
+        match((frame.run, owner, frame.scene, frame.view, frame.revision),
+              (first.run, session, first.scene, first.view, first.revision), "right scope")
+        match(transform, camera, "right camera")
+        match(capacity, limit, "right capacity")
+        match(frame.publication, first.publication + i, "right publication")
+        queue, point = frame.submission
+        check(queue == first.submission[0] and point > previous, "right submission")
+        previous = point
+        match(hits is None, first_hits is None, "right observation")
+        if hits is not None:
+            check(frame.execution and frame.execution not in seen, "right execution")
+            seen.add(frame.execution)
+            check(mask <= hits.keys(), "right stable pixel mask")
+        check(type(color) is bytes and len(color) == SIZE * SIZE * 4, "right color bytes")
+        # With only B passing, the legal prefix is unique even at C=2.
+        image, = reference(FIRST, (1,), limit).values()
+        for xy in ordered:
+            x, y = xy
+            index = y * SIZE + x
+            (expected, rgba), = image[index]
+            match(color[4 * index:4 * index + 4], rgba, f"right color {xy}")
+            if hits is not None:
+                match(hits[xy], aligned(expected, keys), f"right identity {xy}")
 
 
 def draw_fixture(order, maps, scene):
@@ -228,7 +288,7 @@ def rows(records):
     return b"".join(struct.pack("<4I", *row) for row in records)
 
 
-def capture(scene, frame, order, capacity, reverse):
+def capture(scene, frame, order, capacity, reverse, *, palette=(RED, GREEN), enabled=True):
     """Synthetic little-endian input bytes only. No GPU result is implied."""
     draws = [(actor, face) for actor in order for face in range(6)][:capacity]
     group_order = list(range(len(draws)))
@@ -239,11 +299,13 @@ def capture(scene, frame, order, capacity, reverse):
              "items.bin": rows((scene.instances[a].slot, face, scene.instances[a].generation,
                                 scene.cube.generation) for a, face in draws)
              + bytes((capacity - count) * 16)}
-    colors = [RED] * CAPACITY
-    colors[scene.bases[1] + 1] = GREEN
+    # The binding survives changes to the value, including two equal colors.
+    mapping = [0] * CAPACITY
+    mapping[scene.bases[1] + 1] = 1
+    colors = [palette[index][:3] + b"\xff" for index in mapping]
     files["visibility.rgba"], files["color.rgba"] = draw_fixture(
         [draws[i] for i in group_order], colors, scene)
-    if not capacity:
+    if not capacity or not enabled:
         return files
 
     instances = [None, None]
@@ -258,10 +320,9 @@ def capture(scene, frame, order, capacity, reverse):
     files["geometryData.bin"] = cube_storage(scene.cube.generation)
     files["geometries.bin"] = struct.pack("<4I8f", scene.cube.generation, 24, 12, 6,
                                           -0.5, -0.5, -0.5, 0, 0.5, 0.5, 0.5, 0) * 2
-    files["materialMaps.bin"] = rows((*scene.paints[int(color == GREEN)], 0, 0)
-                                     for color in colors)
+    files["materialMaps.bin"] = rows((*scene.paints[index], 0, 0) for index in mapping)
     materials = [None, None]
-    for paint, color in zip(scene.paints, (RED, GREEN)):
+    for paint, color in zip(scene.paints, palette):
         materials[paint.slot] = struct.pack("<4I4f", paint.generation, 0, 0, 0,
                                             *(v / 255 for v in color))
     files["materials.bin"] = b"".join(materials)
@@ -278,9 +339,11 @@ def replace_word(raw, offset, value):
 
 
 class Trial:
-    def __init__(self, order=(0, 1), capacity=8, *, reverse=False, scene=FIRST, frame=FRAME):
+    def __init__(self, order=(0, 1), capacity=8, *, reverse=False, scene=FIRST, frame=FRAME,
+                 palette=(RED, GREEN), enabled=True):
         self.frame = frame
-        self.files = capture(scene, frame, order, capacity, reverse)
+        self.files = capture(scene, frame, order, capacity, reverse,
+                             palette=palette, enabled=enabled)
         # Pin producer ranges independently of observed lengths, including cleared tails.
         self.sources = {
             "bucket.bin": Source(0, 1, 0, 16), "items.bin": Source(1, 1, 0, 16 * capacity),
@@ -292,8 +355,10 @@ class Trial:
             "visibility.rgba": Source(9, 1, 0, SIZE * SIZE * 4),
             "color.rgba": Source(10, 1, 0, SIZE * SIZE * 4)}
         self.options = dict(capacity=capacity, requested=len(order) * FACES_PER_CUBE,
-                            group_capacity=CAPACITY if capacity else 0, extent=(SIZE, SIZE),
-                            references=reference(scene, sorted(order), capacity), keys=scene.keys())
+                            group_capacity=CAPACITY if capacity and enabled else 0,
+                            extent=(SIZE, SIZE), keys=scene.keys(),
+                            references=reference(scene, sorted(order), capacity, colors=palette),
+                            material_colors=dict(zip(scene.paints, palette)))
 
     def verify(self, *, changes=None, observed=None, sources=None, **options):
         def read(name):
@@ -424,6 +489,104 @@ class VisibilityTests(unittest.TestCase):
             trial.verify(changes={key: substitute})
         self.assertEqual(original, trial.verify())
 
+    def test_material_edit_and_recovery(self):
+        # A non-primary color also exercises exact FP32 conversion and forced opaque output.
+        tint = bytes((19, 127, 241, 37))
+        before = Trial()
+        edit = Trial(frame=FRAME._replace(revision=3, publication=FRAME.publication + 1,
+                                          execution=16, submission=(1, 38)),
+                     palette=(RED, tint))
+        restored = Trial(frame=FRAME._replace(revision=4, publication=FRAME.publication + 2,
+                                              execution=17, submission=(1, 39)))
+        for name in ("materialMaps.bin", "items.bin", "groups.bin", "visibility.rgba"):
+            self.assertEqual(before.files[name], edit.files[name])
+        location = (SIZE * 32 + 45) * 4
+        self.assertEqual(edit.files["color.rgba"][location:location + 4], tint[:3] + b"\xff")
+        self.assertNotEqual(edit.files["color.rgba"], before.files["color.rgba"])
+        original = before.verify()
+        self.assertEqual(original, edit.verify())  # Physical surface identities survived the edit.
+        key = "materials.bin"
+        with self.assertRaisesRegex(ValueError, "material base color"):
+            edit.verify(changes={key: before.files[key]})
+        with self.assertRaisesRegex(ValueError, "material base color"):
+            restored.verify(changes={key: edit.files[key]})
+        stale = {"color.rgba": before.files["color.rgba"]}
+        with self.assertRaisesRegex(ValueError, "color"):
+            edit.verify(changes=stale)
+        with self.assertRaisesRegex(ValueError, "material pixel"):
+            edit.verify(changes=stale, references=before.options["references"])
+        # An earlier, valid ticket must fail even when restored color bytes are identical.
+        def mixed(name):
+            trial = before if name == key else restored
+            return trial.frame, trial.sources[name], trial.files[name]
+
+        with self.assertRaisesRegex(ValueError, "materials.bin frame"):
+            verify_visibility(restored.frame, restored.sources, mixed, **restored.options)
+        self.assertEqual(original, edit.verify())
+        self.assertEqual(original, restored.verify())
+        self.assertEqual(before.files["color.rgba"], restored.files["color.rgba"])
+
+    def test_material_not_visible(self):
+        # A passing B0 alone does not use the green B1 override. Whole-view culling
+        # still binds the tables, too. Neither case can attest to green from pixels.
+        for trial in (Trial((1,), 1), Trial((), CAPACITY)):
+            identity = trial.verify()
+            self.assertFalse(any(hit and hit[-1] == "override green" for hit in identity.values()))
+            key = "materials.bin"
+            table = trial.files[key]
+            green_offset = 32 + 16
+            for index in range(4):
+                offset = green_offset + index * WORD.size
+                bits, = WORD.unpack_from(table, offset)
+                bad = replace_word(table, offset, bits ^ 1)
+                with self.assertRaisesRegex(ValueError, "material base color"):
+                    trial.verify(changes={key: bad})
+            with self.assertRaisesRegex(ValueError, "material plan"):
+                trial.verify(material_colors={FIRST.paints[0]: RED})
+            self.assertEqual(identity, trial.verify())
+
+    def test_occluded_material_edit(self):
+        # B0 is retained but lies entirely behind B5. Give it a third live material
+        # while leaving all visible surfaces and every pixel unchanged.
+        trial = Trial((1,), CAPACITY)
+        original = trial.verify()
+        self.assertEqual(intersections(38, 32), [11, 0])
+        self.assertFalse(any(hit and hit[2] == 0 for hit in original.values()))
+        hidden = Handle(2, 1)
+        key = "materials.bin"
+        table = trial.files[key]
+        trial.files[key] = table + struct.pack("<4I4f", 1, 0, 0, 0, 1, 1, 0, 1)
+        trial.sources[key] = trial.sources[key]._replace(size=3 * 32)
+        trial.files["materialMaps.bin"] = replace_word(trial.files["materialMaps.bin"],
+                                                      6 * 16, hidden.slot)
+        (prefix, pixels), = trial.options["references"].items()
+        prefix = (prefix[0]._replace(material=hidden), *prefix[1:])
+        keys = trial.options["keys"]
+        trial.options.update(references={prefix: pixels},
+                             keys=keys._replace(materials={**keys.materials, hidden: "yellow"}))
+        trial.options["material_colors"][hidden] = bytes((255, 255, 0, 255))
+        self.assertEqual(original, trial.verify())
+        # Substitute a valid, same-generation red row. Neither image can reveal this fault.
+        with self.assertRaisesRegex(ValueError, "material base color"):
+            trial.verify(changes={key: table + table[:32]})
+        self.assertEqual(original, trial.verify())
+
+    def test_no_candidates_with_storage(self):
+        trial = Trial((), CAPACITY, enabled=False)
+        self.assertEqual(set(trial.files),
+                         {"items.bin", "bucket.bin", "visibility.rgba", "color.rgba"})
+        self.assertEqual(trial.files["items.bin"], bytes(CAPACITY * 16))
+        self.assertEqual(trial.files["color.rgba"], BLUE * SIZE ** 2)
+        self.assertEqual(trial.files["visibility.rgba"], b"\xff" * (4 * SIZE ** 2))
+        self.assertEqual(set(trial.verify().values()), {None})
+        with self.assertRaisesRegex(ValueError, "item tail"):
+            trial.verify(changes={"items.bin": Trial(capacity=CAPACITY).files["items.bin"]})
+        with self.assertRaisesRegex(ValueError, "group outside"):
+            trial.verify(changes={"visibility.rgba": bytes(4 * SIZE ** 2)})
+        with self.assertRaisesRegex(ValueError, "color"):
+            trial.verify(changes={"color.rgba": RED * SIZE ** 2})
+        self.assertEqual(set(trial.verify().values()), {None})
+
     def test_frame_and_sources(self):
         trial = Trial()
         for name, value in zip(Frame._fields, ("other", 2, 1, 3, 2, 16, (1, 38))):
@@ -473,13 +636,86 @@ class VisibilityTests(unittest.TestCase):
         for empty in (Trial(capacity=0), Trial((), CAPACITY)):
             self.assertEqual(set(empty.verify().values()), {None})
 
+    def test_right_sequence(self):
+        camera = RIGHT_CAMERA.pack(*WORLD_TO_CLIP)
+        steps = []
+        for i, limit in enumerate((12, 2, 12)):
+            frame = FRAME._replace(publication=FRAME.publication + i, execution=15 + i,
+                                   submission=(1, 37 + i * 2))
+            case = Trial((1,), limit, frame=frame, reverse=i == 2)
+            steps.append((frame, (32, 1), camera, limit, case.verify(), case.files["color.rgba"]))
+        verify_right_sequence(steps)
+        full, cut, restored = steps
+        frame, session, _, capacity, hits, color = cut
+        for field, value in (("run", "restarted"), ("scene", 2), ("revision", 3), ("view", 2),
+                             ("submission", (2, 39)), ("submission", (1, 37)),
+                             ("publication", FRAME.publication), ("execution", FRAME.execution)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "right"):
+                wrong = frame._replace(**{field: value})
+                verify_right_sequence((full, (wrong, *cut[1:]), restored))
+        with self.assertRaisesRegex(ValueError, "scope"):
+            verify_right_sequence((full, cut, (restored[0], (33, 1), *restored[2:])))
+        with self.assertRaisesRegex(ValueError, "camera"):
+            verify_right_sequence((full, (frame, session, bytes(len(camera)), *cut[3:]), restored))
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            verify_right_sequence((full, (*cut[:3], 6, hits, color), restored))
+        with self.assertRaisesRegex(ValueError, "sequence length"):
+            verify_right_sequence(steps[:2])
+        with self.assertRaisesRegex(ValueError, "observation"):
+            verify_right_sequence((full, (*cut[:4], None, color), restored))
+
+        # A red foreground and the revealed red back surface are distinguishable only in hits.
+        wrong = hits.copy()
+        wrong[38, 32] = full[4][38, 32]
+        with self.assertRaisesRegex(ValueError, r"identity \(38, 32\)"):
+            verify_right_sequence((full, (*cut[:4], wrong, color), restored))
+        # Removing the same stable pixel in every frame can fool a relative mask comparison.
+        hidden = [(*s[:4], {xy: h for xy, h in s[4].items() if xy != (38, 32)}, s[5])
+                  for s in steps]
+        with self.assertRaisesRegex(ValueError, "stable pixel mask"):
+            verify_right_sequence(hidden)
+        verify_right_sequence(steps)
+
+        # Separate, color-only samples. No hit data may be borrowed from the observed run.
+        off = [(s[0]._replace(run="off", execution=0), session, camera, s[3], None, s[5])
+               for s in steps]
+        verify_right_sequence(off)
+        with self.assertRaisesRegex(ValueError, r"color \(40, 32\)"):
+            verify_right_sequence((off[0], (*off[1][:5], off[0][5]), off[2]))
+        # Check the entire fixed mask, not only the probes.
+        damaged = replace_word(color, 0, 0)
+        with self.assertRaisesRegex(ValueError, r"color \(0, 0\)"):
+            verify_right_sequence((off[0], (*off[1][:5], damaged), off[2]))
+        verify_right_sequence(off)
+
+    def test_versioned_alignment(self):
+        # Align immutable versions from the edit log. Matching RGB is not a version key.
+        def keys(scene, cube_version, base_revision):
+            original = scene.keys()
+            return CreationKeys(original.instances, {scene.cube: ("cube", cube_version)},
+                                {scene.paints[0]: ("base", base_revision),
+                                 scene.paints[1]: ("override", 1)})
+
+        first = Trial(capacity=CAPACITY)
+        other = Trial((1, 0), CAPACITY, scene=REUSED, reverse=True,
+                      frame=FRAME._replace(run="other", scene=2, revision=5))
+        expected = first.verify(keys=keys(FIRST, 1, 1))
+        aligned_keys = keys(REUSED, 1, 1)
+        actual = other.verify(keys=aligned_keys)
+        compare_runs(expected, actual)
+        for wrong in (keys(REUSED, 2, 1), keys(REUSED, 1, 2)):
+            with self.assertRaisesRegex(ValueError, "cross-Run identity"):
+                compare_runs(expected, other.verify(keys=wrong))
+        with self.assertRaisesRegex(ValueError, "stable pixel mask"):
+            compare_runs(expected, {xy: h for xy, h in actual.items() if xy != (45, 32)})
+        compare_runs(expected, other.verify(keys=aligned_keys))
+
     def test_right_cut(self):
-        segments = list(edges())
         probes = {}
         stable_count = changed = same_color = 0
         for y in range(SIZE):
             for x in range(SIZE):
-                if not stable(x, y, segments):
+                if (x, y) not in right_mask():
                     continue
                 stable_count += 1
                 hits = intersections(x, y)

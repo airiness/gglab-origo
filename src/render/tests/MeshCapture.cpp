@@ -417,6 +417,8 @@ namespace origo::render::test::mesh
                     "Unexpected publication or execution path");
             std::cout << "publication=" << sequence << " revision=" << receipt.revision
                       << " point=" << receipt.point.GetValue() << '\n';
+            std::cout << "scene=" << cubes.a.GetSceneId() << " execution=" << copies.execution
+                      << " capacity=" << (receipt.mesh ? receipt.mesh->capacity : 0) << '\n';
             if (capture)
             {
                 const auto& diagnostics = *std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
@@ -470,6 +472,19 @@ namespace origo::render::test::mesh
         Require(frame("reenabled") == reference &&
                     frame("direct-after", 12, false, true) == reference,
                 "Scene recovery mismatch");
+        // One SceneGpu, revision and camera across both right-only sweeps.
+        cubes.Place(7, 0.625f);
+        const auto full = frame("right-full");
+        const auto limited = frame("right-limited", 2);
+        Require(frame("right-restored") == full && frame("right-off", 12, false) == full &&
+                    frame("right-off-limited", 2, false) == limited &&
+                    frame("right-off-restored", 12, false) == full,
+                "Right view changed with observation or did not recover");
+        Require(!cubes.scene.SetMaterialColor(cubes.green, {0, 1, 1, 1}), "Cannot recolor");
+        const auto edited = frame("right-cyan");
+        Require(script || edited != full, "Same-generation material edit was not visible");
+        Require(!cubes.scene.SetMaterialColor(cubes.green, {0, 1, 0, 1}), "Cannot restore");
+        Require(frame("right-green") == full, "Material did not recover");
         Require(!gpu->Close(), "Capture session still busy");
     }
 }

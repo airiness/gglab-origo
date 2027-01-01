@@ -1,0 +1,397 @@
+"""Run CPU controls or pass --capture <run> for destructive tests of private copies only."""
+
+import argparse
+import contextlib
+import csv
+import io
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+import mesh_audit as audit
+import mesh_evidence as evidence
+from visibility_identity import Frame
+
+
+ENABLED = """Validation Information: [ CURRENT-VALIDATION-ENABLED ] | MessageID = 0xfd7b2292
+vkCreateInstance(): Current Validation Enabled:
+  - Core Checks
+  - Synchronization
+  - Stateless Parameter
+Objects: 1
+"""
+
+
+class Checks(unittest.TestCase):
+    def test_enabled_settings(self):
+        for reason, invalid in (
+                ("validation layer", ""),
+                ("validation layer", "VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation\n"
+                                     "VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true"),
+                ("validation layer", ENABLED * 2),
+                ("enabled settings", ENABLED.replace("Enabled:", "Requested:")),
+                ("Core Checks", ENABLED.replace("Core Checks", "Thread Safety")),
+                ("Synchronization", ENABLED.replace("- Synchronization", "request Synchronization")
+                 + "- Synchronization\n"),
+                ("validation failure", ENABLED + "Validation Warning: example"),
+                ("validation failure", ENABLED + "Validation Error: example"),
+                ("validation failure", ENABLED + "SYNC-HAZARD-READ-AFTER-WRITE"),
+                ("validation failure", ENABLED + "VUID-invalid")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                audit.validation(invalid)
+            audit.validation(ENABLED)
+
+    def test_run_log(self):
+        # Only this synthetic transcript exercises session and checkpoint boundaries.
+        lines = ["mesh session " + "1" * 32 + " pid=27", ENABLED,
+                 "fixture uuid=11111111-1111-1111-1111-111111111111",
+                 "VulkanMutableV1 resources=256 samplers=8 storageBytes=4096 constantsBytes=65536 constantAlignment=256",
+                 "validation checkpoint device",
+                 "qualified indirect=(0,1,1) bytes=16384",
+                 "qualified indirect=(1,1,1) bytes=16384",
+                 "validation checkpoint probes", "frame direct", "mesh exit 0"]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "fixture"
+            path = run.with_suffix(".validation.log")
+            with self.assertRaisesRegex(ValueError, "missing validation log"):
+                evidence.run_log(run)
+            for i, replacement, message in (
+                    (0, "", "missing session"),
+                    (2, "requested adapter", "adapter"),
+                    (3, "requested strategy", "strategy"),
+                    (3, lines[3].replace("Alignment=256", "Alignment=64"), "constant alignment"),
+                    (3, lines[3].replace("65536", "128"), "constant range"),
+                    (4, "validation checkpoint probes", "qualification"),
+                    (5, "", "qualification"),
+                    (7, "", "qualification"),
+                    (9, "mesh exit 1", "failed execution")):
+                bad = list(lines)
+                bad[i] = replacement
+                path.write_text("\n".join(bad))
+                with self.assertRaisesRegex(ValueError, message):
+                    evidence.run_log(run)
+                path.write_text("\n".join(lines))
+                self.assertEqual(evidence.run_log(run)[0], ("1" * 32, "27"))
+
+            prefix = ["mesh session " + "2" * 32 + " pid=23", "mesh exit 7"]
+            for bad in (prefix + lines, [prefix[0]] + lines, lines + ["mesh exit 0"],
+                        lines[:-1] + ["mesh exit 7", "mesh exit 0"], lines + ["extra"]):
+                path.write_text("\n".join(bad))
+                with self.assertRaisesRegex(ValueError, "session"):
+                    evidence.run_log(run)
+                path.write_text("\n".join(lines))
+                self.assertEqual(evidence.run_log(run)[0], ("1" * 32, "27"))
+            legacy = run.with_suffix(".log")
+            path.unlink()
+            original = [s for s in lines[1:-1] if not s.startswith("validation checkpoint")]
+            legacy.write_text("\n".join(prefix + original))
+            with self.assertRaisesRegex(ValueError, "session"):
+                evidence.run_log(run)
+            legacy.write_text("\n".join(original))
+            self.assertIsNone(evidence.run_log(run)[0])
+
+    def test_constant_view(self):
+        for alignment in (256, 512, 65536):
+            self.assertEqual(audit.view_size(alignment), alignment)
+        for alignment, maximum in ((0, 65536), (64, 65536), (128, 65536), (384, 65536),
+                                   (512, 256), (131072, 65536), (256, 131072)):
+            with self.assertRaisesRegex(ValueError, "constant"):
+                audit.view_size(alignment, maximum)
+
+    def test_prior_readers(self):
+        # The 16-byte placeholder takes the old counts slot, not the 192-byte list slot.
+        first, _ = audit.prior_readers("full")
+        self.assertNotIn("Mesh arguments", first)
+        zero, _ = audit.prior_readers("zero")
+        self.assertEqual(zero["Compact work"], "ShaderRead@Compute")
+        after, _ = audit.prior_readers("restored")
+        self.assertIsNone(after["Work counts"])
+        self.assertEqual(after["Compact work"], "ShaderRead@Fragment|Mesh")
+        self.assertEqual(after["Mesh arguments"], "IndirectArgumentRead@DrawIndirect")
+        for case, table, expected in (("left", "instances", "Vertex|Fragment|Compute|Mesh"),
+                                      ("reenabled", "instances", "Compute"),
+                                      ("right-cyan", "materials", "Vertex|Fragment|Compute|Mesh"),
+                                      ("right-green", "materials", "Fragment|Compute|Mesh")):
+            prior, copies = audit.prior_readers(case)
+            self.assertEqual(prior[table], "ShaderRead@" + expected)
+            self.assertEqual(copies[table], "ShaderRead@Compute|Mesh")
+
+    def test_overwrite(self):
+        # Use different pass and resource numbers from either archive.
+        access = audit.Access(3, 4, 21, "Mesh arguments", 0, "1", 12, 1, 5, 32)
+        region = "r21 bytes[0,12)"
+        edges = [f"h0 WAW {region} import 21 -> pass 3.4", f"h1 WAR {region} import 21 -> pass 3.4"]
+        read = "IndirectArgumentRead@DrawIndirect"
+        barriers = [f"barrier {region} before p3 {scope} -> ShaderReadWrite@Compute h0 h1"
+                    for scope in (read, "ShaderReadWrite@Compute")]
+
+        def verify(lines):
+            audit.Synchronization(lines, [access]).overwrite(access, {"Mesh arguments": read})
+
+        good = edges + barriers
+        for bad in (edges, edges + barriers[:1], edges + barriers[1:], good + barriers[:1],
+                    edges + [barriers[0]] * 2, [s.replace("h0 h1", "h1") for s in good],
+                    [s.replace("import 21", "import 20") for s in good],
+                    [s.replace("WAR", "RAW") for s in good],
+                    [s.replace("before p3", "before p2") for s in good],
+                    [s.replace(read, "ShaderRead@Mesh") for s in good],
+                    [s.replace("bytes[0,12)", "bytes[0,8)") for s in good]):
+            with self.assertRaisesRegex(ValueError, "overwrite|hazard|barrier"):
+                verify(bad)
+            verify(good)
+
+    def test_runner(self):
+        # A failed confirmation must close the pipe before the child reaches the next stage.
+        program = """
+import sys
+print(sys.argv[1])
+for phase in ('device', 'probes'):
+    print('validation checkpoint', phase, flush=True)
+    if sys.stdin.readline().strip() != phase:
+        sys.exit(2)
+    print('accepted', phase)
+print(sys.argv[2])
+sys.exit(int(sys.argv[3]))
+"""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            def run(name, report=ENABLED, tail="", status=0):
+                path = Path(tmp) / name
+                evidence.run_checked([sys.executable, "-B", "-c", program, report, tail, str(status)],
+                                     None, path, lambda phase, log: audit.validation(log))
+                return path.read_text()
+
+            for name, report, tail, code, reason in (
+                    ("absent", "", "", 0, "validation layer"),
+                    ("sync", ENABLED.replace("Synchronization", "Other"), "", 0, "Synchronization"),
+                    ("error", ENABLED, "Validation Error: example", 0, "validation failure"),
+                    ("failed", ENABLED, "", 7, "subprocess failed")):
+                with self.assertRaisesRegex(ValueError, reason):
+                    run(name, report, tail, code)
+                log = (Path(tmp) / name).read_text()
+                self.assertIn("mesh exit", log)
+                if name in ("absent", "sync"):
+                    self.assertNotIn("accepted device", log)
+                self.assertIn("accepted probes", run(name + "-restored"))
+
+    def test_view(self):
+        a = audit.Access(6, 11, 11, "Mesh groups", 2, "-", 192, 0, 3, 128)
+        good = dict(zip(audit.INPUTS.split(),
+                        "6 6 1 2 groups 11 11 2 - Mesh_groups 2 0 192 16 0 3 128".split()))
+        good["name"] = "Mesh groups"
+        for key, bad in (("size", "176"), ("input", "1"), ("stride", "8"),
+                         ("stage", "16"), ("value_or_access", "10")):
+            with self.assertRaisesRegex(ValueError, "binding"):
+                audit.check_binding(dict(good, **{key: bad}), a, "groups")
+            audit.check_binding(good, a, "groups")
+
+    def test_visibility_edge(self):
+        write = audit.Access(6, 0, 16, "Visibility", 0, "1", 16384, 1, 0, 0)
+        read = audit.Access(7, 11, 16, "Visibility", 1, "-", 16384, 0, 2, 16)
+        region = "r16 color mip[0,1) layer[0,1)"
+        good = (f"h0 RAW {region} pass 6.0 -> pass 7.11\n"
+                f"h1 layout {region} pass 6.0 -> pass 7.11\n"
+                f"barrier {region} before p7 ColorAttachment -> ShaderReadOnly "
+                "ColorAttachmentWrite@ColorAttachmentOutput -> ShaderRead@Fragment h0 h1")
+
+        def verify(text):
+            sync = audit.Synchronization(text.splitlines(), [write, read])
+            sync.sampled(write, "pass 7.11", "before p7")
+
+        for key, bad in (("h0 h1", "h1"), ("h0 h1", "h0"), ("layer[0", "layer[1"),
+                         ("pass 7.11", "pass 7.10"), ("ShaderReadOnly", "CopySource"),
+                         ("ColorAttachmentWrite@", "ShaderRead@"), ("@Fragment", "@Mesh")):
+            with self.assertRaisesRegex(ValueError, "barrier|hazard"):
+                verify(good.replace(key, bad))
+            verify(good)
+
+
+def mutate(directory, file, select, changes):
+    path = directory / file
+    with path.open(encoding="utf-8", newline="") as stream:
+        records = list(csv.reader(stream, delimiter="\t"))
+    columns = records[0]
+    chosen, = [r for r in records[1:] if all(r[columns.index(k)] == v for k, v in select.items())]
+    if changes is None:
+        records.remove(chosen)
+    else:
+        for key, value in changes.items():
+            chosen[columns.index(key)] = value
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream, delimiter="\t").writerows(records)
+
+
+def history_controls(run, alignment, *, scripted=False):
+    """Change only a copy of the sync dump, then re-read the restored frame."""
+    def inspect(d):
+        row, = audit.rows(d / "frame.tsv", audit.FRAME)
+        r = {key: int(value) for key, value in row.items()}
+        frame = Frame(run.name, r["scene"], r["publication"], r["revision"], 1,
+                      r["execution"], ("graphics", r["point"]))
+        capacity, _, enabled = audit.CASES[d.name]
+        audit.audit(d, frame, capacity, bool(capacity and enabled), alignment)
+
+    cases = [("restored", "Mesh arguments"), ("restored", "Work counts"),
+             ("left", "instances"), ("left", "Mesh groups"), ("zero", "Compact work")]
+    if scripted:
+        for name in audit.CASES:
+            inspect(run / name)
+        cases.extend([("right-cyan", "materials"), ("right-green", "materials")])
+    for case, name in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = shutil.copytree(run / case, Path(tmp) / case)
+            inspect(folder)
+            graph = audit.rows(folder / "graph.tsv", audit.GRAPH)
+            first, = [r for r in graph if r["buffer"] == name and r["output"] == "1"]
+            path = folder / "sync.txt"
+            original = path.read_bytes()
+            lines = path.read_text().splitlines()
+            prefix = (f"barrier r{first['resource']} bytes[0,{first['size']}) "
+                      f"before p{first['pass']} ")
+            selected = [i for i, s in enumerate(lines) if s.startswith(prefix)]
+            audit.check(len(selected) == (1 if name == "Work counts" else 2), "control scopes")
+
+            def reject(change, data):
+                audit.check(data != original, "unchanged sync control")
+                path.write_bytes(data)
+                evidence.reject(lambda: inspect(folder), "overwrite")
+                path.write_bytes(original)
+                inspect(folder)
+                print("rejected and restored", case, name, change)
+
+            def encode(records):
+                return ("\n".join(records) + "\n").encode()
+
+            for i in selected:
+                reject("delete " + lines[i].split(" -> ")[0].split()[-1],
+                       encode(lines[:i] + lines[i+1:]))
+            # Keep indices and resource identity valid while breaking one hazard
+            # association at a time. A scatter also has a RAW dependency.
+            linked = lines[selected[0]].split(" -> ")[1].split()[1:]
+            for link in linked:
+                i = next(i for i, s in enumerate(lines) if s.startswith(link + " "))
+                wrong = lines.copy()
+                kind = lines[i].split()[1]
+                wrong[i] = lines[i].replace(" " + kind + " ", " visibility ", 1)
+                reject("replace " + kind, encode(wrong))
+                wrong = lines.copy()
+                wrong[selected[0]] = lines[selected[0]].replace(" " + link, "")
+                if len(linked) > 1:
+                    reject("unlink " + kind, encode(wrong))
+            if len(selected) > 1:
+                reject("delete both", encode([s for i, s in enumerate(lines) if i not in selected]))
+            i = selected[0]
+            for field, replacement in ((" -> ShaderReadWrite@Compute", " -> ShaderRead@Compute"),
+                                       ("IndirectArgumentRead@DrawIndirect", "ShaderRead@Mesh"),
+                                       ("Vertex|", "")):
+                if field in lines[i]:
+                    changed = lines.copy()
+                    changed[i] = changed[i].replace(field, replacement)
+                    reject(field, encode(changed))
+            if case in audit.EDIT:
+                other = next(key for key in audit.EDIT if key != case)
+                reject("foreign sync " + other, (run / other / "sync.txt").read_bytes())
+
+
+def capture_controls(run):
+    """Exercise the same offline reader on isolated copies of a completed two-cube run."""
+    evidence.verify(run)
+    original = run / "full"
+    _, _, alignment = evidence.run_log(run)
+    history_controls(run, alignment)
+    record, = audit.rows(original / "frame.tsv", audit.FRAME)
+    receipt = {k: int(v) for k, v in record.items()}
+    frame = Frame(run.name, receipt["scene"], receipt["publication"], receipt["revision"], 1,
+                  receipt["execution"], ("graphics", receipt["point"]))
+
+    def inspect(directory):
+        with contextlib.redirect_stdout(io.StringIO()):
+            evidence.inspect(directory, receipt, frame, alignment)
+
+    def reject(label, fault, expected):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = shutil.copytree(original, Path(tmp) / run.name / original.name)
+            fault(copy)
+            try:
+                inspect(copy)
+            except (ValueError, FileNotFoundError) as exc:
+                audit.check(expected in str(exc), f"{label}: unexpected rejection {exc}")
+                print("rejected", label, str(exc))
+            else:
+                raise ValueError("accepted " + label)
+        inspect(original)
+
+    for file in ("bindings.tsv", "graph.tsv", "sync.txt", "sources.tsv"):
+        reject("absent " + file, lambda d: (d / file).unlink(), file)
+    for field, changes in (("groups", {"size": "176"}), ("groups", {"input": "1"}),
+                           ("items", {"stride": "8"}), ("items", {"mode": "1"}),
+                           ("indirect", {"size": "8"}), ("indirect", {"offset": "4"}),
+                           ("indirect", {"stage": "128"}), ("indirect", {"usage": "3"}),
+                           ("header", {"resource": "9"}), ("header", {"program": "123"}),
+                           ("capacity", {"value_or_access": "6"})):
+        reject(field + str(changes), lambda d: mutate(
+            d, "bindings.tsv", {"pass": "6", "field": field}, changes),
+            "program" if "program" in changes else "scalar" if field == "capacity" else "binding")
+
+    def swap(directory):
+        path = directory / "bindings.tsv"
+        rows = path.read_text().splitlines()
+        for i, row in enumerate(rows):
+            data = row.split("\t")
+            if data[1] == "6" and data[4] in ("bucket", "header"):
+                data[4] = "bucket" if data[4] == "header" else "header"
+                rows[i] = "\t".join(data)
+        path.write_text("\n".join(rows) + "\n")
+
+    reject("equal-length swapped bucket and header", swap, "binding")
+    for p, i in (("4", "6"), ("4", "7"), ("5", "7"), ("6", "2"), ("6", "11"),
+                 ("7", "4"), ("7", "11")):
+        reject(f"missing token {p}.{i}", lambda d: mutate(
+            d, "bindings.tsv", {"pass": p, "field": "access", "value_or_access": i}, None),
+            "missing consumption")
+    for file, select, change, reason in (
+            ("bindings.tsv", {"pass": "4", "field": "items"}, {"command": "3"}, "command"),
+            ("bindings.tsv", {"pass": "7", "field": "visibility"}, None, "missing consumption"),
+            ("graph.tsv", {"pass": "6", "access": "10"}, None, "graph"),
+            ("graph.tsv", {"pass": "6", "access": "11"}, {"input": "1"}, "graph"),
+            ("graph.tsv", {"pass": "7", "access": "11"}, {"point": "0"}, "graph"),
+            ("sources.tsv", {"file": "header.bin"}, None, "missing capture"),
+            ("sources.tsv", {"file": "color.rgba"}, {"boundary": "0"}, "boundary"),
+            ("sources.tsv", {"file": "groups.bin"}, {"version": "1"}, "source"),
+            ("sources.tsv", {"file": "items.bin"}, {"execution": "0"}, "foreign submission")):
+        reject(f"{file} {select} {change}", lambda d: mutate(d, file, select, change), reason)
+
+    def replace(directory, text, wrong):
+        path = directory / "sync.txt"
+        value = path.read_text()
+        audit.check(text in value, "mutation not applied")
+        path.write_text(value.replace(text, wrong, 1))
+
+    for text, wrong in (("IndirectArgumentRead@DrawIndirect", "ShaderRead@Mesh"),
+                        ("ShaderRead@Fragment|Compute|Mesh", "ShaderRead@Compute|Mesh"),
+                        ("ColorAttachment -> ShaderReadOnly", "ColorAttachment -> CopySource"),
+                        ("ColorAttachmentWrite@ColorAttachmentOutput -> ShaderRead@Fragment",
+                         "ColorAttachmentWrite@ColorAttachmentOutput -> ShaderRead@Mesh"),
+                        ("before p6 Undefined", "before p6 ColorAttachment"),
+                        ("before p6 DepthAttachment", "before p6 Undefined"),
+                        ("at export ColorAttachment", "at export CopySource"),
+                        ("before observation 6 ColorAttachment", "before observation 6 Undefined")):
+        reject(text, lambda d: replace(d, text, wrong), "barrier")
+    evidence.verify(run)
+    print("restored", run)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--capture", type=Path)
+    modes.add_argument("--scripted-graphs", type=Path, help="isolated CPU recordings only")
+    args = parser.parse_args()
+    if args.capture:
+        capture_controls(args.capture)
+    elif args.scripted_graphs:
+        # TestDevice's FakeBackend advertises a 512-byte constant alignment.
+        history_controls(args.scripted_graphs, 512, scripted=True)
+    else:
+        unittest.main(argv=[sys.argv[0]])

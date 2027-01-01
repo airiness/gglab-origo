@@ -117,14 +117,39 @@ namespace origo::render::test::mesh
                         std::format("Wrong producer or version for {}", name));
                 if (a.use.usage == Use::Sampled)
                 {
-                    Require(std::ranges::any_of(d.run.barriers,
-                                                [&](const auto& b)
-                                                {
-                                                    return b.barrier.resource == a.input.resource &&
-                                                           b.barrier.texture &&
-                                                           b.barrier.beforePass == p &&
-                                                           b.barrier.destination.stage == kPixel;
-                                                }),
+                    const auto& hazards = d.graph.synchronization.hazards;
+                    const rg::ResourceRange image = rg::TextureRange{};
+                    const auto transition = [&](const rg::RecordedBarrier& recorded)
+                    {
+                        const auto& b = recorded.barrier;
+                        const auto linked = [&](rg::HazardKind kind)
+                        {
+                            return std::ranges::any_of(b.hazards,
+                                                       [&](size_t index)
+                                                       {
+                                                           if (index >= hazards.size())
+                                                           {
+                                                               return false;
+                                                           }
+                                                           const auto& h = hazards[index];
+                                                           return h.kind == kind &&
+                                                                  h.resource == a.input.resource &&
+                                                                  h.earlier == from.where &&
+                                                                  h.later == to &&
+                                                                  h.physicalRange == image;
+                                                       });
+                        };
+                        return !recorded.capture && b.resource == a.input.resource &&
+                               b.beforePass == p && b.physicalRange == image && b.texture &&
+                               b.texture->before == rhi::ImageLayout::ColorAttachment &&
+                               b.texture->after == rhi::ImageLayout::ShaderReadOnly &&
+                               b.source == rhi::AccessScope{Stage::ColorAttachmentOutput,
+                                                            rhi::Access::ColorAttachmentWrite} &&
+                               b.destination == rhi::AccessScope{kPixel, rhi::Access::ShaderRead} &&
+                               linked(rg::HazardKind::ReadAfterWrite) &&
+                               linked(rg::HazardKind::LayoutTransition);
+                    };
+                    Require(std::ranges::any_of(d.run.barriers, transition),
                             "Missing visibility sampling transition");
                     return;
                 }
@@ -455,6 +480,35 @@ namespace origo::render::test::mesh
                    {
                        std::erase_if(d.run.barriers,
                                      [&](const auto& b) { return b.barrier.resource == resource; });
+                   });
+        }
+        const auto transition = [&](SceneGraphDiagnostics& d) -> rg::PlannedBarrier&
+        {
+            const auto resource =
+                d.graph.passes[p].accesses[find.Access(p, "Visibility")].input.resource;
+            const auto it =
+                std::ranges::find_if(d.run.barriers,
+                                     [&](const auto& b)
+                                     {
+                                         return !b.capture && b.barrier.resource == resource &&
+                                                b.barrier.beforePass == find.Pass(kResolve.pass);
+                                     });
+            Require(it != d.run.barriers.end(), "Missing transition for mutation");
+            return it->barrier;
+        };
+        reject("visibility source", [&](auto& d) { transition(d).source = {}; });
+        reject("visibility read", [&](auto& d) { transition(d).destination.access = {}; });
+        reject("visibility layout", [&](auto& d) { transition(d).texture->after = {}; });
+        reject("visibility mip", [&](auto& d)
+               { ++std::get<rg::TextureRange>(transition(d).physicalRange).firstMip; });
+        for (auto kind : {rg::HazardKind::ReadAfterWrite, rg::HazardKind::LayoutTransition})
+        {
+            reject("visibility hazard",
+                   [&](auto& d)
+                   {
+                       std::erase_if(
+                           transition(d).hazards, [&](size_t id)
+                           { return d.graph.synchronization.hazards.at(id).kind == kind; });
                    });
         }
         CheckBindings(snapshot, 12, 12);
