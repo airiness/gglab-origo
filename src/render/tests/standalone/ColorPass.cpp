@@ -31,14 +31,20 @@ namespace standalone
             constexpr auto mismatch = "Wrong ResolutionPattern program or profile";
 #else
             namespace program = shader::ids::Project::SwapChannels;
+#if !defined(SCENE_MESH_COLOR)
             constexpr auto path = "Project/SwapChannels.orsc";
+#endif
             constexpr auto mismatch = "Wrong SwapChannels program or profile";
 #endif
             static_assert(program::kDefaultVertexPushSizeBytes == sizeof(uint32_t) &&
                           program::kDefaultFragmentPushSizeBytes == sizeof(uint32_t));
+#if defined(SCENE_MESH_COLOR)
+            const auto bytes = ReadSwapProgram(directory);
+#else
             auto file = origo::core::ReadBinaryFile(directory / path);
             Require(!file.index(), std::string("Cannot read ") + path);
             const auto bytes = Take(std::move(file));
+#endif
             const auto container = Take(shader::ShaderContainer::Open(bytes));
             const auto binding = device.GetBindlessInfo().value().strategy;
             const bool vulkan = binding == rhi::BindlessStrategy::VulkanMutableV1;
@@ -73,63 +79,130 @@ namespace standalone
             return range == rg::ResourceRange{rg::TextureRange{}};
         }
 
+        void CheckResolveSample(const rg::GraphRunRecord& run, size_t i, size_t sampled)
+        {
+            const auto inputs =
+                std::ranges::find(run.shaderInputs, i, &rg::RecordedShaderInputs::commandIndex);
+            Require(run.inputStatus == rg::ShaderInputStatus::Available &&
+                        inputs != run.shaderInputs.end(),
+                    "Missing resolve inputs");
+            const auto field =
+                std::ranges::find(inputs->fields, "visibility", &rg::RecordedPushField::name);
+            Require(field != inputs->fields.end(), "Missing visibility descriptor");
+            const auto& view = std::get<rg::RecordedView>(field->value);
+            Require(view.kind == rhi::DescriptorKind::SampledTexture && view.access == sampled,
+                    "Resolve descriptor did not reference the recorded attachment");
+        }
+
         void CheckScene(const render::SceneViewReceipt& frame, bool enabled)
         {
             const auto& pub = frame.publication;
-            const auto& snapshot = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
-                pub.graphDiagnostics);
-            const auto& graph = snapshot.graph;
-            const auto& run = snapshot.run;
+            const auto* snapshot =
+                std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                    &pub.graphDiagnostics);
+            Require(snapshot && *snapshot, "Missing scene graph");
+            const auto& graph = (*snapshot)->graph;
+            const auto& run = (*snapshot)->run;
             Require(run.point && run.point->GetValue() == pub.point.GetValue(),
                     "Missing scene submission");
 
-            // Follow attachment tokens and the recorded descriptor, independent of pass names.
+            // Track graph-local versions through recorded attachment and descriptor tokens.
+            const bool mesh = frame.mesh.has_value();
+            std::optional<rg::VersionId> visibility;
+            std::optional<rg::PassIndex> visibilityPass;
             std::optional<rg::VersionId> geometry;
-            std::optional<rg::VersionId> processed;
             std::optional<rg::PassIndex> geometryPass;
+            std::optional<rg::VersionId> processed;
             std::optional<rg::PassIndex> finalPass;
             size_t draws = 0;
             size_t bindings = 0;
-            for (const auto& command : run.commands)
+            for (size_t i = 0; i < run.commands.size(); ++i)
             {
-                if (!std::holds_alternative<rhi::DrawArguments>(command.arguments))
+                const auto& command = run.commands[i];
+                const auto* indirect = std::get_if<rg::RecordedMeshDraw>(&command.arguments);
+                const auto* draw = std::get_if<rhi::DrawArguments>(&command.arguments);
+                if (!draw && !indirect)
                 {
                     continue;
                 }
                 const auto& accesses = graph.passes.at(command.pass).accesses;
-                for (const auto index : command.accesses)
-                {
-                    if (accesses.at(index).use.usage == rg::Usage::Sampled)
-                    {
-                        ++bindings;
-                    }
-                }
                 const auto& target = accesses.at(command.accesses.at(0));
                 Require(target.use.usage == rg::Usage::ColorAttachment && target.output &&
                             target.ranges.size() == 1 && FullColor(target.ranges[0]),
                         "Unexpected draw target");
+                const auto& image =
+                    std::get<rhi::TextureDesc>(graph.resources.at(target.output->resource).spec);
+                Require(image.format == rhi::TextureFormat::Rgba8Unorm,
+                        "Expected a linear color attachment");
+                std::optional<size_t> sampled;
+                for (const auto index : command.accesses)
+                {
+                    if (accesses.at(index).use.usage == rg::Usage::Sampled)
+                    {
+                        Require(!sampled, "Unexpected second sampled input");
+                        sampled = index;
+                        ++bindings;
+                    }
+                }
+                if (indirect)
+                {
+                    const auto& argument = accesses.at(indirect->argumentAccess);
+                    Require(mesh && !visibility && !draws && !sampled &&
+                                command.accesses.at(1) == indirect->argumentAccess &&
+                                argument.use.usage == rg::Usage::IndirectArgument &&
+                                indirect->bytes ==
+                                    rhi::BufferRange{0, sizeof(rhi::MeshIndirectRecord)} &&
+                                argument.ranges.size() == 1 &&
+                                argument.ranges.front() == rg::ResourceRange{indirect->bytes},
+                            "Expected a single Mesh visibility command");
+                    visibility = target.output;
+                    visibilityPass = command.pass;
+                    continue;
+                }
                 if (draws < frame.raster.draws)
                 {
-                    Require(!geometry ||
-                                (*geometry == *target.output && geometryPass == command.pass),
+                    Require(!mesh && !sampled &&
+                                (!geometry ||
+                                 (*geometry == *target.output && geometryPass == command.pass)),
                             "Geometry changed target");
                     geometry = target.output;
                     geometryPass = command.pass;
                 }
                 else
                 {
-                    Require(enabled && geometry && !processed && command.accesses.size() == 2 &&
-                                std::get<rhi::DrawArguments>(command.arguments).vertexCount == 3,
-                            "Unexpected color draw");
-                    const auto& input = accesses.at(command.accesses[1]);
-                    Require(input.use.usage == rg::Usage::Sampled && input.input == *geometry &&
-                                input.sources.size() == 1 &&
-                                input.sources[0].producer == geometryPass &&
-                                input.sources[0].version == geometry->version &&
+                    const bool resolve = mesh && !geometry;
+                    const auto source = resolve ? visibility : geometry;
+                    const auto producer = resolve ? visibilityPass : geometryPass;
+                    Require(
+                        source && producer && sampled && draw->vertexCount == 3 &&
+                            (resolve || (enabled && !processed && command.accesses.size() == 2)),
+                        "Unexpected full-screen draw");
+                    const auto& input = accesses.at(*sampled);
+                    Require(input.use.stages == rhi::PipelineStage::FragmentShader &&
+                                input.input == *source && input.ranges.size() == 1 &&
+                                FullColor(input.ranges.front()) && input.sources.size() == 1 &&
+                                input.sources[0].producer == producer &&
+                                input.sources[0].version == source->version &&
                                 FullColor(input.sources[0].range) &&
-                                target.output->resource != geometry->resource,
-                            "Color pass did not sample the geometry version");
-                    processed = target.output;
+                                target.output->resource != source->resource,
+                            "Draw did not sample the preceding full color version");
+                    if (resolve)
+                    {
+                        CheckResolveSample(run, i, *sampled);
+                        geometry = target.output;
+                        geometryPass = command.pass;
+                        std::cout << "visibility sequence=" << pub.sequence
+                                  << " target=" << visibility->resource << "/"
+                                  << visibility->version << " sampled=" << input.input.resource
+                                  << "/" << input.input.version << " producer=" << *visibilityPass
+                                  << " resolve=" << *geometryPass
+                                  << " resolved=" << geometry->resource << "/" << geometry->version
+                                  << " range=color:0+1:0+1\n";
+                    }
+                    else
+                    {
+                        processed = target.output;
+                    }
                 }
                 finalPass = command.pass;
                 ++draws;
@@ -141,16 +214,22 @@ namespace standalone
             };
             const auto colors = std::ranges::count_if(graph.resources, isColor);
             const auto transients = std::ranges::count_if(run.allocations, isColor);
-            Require(geometry && frame.raster.draws == 4 && processed.has_value() == enabled &&
-                        bindings == size_t(enabled) && colors == 1 + int(enabled) &&
-                        (enabled || transients == 0),
+            // Mesh always keeps a visibility attachment and its resolve sample. Only
+            // the optional exchange adds another transient color and sampled view.
+            const auto sampledCount = int(mesh) + int(enabled);
+            Require(geometry && visibility.has_value() == mesh &&
+                        processed.has_value() == enabled &&
+                        draws == frame.raster.draws + sampledCount &&
+                        bindings == size_t(sampledCount) && colors == 1 + sampledCount &&
+                        transients == sampledCount,
                     "Unexpected color pass or allocation");
             const auto expected = processed.value_or(*geometry);
-            const auto result =
-                std::ranges::find_if(graph.exports, [](const auto& access)
-                                     { return access.use.usage == rg::Usage::Sampled; });
-            Require(result != graph.exports.end() && result->sources.size() == 1,
-                    "Missing color export");
+            const auto isSampled = [](const auto& access)
+            { return access.use.usage == rg::Usage::Sampled; };
+            const auto result = std::ranges::find_if(graph.exports, isSampled);
+            Require(std::ranges::count_if(graph.exports, isSampled) == 1 &&
+                        result->sources.size() == 1 && result->sources[0].producer,
+                    "Missing or ambiguous color export");
             const auto& source = result->sources[0];
             const auto& resource = graph.resources.at(result->input.resource);
             std::cout << "scene sequence=" << pub.sequence << " geometry=" << geometry->resource
@@ -210,16 +289,46 @@ namespace standalone
                 }
                 view.colorPass = pipeline.GetHandle();
             }
-            auto frame =
-                Take(session.SubmitView({.view = view, .includeGraphDiagnostics = observe}));
+            render::SceneViewRequest request{.view = view, .includeGraphDiagnostics = observe};
+#if defined(SCENE_MESH_COLOR)
+            request.mesh.emplace();
+#endif
+            auto frame = Take(session.SubmitView(request));
             const auto& pub = frame.publication;
             ++sequence;
             Require(pub.sequence == sequence && pub.sceneId == initial.sceneId &&
                         pub.revision == initial.acceptedRevision &&
-                        session.GetState().sequence == sequence && frame.raster.draws == 4 &&
+                        session.GetState().sequence == sequence &&
+                        frame.mesh.has_value() == request.mesh.has_value() &&
                         frame.raster.geometryUploads == (sequence == 1) &&
                         (sequence == 1 || !pub.uploadBytes),
                     "Changing a pass changed the published scene");
+            if (frame.mesh)
+            {
+                const auto& receipt = *frame.mesh;
+                // Two sections per square. No capped list, independent observation or Direct fallback.
+                constexpr uint32_t kSections = 2 * 2;
+                Require(receipt.capacity == kSections && !receipt.mayTruncate &&
+                            receipt.frustumCulling && receipt.indirectDraws == 1 &&
+                            !frame.raster.draws && !frame.raster.triangles &&
+                            frame.geometryWorkStatus ==
+                                render::GeometryWorkObservationStatus::None &&
+                            pub.probeStatus == render::SceneProbeStatus::None &&
+                            std::holds_alternative<std::monostate>(frame.workCapture),
+                        "Unexpected Mesh selection or observation");
+                std::cout << "mesh sequence=" << sequence << " capacity=" << receipt.capacity
+                          << " indirect=" << receipt.indirectDraws
+                          << " direct=" << frame.raster.draws
+                          << " triangles=" << frame.raster.triangles
+                          << " light=" << view.directionalLight.has_value()
+                          << " truncated=" << receipt.mayTruncate
+                          << " culling=" << receipt.frustumCulling << '\n';
+            }
+            else
+            {
+                Require(frame.raster.draws == 4 && frame.raster.triangles == 4,
+                        "Expected the Direct square draws");
+            }
             // Read the real output even when a later diagnostic rejects the selected producer.
             WriteOutput(device, session, frame, composition);
             std::cout << " enabled=" << enabled << " diagnostics=" << observe << '\n';

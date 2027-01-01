@@ -36,9 +36,9 @@ deletion is published and retired.
 On Windows the GPU build requests `origo::render_session` and BCrypt.
 It builds the offline compiler or accepts a compatible host executable via
 `-DORIGO_SHADERC_EXECUTABLE=<absolute path>`. The build makes the Render
-programs for the chosen backend. Only the six direct raster containers named
-by `origo_deploy_scene_raster` go beside the installed executable in
-`SceneShaders`. D3D12 also needs the installed Agility directory. Do not add
+programs for the chosen backend. The default build installs the six direct
+raster containers named by `origo_deploy_scene_raster` in `SceneShaders`
+beside the executable. D3D12 also needs the installed Agility directory. Do not add
 the build or tool directory to the runtime search path.
 
 Use the [RHI adapter and validation instructions](../../../rhi/tests/README.md#validation-evidence).
@@ -129,6 +129,58 @@ an error naming the missing or incompatible program and exit one. Restore
 the file and rerun all three frames. In a copy of successful output, replace
 `2.rgba` with `1.rgba` and require rejection at (40, 54). Keep the default
 five-frame run as a separate regression.
+
+### Mesh input for the application color pass
+
+Use another fresh Windows build per backend. Set `$backend` to `vulkan` or
+`d3d12` and append `"-DSCENE_MESH_COLOR=ON"` to `$options` before configuring.
+This selects the three-frame color pass with an unlit Mesh request on every
+frame. The CPU and variable-resolution configurations reject this option.
+With Visual Studio, replace the three CMake invocations above with
+
+```powershell
+cmake -S $client -B $build -G "Visual Studio 18 2026" -A x64 @options
+if ($LASTEXITCODE) { throw "Configure failed" }
+cmake --build $build --config Release --target scene
+if ($LASTEXITCODE) { throw "Build failed" }
+cmake --install $build --config Release --prefix $app
+if ($LASTEXITCODE) { throw "Install failed" }
+& "$app/scene.exe" --check-programs
+if ($LASTEXITCODE) { throw "Program verification failed" }
+```
+
+The offline check opens the installed bytes without creating an RHI instance.
+Require the six raster, three Compact and five Mesh programs in `SceneShaders`
+and the project swap in `Project`. Check the SHA-256 records and the logged
+entry points, profile and binding for the chosen backend. In separate copies,
+omit the resolve or swap, substitute a foreign container, or change the final
+byte of `ResolveVisibility.orsc` without changing its timestamp. Each offline
+check must fail by filename. Restore each file and require success.
+
+Before running the device test, qualify the same adapter and backend for a
+zero-group and a one-group indirect Mesh draw and exact linear RGBA8 byte
+round trips. Check the loader, validation layer and actual Mesh limits and
+programs. Use a unique UUID or LUID. Require Mesh support at selection and
+creation and the enabled binding strategy in the log. Stop on a mismatch.
+Keep validation enabled for both diagnostics settings. Follow the run steps
+above, replacing only the checker invocation with
+
+```powershell
+python -B "$client/check_color.py" . --mesh @flags
+```
+
+Require the same five probes, complete images and exact channel permutation
+as the direct color run. Verify one indirect draw, no direct geometry draws,
+four available work items, culling on, no truncation and no lighting or work
+observation. With diagnostics, follow the indirect argument and the visibility
+attachment through the sampled resolve and optional swap to the final export.
+The resolve uses one sampled view and one transient linear color. The swap
+adds one of each only on frame two. The output graph samples the leased final
+color in both runs. Compare all three images across diagnostics settings.
+In separate output copies, substitute the unswapped second image, change the
+sampled visibility version, export the resolved input on frame two, or change
+the same background alpha byte in all images. Require rejection and verify
+the restored outputs.
 
 ## Scene resolution
 
