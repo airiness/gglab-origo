@@ -1,0 +1,23 @@
+# Only the successful compiler invocation can publish a new digest. Its staging
+# files are private to this target, configuration and program.
+set(output "${OUTPUT_DIRECTORY}/${PROGRAM}")
+set(pending "${OUTPUT_DIRECTORY}/pending/${PROGRAM}")
+set(digest "${DIGEST_DIRECTORY}/${PROGRAM}.sha256")
+foreach(extension IN ITEMS orsc h d)
+    file(SIZE "${pending}.${extension}" size)
+    if(NOT size)
+        message(FATAL_ERROR "Empty shader output: ${pending}.${extension}")
+    endif()
+endforeach()
+file(SHA256 "${pending}.orsc" containerHash)
+file(SHA256 "${pending}.h" headerHash)
+file(MAKE_DIRECTORY "${DIGEST_DIRECTORY}")
+file(WRITE "${digest}.tmp" "${containerHash}")
+file(COPY_FILE "${pending}.h" "${output}.h" ONLY_IF_DIFFERENT)
+file(REMOVE "${pending}.h")
+file(RENAME "${pending}.d" "${output}.d")
+file(RENAME "${pending}.orsc" "${output}.orsc")
+file(RENAME "${digest}.tmp" "${digest}")
+# Publish completion last. An interrupted update is never a successful generation.
+file(WRITE "${output}.stamp.tmp" "${headerHash}")
+file(RENAME "${output}.stamp.tmp" "${output}.stamp")

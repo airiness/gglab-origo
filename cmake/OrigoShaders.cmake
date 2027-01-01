@@ -150,6 +150,7 @@ function(origo_add_shaders target)
 
     get_target_property(targetBinaryDir "${target}" BINARY_DIR)
     set(shaderDirectory "${targetBinaryDir}/generated/${target}/$<CONFIG>")
+    set(digestDirectory "${targetBinaryDir}/shader-digests/${target}/$<CONFIG>")
     set(deployDirectory "${args_DEPLOY_DIRECTORY}")
     if(NOT deployDirectory)
         set(deployDirectory "${targetBinaryDir}")
@@ -161,6 +162,7 @@ function(origo_add_shaders target)
     cmake_path(ABSOLUTE_PATH deployDirectory BASE_DIRECTORY "${targetBinaryDir}" NORMALIZE)
     set_target_properties("${target}" PROPERTIES
         ORIGO_SHADER_GENERATED_DIRECTORY "${shaderDirectory}"
+        ORIGO_SHADER_DIGEST_DIRECTORY "${digestDirectory}"
         ORIGO_SHADER_DEPLOY_DIRECTORY "${deployDirectory}"
     )
     target_sources("${target}" PRIVATE "${manifest}")
@@ -201,7 +203,10 @@ function(origo_add_shaders target)
     set_property(TARGET "${target}" PROPERTY ORIGO_SHADERC_COMMAND "${shaderc}")
 
     set(outputDirectory "${shaderDirectory}/${namespacePath}")
+    set(digests "${digestDirectory}/${namespacePath}")
+    set(recordScript "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RecordShaderOutputs.cmake")
     set(checkScript "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CheckShaderOutputs.cmake")
+    set(guards)
     set(deployScript "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/DeployShader.cmake")
     set(artifactNames)
     set(programNames)
@@ -230,16 +235,24 @@ function(origo_add_shaders target)
         target_sources("${target}" PRIVATE "${shaderSource}")
         set(stamp "${outputDirectory}/${program}.stamp")
         set(container "${outputDirectory}/${program}.orsc")
+        set(pending "${outputDirectory}/pending/${program}")
+        set(digest "${digests}/${program}.sha256")
+        set(guard "${digests}/${program}.check")
+        list(APPEND guards "${guard}")
         set(deployedContainer "${deployDirectory}/${namespacePath}/${program}.orsc")
         add_custom_command(
             OUTPUT "${stamp}"
-            BYPRODUCTS "${outputDirectory}/${program}.h" "${container}"
+            BYPRODUCTS "${outputDirectory}/${program}.h" "${container}" "${digest}"
+            # A failed compiler must leave no completion mark or reusable staged bytes.
+            COMMAND "${CMAKE_COMMAND}" -E rm -f "${stamp}" "${digest}"
+                "${pending}.h" "${pending}.d" "${pending}.orsc"
             COMMAND "${shaderc}" ${compilerArguments} --manifest "${manifest}"
                 --include-directory "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/shader/include"
-                --program "${qualifiedName}" --output-directory "${outputDirectory}"
+                --program "${qualifiedName}" --output-directory "${outputDirectory}/pending"
                 --stamp "${stamp}" --configuration "$<CONFIG>"
-            COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
-            DEPENDS ${compilerDependencies} "${shaderSource}" "${manifest}"
+            COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_DIRECTORY=${outputDirectory}"
+                "-DDIGEST_DIRECTORY=${digests}" "-DPROGRAM=${program}" -P "${recordScript}"
+            DEPENDS ${compilerDependencies} "${shaderSource}" "${manifest}" "${guard}" "${recordScript}"
             DEPFILE "${outputDirectory}/${program}.d"
             COMMENT "Compiling ${qualifiedName} shader"
             VERBATIM
@@ -247,22 +260,31 @@ function(origo_add_shaders target)
         add_custom_command(
             OUTPUT "${deployedContainer}"
             COMMAND "${CMAKE_COMMAND}" "-DINPUT=${container}" "-DOUTPUT=${deployedContainer}"
-                -P "${deployScript}"
-            DEPENDS "${container}" "${deployScript}"
+                "-DDIGEST=${digest}" -P "${deployScript}"
+            DEPENDS "${container}" "${digest}" "${deployScript}"
             COMMENT "Deploying ${qualifiedName}.orsc"
             VERBATIM
         )
         list(APPEND stamps "${stamp}")
         list(APPEND deployedContainers "${deployedContainer}")
     endforeach()
-    # Visual Studio can leave a stamp up to date after one of its byproducts is removed.
+    # Run before timestamp checks. A changed per-program input also invalidates a
+    # Ninja edge that was initially clean. Leave all other check files untouched.
     add_custom_target("${target}-shader-output-check"
         COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_DIRECTORY=${outputDirectory}"
-            "-DPROGRAMS=${programNames}" -P "${checkScript}"
+            "-DDIGEST_DIRECTORY=${digests}" "-DPROGRAMS=${programNames}" -P "${checkScript}"
+        BYPRODUCTS ${guards}
         DEPENDS "${checkScript}"
         VERBATIM
     )
-    add_custom_target("${target}-bytecode" DEPENDS ${stamps})
+    # Consumers may depend directly on bytecode without building the module deployment.
+    add_custom_target("${target}-bytecode"
+        COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_DIRECTORY=${outputDirectory}" "-DVERIFY_ONLY=ON"
+            "-DDIGEST_DIRECTORY=${digests}" "-DPROGRAMS=${programNames}" -P "${checkScript}"
+        DEPENDS ${stamps}
+        SOURCES "${recordScript}" "${checkScript}"
+        VERBATIM
+    )
     add_custom_target("${target}-deploy" DEPENDS ${deployedContainers})
     get_property(origoTopLevel TARGET origo_shader PROPERTY ORIGO_IS_TOP_LEVEL)
     if(origoTopLevel)

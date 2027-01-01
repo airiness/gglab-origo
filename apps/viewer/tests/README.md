@@ -104,13 +104,33 @@ ctest @tests -L '^viewer$' -L '^extended$'
 ### Producer selection and deployed programs
 
 With either the engine or standalone build, build `origo-viewer-scene-tests`.
-Run the selection test without opening a window or creating a device.
+Run both tests without opening a window or creating a device.
 
 ```powershell
-ctest @tests -R '^origo-viewer-scene-selection$' --no-tests=error
+ctest @tests -R '^origo-viewer-(scene-selection|program-integrity)$' --no-tests=error
+if ($LASTEXITCODE) { throw "Viewer program checks failed ($LASTEXITCODE)" }
 ```
 
-The test loads real deployed containers from private copies. It checks the enabled
+`origo-viewer-program-integrity` uses private copies of the generated containers
+and their independent SHA-256 records. It flips the final byte of the resolve
+program, exchanges programs at the original timestamp, removes a record and
+checks failure before publication. A damaged launch copy or a leftover temporary
+file must be replaceable using the original record.
+
+The following build convention is for hosts in this repository. External
+applications use public namespaced targets, their public headers and declared
+tools and artifacts. They must not depend on internal deployment targets.
+
+In this repository, depend on `origo_render-bytecode` before reading scene programs.
+Use the `ORIGO_SHADER_GENERATED_DIRECTORY` and `ORIGO_SHADER_DIGEST_DIRECTORY`
+properties of `origo::render` for the selected configuration. For each program
+pair `SceneShaders/<name>.orsc` with `SceneShaders/<name>.sha256`. Pass the latter
+file to `cmake/DeployShader.cmake` as `-DDIGEST=<path>` alongside `-DINPUT` and
+`-DOUTPUT`. Only a successful compiler invocation may refresh a record. The record
+contains 64 lowercase hex digits, stays in the build tree and requires no runtime
+library. The program and digest directories must belong to the same build.
+
+`origo-viewer-scene-selection` loads real deployed containers from private copies. It checks the enabled
 backend profiles, stage names, binding strategies and Mesh output limits. It
 removes, empties and swaps programs and verifies recovery after restoration.
 It also checks adapter selection, lighting, zero capacity, unknown counts and
@@ -152,7 +172,8 @@ Run from the same PowerShell session after a successful configuration.
 }
 ```
 
-The command-output, scene-selection and shared checks also run in an offscreen build.
+The command-output, scene-selection, program-integrity and shared checks also run
+in an offscreen build.
 `origo-viewer-shared` links only the shared application target. It verifies the nine
 placements, centered Overview, reverse pose, orbit direction, both pitch limits,
 pan at a different display height, zoom, redraw and reset without creating a device.

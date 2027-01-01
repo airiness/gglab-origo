@@ -182,11 +182,21 @@ selected rendering path active.
 Viewer requests Mesh support during adapter selection and device creation.
 A failed creation, missing support or a mismatched shader stops the run. Inspect
 `mesh-candidate` for rejection reasons and the `device` event for enabled limits.
-Keep the executable with its own shader deployment. A build-only tool opens the
-18 scene containers and records their FNV-1a checksums for detecting stale files.
+Keep the executable with its own shader deployment. The compiler writes fresh
+outputs before the build records each container's SHA-256 outside the generated
+directory. The Viewer checks all 18 scene programs against those records before
+deployment. A build-only tool opens the verified copies and records their FNV-1a
+checksums in the host for detecting stale files.
 A Mesh run checks the six raster, three Compact and five Mesh programs it loads,
 plus four more for Detailed inspection. Direct can still run with its six normal
 programs when inspection is off.
+
+Rebuild the Viewer after a failed or interrupted build. A changed generated
+container triggers recompilation even at the original timestamp. A changed
+launch copy only needs redeployment. Standalone installation checks its inputs
+again and refuses a missing or mismatched generation record. Install only after
+a successful build. These checks rely on the build's compiler and digest
+directory remaining trusted. See [program integrity checks](tests/README.md#producer-selection-and-deployed-programs).
 
 Window diagnostics and offscreen records identify Mesh with `sceneProducer`.
 `directDraws` and `directTriangles` count only direct geometry. The `mesh` object
