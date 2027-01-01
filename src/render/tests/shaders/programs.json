@@ -16,6 +16,16 @@
       "sharedHeaders": ["MeshProbeLayout.h"]
     },
     {
+      "name": "MeshGroupMarkers",
+      "source": "MeshGroupMarkers.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::WorkItem", "SceneAbi::WorkBucket", "SceneAbi::MeshGroup", "SceneAbi::MeshDrawHeader"
+      ],
+      "entryPoints": ["emitMarkers", "writeMarker"],
+      "sharedHeaders": ["MeshProbeLayout.h"]
+    },
+    {
       "name": "ProbeMeshBytes",
       "source": "ProbeMeshBytes.slang",
       "binding": "bindless",

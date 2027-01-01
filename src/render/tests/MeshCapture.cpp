@@ -10,6 +10,27 @@ namespace origo::rendergraph::detail
     struct GraphTestAccess
     {
         static uint64_t Id(const Graph& graph) { return graph.m_Id; }
+
+        // The assembled view owns these versions. Borrow the actual visibility inputs
+        // before compilation instead of rebuilding a list or uploading a second command.
+        static BufferVersion VisibilityInput(const Graph& graph, std::string_view name)
+        {
+            const auto matches = [](const auto& pass) { return pass.name == "Mesh visibility"; };
+            core::Require(std::ranges::count_if(graph.m_Passes, matches) == 1,
+                          "Ambiguous visibility pass");
+            const auto& accesses = std::ranges::find_if(graph.m_Passes, matches)->accesses;
+            const auto selected = [&](const auto& a)
+            { return graph.m_Resources.at(a.access.input.resource).resource.name == name; };
+            core::Require(std::ranges::count_if(accesses, selected) == 1,
+                          "Ambiguous visibility input");
+            const auto& input = *std::ranges::find_if(accesses, selected);
+            core::Require(input.graph == graph.m_Id && input.access.mode == AccessMode::Read &&
+                              input.access.ranges.size() == 1 &&
+                              std::holds_alternative<rhi::BufferRange>(input.access.ranges.front()),
+                          "Invalid marker input");
+            return {graph.m_Id, input.access.input};
+        }
+
         static AccessToken Token(const Graph& graph, const ExecutionPlan& plan, size_t pass,
                                  size_t index)
         {
@@ -76,7 +97,7 @@ namespace origo::render::test::mesh
         std::vector<rg::VersionId> versions;
 
         void Select(const rg::Graph& graph, const rg::ExecutionPlan& plan, uint32_t capacity,
-                    bool draw)
+                    bool draw, bool marked)
         {
             execution = rg::detail::GraphTestAccess::Id(graph);
             const auto add = [&](std::string_view pass, std::string_view name, const char* file,
@@ -118,6 +139,10 @@ namespace origo::render::test::mesh
             add("Resolve visibility", "materials", "materials.bin", true);
             add("Resolve visibility", "material maps", "materialMaps.bin", true);
             add("Resolve visibility", "Scene geometry", "geometryData.bin", true);
+            if (marked)
+            {
+                add("Mark mesh groups", "Group markers", "markers.rgba");
+            }
         }
 
         void Read(detail::SceneSubmission& frame, const fs::path& directory, bool scripted) const
@@ -189,6 +214,22 @@ namespace origo::render::detail
 {
     struct SceneGpuTestAccess
     {
+        static void BuildMarked(SceneGpu::Work& work, uint32_t capacity,
+                                rhi::MeshPipelineHandle pipeline)
+        {
+            std::unique_ptr<SceneGpu::FrameGraph> frame;
+            test::mesh::Take(work.Assemble(frame));
+            auto& graph = frame->graph;
+            const auto input = [&](std::string_view name)
+            { return rendergraph::detail::GraphTestAccess::VisibilityInput(graph, name); };
+            test::mesh::AddMarkers(graph, frame->passes,
+                                   {input("Mesh arguments"), input("Compact work"),
+                                    input("Work bucket"), input("Mesh groups"),
+                                    input("Mesh draw header")},
+                                   capacity, pipeline);
+            test::mesh::Take(work.Compile(std::move(frame)));
+        }
+
         static void Reject(SceneGpu::Work& work, std::string_view resource,
                            rendergraph::DiagnosticCode code)
         {
@@ -216,19 +257,19 @@ namespace origo::render::detail
         }
 
         static void Record(SceneGpu::Work& work, rendergraph::CapturePool& pool,
-                           test::mesh::Copies& copies, uint32_t capacity, bool draw)
+                           test::mesh::Copies& copies, uint32_t capacity, bool draw, bool marked)
         {
             copies.scene = work.m_Gpu.m_Scene.id;
             copies.publication = work.m_Sequence;
             copies.revision = work.m_Revision;
-            copies.Select(work.m_Graph->graph, *work.m_Plan, capacity, draw);
+            copies.Select(work.m_Graph->graph, *work.m_Plan, capacity, draw, marked);
             test::mesh::Take(work.Record(&pool, copies.requests, nullptr, nullptr, true));
             // Real views, access indices and visible ranges are known before enqueue.
             const auto& batch = *work.m_Batch;
             test::mesh::CheckBindings(
                 {rendergraph::SnapshotGraph(*work.m_Plan, batch.GetSynchronization()),
                  batch.GetRunRecord()},
-                capacity, draw ? 12 : 0, false);
+                capacity, draw ? 12 : 0, false, marked);
         }
     };
 }
@@ -337,8 +378,46 @@ namespace origo::render::test::mesh
         sync.close();
     }
 
+    // Enumerate actual commands independently of optional named shader inputs. The recorder
+    // appends a RecordedMeshDraw only after the corresponding RHI call succeeds.
+    void SaveDraws(const fs::path& directory, const SceneGraphDiagnostics& diagnostics,
+                   const Copies& copies)
+    {
+        std::ofstream out(directory / "draws.tsv");
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "command\tpass\taccess\tresource\tversion\toffset\tsize\tallocation\tpoint\tscene\t"
+               "publication\trevision\texecution\n";
+        const auto& run = diagnostics.run;
+        for (size_t i = 0; i < run.commands.size(); ++i)
+        {
+            const auto& cmd = run.commands[i];
+            const auto* draw = std::get_if<rg::RecordedMeshDraw>(&cmd.arguments);
+            if (!draw)
+            {
+                continue;
+            }
+            const auto& pass = diagnostics.graph.passes.at(cmd.pass);
+            const auto source = pass.accesses.at(draw->argumentAccess).input;
+            const auto resource = &rg::TransientAllocation::resource;
+            Require(std::ranges::count(run.allocations, source.resource, resource) == 1,
+                    "Missing or ambiguous argument allocation");
+            const auto& buffer = *std::ranges::find(run.allocations, source.resource, resource);
+            Require(buffer.name == "Mesh arguments" &&
+                        std::get<rhi::BufferDesc>(buffer.spec).sizeBytes ==
+                            sizeof(rhi::MeshIndirectRecord),
+                    "Wrong indirect allocation");
+            out << i << '\t' << cmd.pass << '\t' << draw->argumentAccess << '\t' << source.resource
+                << '\t' << source.version << '\t' << draw->bytes.offsetBytes << '\t'
+                << draw->bytes.sizeBytes << '\t' << buffer.allocation << '\t'
+                << run.point.value().GetValue() << '\t' << copies.scene << '\t'
+                << copies.publication << '\t' << copies.revision << '\t' << copies.execution
+                << '\n';
+        }
+        out.close();
+    }
+
     void SaveFrame(const fs::path& directory, const Cubes& cubes,
-                   const detail::SceneSubmission& frame, uint64_t execution)
+                   const detail::SceneSubmission& frame, uint64_t execution, bool scripted)
     {
         std::ofstream out(directory / "frame.tsv");
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -348,6 +427,10 @@ namespace origo::render::test::mesh
             << (frame.mesh ? frame.mesh->indirectDraws : 0) << '\t' << frame.raster.draws << '\t'
             << execution << '\n';
         out.close();
+        if (scripted)
+        {
+            return;
+        }
         std::ofstream keys(directory / "births.tsv");
         keys.exceptions(std::ios::badbit | std::ios::failbit);
         const auto key = [&](const char* name, const auto id)
@@ -362,8 +445,14 @@ namespace origo::render::test::mesh
     }
 
     void RunEvidence(rhi::Device& device, const SceneShaderArtifacts& shaders,
-                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script)
+                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
+                     std::optional<rhi::MeshPipelineHandle> marker)
     {
+        const bool persist = !output.empty();
+        if (marker)
+        {
+            Require(!persist || fs::create_directory(output), "Reused marker directory");
+        }
         Cubes cubes;
         auto gpu = detail::SceneGpuTestAccess::Create(cubes.scene, device, shaders);
         const auto linear = LinearColor(device, probes);
@@ -372,10 +461,11 @@ namespace origo::render::test::mesh
         const auto frame = [&](const char* name, uint32_t capacity = 12, bool observe = true,
                                bool direct = false, bool enabled = true)
         {
-            std::cout << "frame " << name << '\n';
+            std::cout << (marker ? "marker frame " : "frame ") << name << '\n';
             const auto directory = output / name;
-            Require(script || fs::create_directory(directory), "Reused frame directory");
+            Require(!persist || fs::create_directory(directory), "Reused frame directory");
             const bool draw = enabled && capacity && !direct;
+            const bool marked = marker && draw;
             auto view = direct ? detail::SceneGpuView{cubes.view}
                                : View(*gpu, device, cubes.view, capacity);
             if (observe && !direct)
@@ -383,14 +473,21 @@ namespace origo::render::test::mesh
                 view.desc.colorPass = linear.GetHandle();
             }
             auto work = Take(gpu->PrepareSceneSubmission({}, std::move(view)));
-            Take(work->Build());
             Copies copies;
             const bool capture = observe && !direct;
             try
             {
+                if (marked)
+                {
+                    detail::SceneGpuTestAccess::BuildMarked(*work, capacity, *marker);
+                }
+                else
+                {
+                    Take(work->Build());
+                }
                 if (capture)
                 {
-                    detail::SceneGpuTestAccess::Record(*work, pool, copies, capacity, draw);
+                    detail::SceneGpuTestAccess::Record(*work, pool, copies, capacity, draw, marked);
                 }
                 else
                 {
@@ -425,11 +522,12 @@ namespace origo::render::test::mesh
                     receipt.graphDiagnostics);
                 Require(diagnostics.run.point.value().GetValue() == receipt.point.GetValue(),
                         "Mismatched submission");
-                if (!script)
+                if (persist)
                 {
                     SaveBindings(directory, diagnostics);
+                    SaveDraws(directory, diagnostics, copies);
                 }
-                CheckBindings(diagnostics, capacity, draw ? 12 : 0);
+                CheckBindings(diagnostics, capacity, draw ? 12 : 0, true, marked);
                 copies.Read(receipt, directory, script != nullptr);
             }
             else
@@ -437,15 +535,31 @@ namespace origo::render::test::mesh
                 Require(receipt.data->captures.empty() && receipt.graphDiagnostics.index() == 0,
                         "Unexpected capture or diagnostics");
             }
-            if (!script)
+            if (persist)
             {
-                SaveFrame(directory, cubes, receipt, copies.execution);
+                SaveFrame(directory, cubes, receipt, copies.execution, script != nullptr);
             }
             auto pixels = ReadColor(device, *receipt.color, shaders.composite, script, directory);
             Take(gpu->CollectCompleted());
             return pixels;
         };
         const auto reference = frame("direct", 12, false, true);
+        if (marker)
+        {
+            Require(frame("full") == reference, "Marker changed the visibility result");
+            frame("half", 6);
+            frame("cut", 8);
+            frame("zero", 0);
+            Require(frame("restored") == reference, "Marker capacity recovery mismatch");
+            cubes.Place(7, 8);
+            frame("empty", 6);
+            Require(!cubes.scene.SetRasterEnabled(cubes.a, false) &&
+                        !cubes.scene.SetRasterEnabled(cubes.b, false),
+                    "Marker disable failed");
+            frame("disabled", 12, true, false, false);
+            Require(!gpu->Close(), "Marker session still busy");
+            return;
+        }
         for (const auto* name : {"full", "unobserved"})
         {
             Require(frame(name, 12, std::string_view(name) == "full") == reference,

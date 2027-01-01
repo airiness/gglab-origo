@@ -6,6 +6,7 @@ resource version and byte range. Texture bytes are tightly packed RGBA8 in top-l
 This is a test adapter, not a capture format. Missing observations cannot be inferred from pixels.
 """
 
+from collections import Counter
 import math
 import struct
 from typing import NamedTuple
@@ -20,6 +21,9 @@ SECTION = struct.Struct("<2I")
 POSITION = struct.Struct("<3f")
 MATERIAL = struct.Struct("<I12x4f")
 BASE_COLOR = struct.Struct("<4f")
+ARGUMENTS = struct.Struct("<3I")
+MARKER_SIZE = 64
+MARKER_ROW = struct.Struct(f"<{MARKER_SIZE}I")
 EMPTY = (0, 0, 0, 0)
 BACKGROUND = 0xffffffff
 GROUP_SIZE = 16
@@ -191,6 +195,11 @@ def compare_runs(first, second):
         match(second[xy], expected, f"cross-Run identity {xy}")
 
 
+def compare_group_members(first, second):
+    """Compare verified partitions of the same retained set, including occluded members."""
+    match(Counter(second), Counter(first), "cross-Run group membership")
+
+
 def expected_image(bindings, references):
     if bindings in references:
         return references[bindings]
@@ -206,16 +215,7 @@ def expected_image(bindings, references):
     raise ValueError("incomplete reservation")
 
 
-def verify_visibility(frame, sources, read, *, capacity, requested, group_capacity, extent,
-                      references, keys, material_colors=None):
-    """Return stable, Run-independent hits after exact checks inside the current Run.
-
-    references maps each legal ordered prefix (tuple of Binding) to an independent row-major
-    sequence of allowed (Hit or None, RGBA bytes) pairs per pixel. A stable pixel has one pair.
-    Register only orders justified by the input and, if available, the original reservation.
-    Pass the independent Handle -> RGBA8 edit plan to check a bound material table. Omitting it
-    preserves the legacy identity and pixel checks without attesting to material contents.
-    """
+def capture_reader(frame, sources, read):
     def data(name, layout, count=None):
         check(name in sources, f"missing source {name}")
         try:
@@ -230,9 +230,17 @@ def verify_visibility(frame, sources, read, *, capacity, requested, group_capaci
             match(len(raw), layout.size * count, f"{name} bytes")
         return raw
 
-    width, height = extent
-    check(width > 0 and height > 0 and min(capacity, requested, group_capacity) >= 0,
-          "dimensions")
+    return data
+
+
+def validate_keys(keys):
+    for table in keys:
+        check(len(set(table.values())) == len(table), "ambiguous creation key")
+
+
+def verified_work(frame, data, capacity, requested, group_capacity, references, keys,
+                  material_colors):
+    check(min(capacity, requested, group_capacity) >= 0, "dimensions")
     effective = min(requested, capacity)
     bucket = ROW.unpack(data("bucket.bin", ROW, 1))
     match(bucket, (requested, effective, requested - effective, int(requested > capacity)),
@@ -257,12 +265,63 @@ def verify_visibility(frame, sources, read, *, capacity, requested, group_capaci
 
     # No shader-produced group, color or code selects the expected triangle.
     pixels = expected_image(bindings, references)
-    match(len(pixels), width * height, "reference pixels")
-    for table in keys:
-        check(len(set(table.values())) == len(table), "ambiguous creation key")
+    validate_keys(keys)
     for binding in bindings:
         check(binding.instance in keys.instances and binding.geometry in keys.geometries and
               binding.material in keys.materials, "missing creation key")
+    return items, bindings, groups, pixels
+
+
+def verify_group_markers(frame, sources, read, *, capacity, requested, group_capacity,
+                         references, keys, material_colors):
+    """Check the isolated draw against its own ordered reservation and independent plan.
+
+    Return one portable member per actual group, in group order. A row proves coverage,
+    not how many identical writes landed there. Never infer a marker from a normal VB.
+    """
+    check(capacity > 0 and 0 < group_capacity <= MARKER_SIZE, "marker capacity")
+    check(material_colors, "missing marker material plan")
+    data = capture_reader(frame, sources, read)
+    items, bindings, groups, _ = verified_work(
+        frame, data, capacity, requested, group_capacity, references, keys, material_colors)
+    # This fixture fits in one dispatch row, including the zero-group command.
+    arguments = ARGUMENTS.unpack(data("arguments.bin", ARGUMENTS, 1))
+    match(arguments, (len(groups), 1, 1), "marker arguments")
+    image = data("markers.rgba", MARKER_ROW, MARKER_SIZE)
+    members = []
+    for g, row in enumerate(MARKER_ROW.iter_unpack(image)):
+        if g >= len(groups):
+            check(not any(row), f"marker tail row {g}")
+            continue
+        owner, offset, count, _ = groups[g]
+        expected = (g + 1, *groups[g], *items[owner], len(groups),
+                    frame.publication & 0xffffffff, frame.publication >> 32)
+        for column, value in enumerate(expected):
+            match(row[column], value, f"marker row {g} column {column}")
+        check(not any(row[len(expected):]), f"marker padding row {g}")
+        binding = bindings[owner]
+        members.append((keys.instances[binding.instance], keys.geometries[binding.geometry],
+                        binding.section, binding.first + offset, count,
+                        keys.materials[binding.material]))
+    return tuple(members)
+
+
+def verify_visibility(frame, sources, read, *, capacity, requested, group_capacity, extent,
+                      references, keys, material_colors=None):
+    """Return stable, Run-independent hits after exact checks inside the current Run.
+
+    references maps each legal ordered prefix (tuple of Binding) to an independent row-major
+    sequence of allowed (Hit or None, RGBA bytes) pairs per pixel. A stable pixel has one pair.
+    Register only orders justified by the input and, if available, the original reservation.
+    Pass the independent Handle -> RGBA8 edit plan to check a bound material table. Omitting it
+    preserves the legacy identity and pixel checks without attesting to material contents.
+    """
+    width, height = extent
+    check(width > 0 and height > 0, "dimensions")
+    data = capture_reader(frame, sources, read)
+    _, bindings, groups, pixels = verified_work(
+        frame, data, capacity, requested, group_capacity, references, keys, material_colors)
+    match(len(pixels), width * height, "reference pixels")
     vb = data("visibility.rgba", WORD, width * height)
     color = data("color.rgba", WORD, width * height)
     stable = {}

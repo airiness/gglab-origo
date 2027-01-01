@@ -11,15 +11,16 @@ import struct
 import subprocess
 
 import check_visibility as oracle
-from mesh_audit import (CASES, EDIT, FRAME, LIMITS, OFF, ORIGINAL, RIGHT, TICKETS, audit,
+from mesh_audit import (CASES, EDIT, FRAME, LIMITS, MARKER_CASES, OFF, ORIGINAL, RIGHT, TICKETS, audit,
                         check, rows, validation, view_size)
-from visibility_identity import Frame, Handle, Source, compare_runs, verify_visibility
+from visibility_identity import (Frame, Handle, Source, compare_runs, verify_group_markers,
+                                 verify_visibility)
 
 
 SCENE = """ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
 ClearCompactWork AppendWork FinalizeWork ClearFixedWork BuildFixedWork ClearWorkChecks ConsumeWork
 ClearMeshGroups ExpandMeshGroups FinalizeMeshDraw MeshVisibility ResolveVisibility""".split()
-PROBES = ["ProbeMeshArguments", "ProbeMeshBytes", "ProbeLinearColor"]
+PROBES = ["ProbeMeshArguments", "ProbeMeshBytes", "ProbeLinearColor", "MeshGroupMarkers"]
 SIDE = 64
 CYAN = bytes((0, 255, 255, 255))
 
@@ -93,8 +94,9 @@ def controls():
     verify()
 
 
-def provenance(directory, frame, capacity, draw, alignment):
-    plan = audit(directory, frame, capacity, draw, alignment)
+def provenance(directory, frame, capacity, draw, alignment, *, marked, command_file):
+    plan = audit(directory, frame, capacity, draw, alignment, marked=marked, command_file=command_file)
+    run = directory.parent.parent if marked else directory.parent
     expected, actual = {}, {}
     for key, access in plan.items():
         version = access.version if access.output == "-" else int(access.output)
@@ -105,7 +107,7 @@ def provenance(directory, frame, capacity, draw, alignment):
         a = plan[key]
         check((a.index, int(a.output != "-")) == (int(row["pass"]), int(row["boundary"])),
               key + " pass or boundary")
-        seen = Frame(directory.parent.name, int(row["scene"]), int(row["publication"]),
+        seen = Frame(run.name, int(row["scene"]), int(row["publication"]),
                      int(row["revision"]), 1, int(row["execution"]), ("graphics", int(row["point"])))
         scope = Source(*(int(row[k]) for k in ("resource", "version", "offset", "size")))
         data = (directory / key).read_bytes()
@@ -129,14 +131,15 @@ def material(data, handle, expected):
     check(generation == handle.generation and rgba == [oracle.fp32(c / 255) for c in expected], "material base color")
 
 
-def inspect(directory, receipt, frame, alignment):
+def inspect(directory, receipt, frame, alignment, *, marked=False, command_file=False):
     capacity, passing, enabled = CASES[directory.name]
     count = len(passing) * oracle.FACES_PER_CUBE
     effective = min(capacity, count)
     draw = bool(capacity and enabled)
     check(receipt["capacity"] == capacity and receipt["indirect"] == int(draw) and
           receipt["direct"] == 0, "path")
-    sources, captures = provenance(directory, frame, capacity, draw, alignment)
+    sources, captures = provenance(directory, frame, capacity, draw, alignment,
+                                   marked=marked, command_file=command_file)
 
     def raw(name):
         return captures[name][2]
@@ -185,10 +188,20 @@ def inspect(directory, receipt, frame, alignment):
             matrix = struct.pack("<16f", c, 0, -s, 0, 0, 0.5, 0, 0, s, 0, c, 0, x, 0.26, 0, 1)
             base = 96 * actor.slot + 16
             check(raw("instances.bin")[base:base+64] == matrix, f"actor {i} transform")
-    hits = verify_visibility(frame, sources, captures.__getitem__, capacity=capacity, requested=count,
-                             group_capacity=12 if draw else 0, extent=(SIDE, SIDE), keys=scene.keys(),
-                             material_colors=palette if draw else None,
-                             references=oracle.reference(scene, passing, capacity, colors=colors))
+    plan = dict(capacity=capacity, requested=count, group_capacity=12 if draw else 0,
+                keys=scene.keys(), material_colors=palette if draw else None,
+                references=oracle.reference(scene, passing, capacity, colors=colors))
+    hits = verify_visibility(frame, sources, captures.__getitem__, extent=(SIDE, SIDE), **plan)
+    if marked and draw:
+        members = verify_group_markers(frame, sources, captures.__getitem__, **plan)
+        check(len(members) == len(set(members)) == effective, "marker membership")
+        # The two draws share the exact expansion. Other frames can have another legal order.
+        visible = {code >> oracle.LOCAL_BITS for code, in struct.iter_unpack("<I", raw("visibility.rgba"))
+                   if code != oracle.BACKGROUND}
+        hidden = set(range(len(members))) - visible
+        if directory.name == "full":
+            check(hidden, "fixture did not exercise a hidden group")
+        print("markers", directory.name, "members", members, "without VB pixels", sorted(hidden))
     print(directory.name, frame, "R/E/D", count, effective, count-effective,
           "Q", effective, "pixels", len(hits), "probes", [hits[x, 32] for x in (22, 38, 40, 45)])
     return hits, captures
@@ -290,12 +303,61 @@ def run_log(output):
     return session, lines, alignment
 
 
-def verify(output):
+def verify_marked(output, log, alignment, public_end, previous, original_scene, seen, reference):
+    """A separate scene in this process, with its own warm-up, publication and graph history."""
+    root = output / "markers"
+    check({d.name for d in root.iterdir()} == set(MARKER_CASES), "isolated frame set")
+    labels = ["marker frame " + n for n in MARKER_CASES]
+    check([s for s in log if s.startswith("marker frame ")] == labels, "marker frame order")
+    pos = log.index(public_end) + 1
+    births = (root / "direct/births.tsv").read_bytes()
+    scene = None
+    for number, name in enumerate(MARKER_CASES, 1):
+        folder = root / name
+        row, = rows(folder / "frame.tsv", FRAME)
+        data = {key: int(value) for key, value in row.items()}
+        if scene is None:
+            scene = data["scene"]
+        check(scene > 0 and scene != original_scene and data["scene"] == scene and
+              data["publication"] == number and data["point"] == previous + 1 and
+              (folder / "births.tsv").read_bytes() == births, "marker session or submission")
+        revision = {"empty": 9, "disabled": 11}.get(name, 7)
+        check(data["revision"] == revision, "marker fixture revision")
+        frame = Frame(output.name, scene, number, revision, 1, data["execution"],
+                      ("graphics", data["point"]))
+        previous = data["point"] + 1
+        check(log[pos:pos+4] == [labels[number-1],
+              f"publication={number} revision={revision} point={data['point']}",
+              f"scene={scene} execution={frame.execution} capacity={data['capacity']}",
+              f"sample point={previous}"], name + " marker receipt")
+        pos += 4
+        if name == "direct":
+            check(not frame.execution and data["direct"] == 12 and not data["indirect"] and
+                  not data["capacity"] and {p.name for p in folder.iterdir()} ==
+                  {"frame.tsv", "lease.rgba", "births.tsv", "worldToClip.bin"} and
+                  (folder / "lease.rgba").read_bytes() == (output / "direct/lease.rgba").read_bytes(),
+                  "marker warm-up")
+            continue
+        check(frame.execution > 0 and frame.execution not in seen, "marker graph execution")
+        seen.add(frame.execution)
+        hits, _ = inspect(folder, data, frame, alignment, marked=True)
+        if name in ("full", "restored"):
+            compare_runs(reference, hits)
+            check((folder / "lease.rgba").read_bytes() == (root / "direct/lease.rgba").read_bytes(),
+                  "marker color recovery")
+
+
+def verify(output, *, require_markers=False):
     session, log, alignment = run_log(output)
     probes_ok(output)
     frames = ORIGINAL + (RIGHT + OFF + EDIT if session else ())
+    marked = (require_markers or (output / "markers").exists() or
+              any(line.startswith("marker frame ") for line in log) or
+              any((output / n / "draws.tsv").exists() for n in frames))
+    check(not marked or session, "markers need a process session")
     check({p.name for p in output.iterdir() if p.is_dir()} ==
-          set(frames) | {"probe-empty", "probe-bytes"}, "unexpected or missing frames")
+          set(frames) | {"probe-empty", "probe-bytes"} | ({"markers"} if marked else set()),
+          "unexpected or missing frames")
     check([s for s in log if s.startswith("frame ")] == ["frame " + n for n in frames],
           "execution log sequence")
     previous = 2
@@ -327,7 +389,7 @@ def verify(output):
         if name in CASES:
             check(frame.execution > 0 and frame.execution not in seen, "repeated execution")
             seen.add(frame.execution)
-            results[name], inputs[name] = inspect(folder, data, frame, alignment)
+            results[name], inputs[name] = inspect(folder, data, frame, alignment, command_file=marked)
         else:
             direct = name in ("direct", "direct-after")
             limit = LIMITS[OFF.index(name)] if name in OFF else (0 if direct else 12)
@@ -358,6 +420,11 @@ def verify(output):
     choices = ((0, 0, 0), (1, 12, 1), (1, 12, 0), (1, 0, 1), (1, 12, 1), (0, 0, 0))
     check(public == [f"public sequence={i} point={previous+i} mesh={m} capacity={c} diagnostics={d}"
                      for i, (m, c, d) in enumerate(choices, 1)], "public session sequence")
+    if marked:
+        verify_marked(output, log, alignment, public[-1], previous + len(public), scene, seen,
+                      results["full"])
+    else:
+        print("Earlier capture: no isolated marker or command inventory evidence")
     # Substitute valid, completed earlier resources off device. Equal extents and even
     # identical bytes cannot legitimize the wrong submission.
     for source, target, names in (("left", "right", ("items.bin", "groups.bin", "instances.bin",
@@ -381,10 +448,11 @@ def main():
     parser.add_argument("path", type=Path, help="generated mesh-inputs.txt or existing output for verify")
     parser.add_argument("--adapter")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--require-markers", action="store_true", help="reject earlier captures")
     args = parser.parse_args()
     controls()
     if args.mode == "verify":
-        verify(args.path)
+        verify(args.path, require_markers=args.require_markers)
         return
     exe, programs, probes, hashes = preflight(args.path)
     print(json.dumps(hashes, indent=2), flush=True)
@@ -406,7 +474,7 @@ def main():
     run_checked([exe, "vulkan", programs, probes, args.output, args.adapter], env,
                 args.output.with_name(args.output.name + ".validation.log"), confirm)
     check(preflight(args.path)[3] == hashes, "program drift")
-    verify(args.output)
+    verify(args.output, require_markers=True)
 
 
 if __name__ == "__main__":

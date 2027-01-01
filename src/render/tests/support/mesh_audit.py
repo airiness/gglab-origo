@@ -59,12 +59,14 @@ INPUTS = ("command pass program variant field value_or_access resource input out
           "offset size stride mode usage stage")
 TICKETS = "file resource version offset size pass boundary point scene publication revision execution"
 FRAME = "scene publication revision point capacity indirect direct execution"
+DRAWS = "command pass access resource version offset size allocation point scene publication revision execution"
 ROOT = ("Scene View", "instances", "geometries", "materials", "material maps")
 GEOMETRY = "Scene geometry"
 ITEMS, COUNTS, BUCKET = "Compact work", "Work counts", "Work bucket"
 GROUPS, COUNTER, HEADER, ARGS = "Mesh groups", "Mesh group counter", "Mesh draw header", "Mesh arguments"
 VB, DEPTH, COLOR, OUTPUT = "Visibility", "Visibility Depth", "Geometry Color", "Scene Color"
-TEXTURES = {VB, DEPTH, COLOR, OUTPUT}
+MARK, MARKERS = "Mark mesh groups", "Group markers"
+TEXTURES = {VB, DEPTH, COLOR, OUTPUT, MARKERS}
 APPEND, FINAL = "Append work", "Finalize work"
 CLEAR, EXPAND, SETTLE = "Clear mesh groups", "Expand mesh groups", "Finalize mesh draw"
 DRAW, RESOLVE, PROCESS = "Mesh visibility", "Resolve visibility", "Process scene color"
@@ -87,6 +89,7 @@ PROGRAMS = {
     DRAW: ("MeshVisibility", "geometryData items bucket groups header indirect", "capacity groupCapacity"),
     RESOLVE: ("ResolveVisibility", "geometryData items bucket groups header visibility",
               "capacity groupCapacity"),
+    MARK: ("MeshGroupMarkers", "items bucket groups header indirect", "capacity groupCapacity"),
 }
 
 
@@ -111,7 +114,7 @@ class Access(NamedTuple):
         return f"bytes[0,{self.size})"
 
 
-def schedule(draw, edit):
+def schedule(draw, edit, marked=False):
     """Expected pass order and pass-local tokens, independent of the recorded push indices."""
     if edit:
         yield f"Scatter scene table ({edit})", ("Scene scatter input", edit), (edit,)
@@ -130,6 +133,8 @@ def schedule(draw, edit):
         yield DRAW, (VB,), (VB,)
         yield RESOLVE, (COLOR,), (COLOR,)
     yield PROCESS, (COLOR, OUTPUT), (OUTPUT,)
+    if marked and draw:
+        yield MARK, (MARKERS, ARGS, ITEMS, BUCKET, GROUPS, HEADER), (MARKERS,)
 
 
 def usage(name, mode, label):
@@ -137,7 +142,7 @@ def usage(name, mode, label):
         return ATTACHMENT, 0
     if name == ARGS and mode == READ:
         return INDIRECT, 0
-    stage = {DRAW: MESH, RESOLVE: FRAGMENT, PROCESS: FRAGMENT}.get(label, COMPUTE)
+    stage = {DRAW: MESH, MARK: MESH, RESOLVE: FRAGMENT, PROCESS: FRAGMENT}.get(label, COMPUTE)
     if mode != READ:
         return STORAGE, stage
     if name in TEXTURES:
@@ -161,10 +166,12 @@ CASES.update({key: (capacity, (1,), 2) for key, capacity in zip(RIGHT, LIMITS)})
 CASES.update({key: (12, (1,), 2) for key in EDIT})
 ORIGINAL = ("direct", "full", "unobserved", "half", "cut", "zero", "restored", "left",
             "right", "empty", "disabled", "reenabled", "direct-after")
+MARKER_CASES = ("direct", "full", "half", "cut", "zero", "restored", "empty", "disabled")
 
 
-def scatter(case):
-    instances = {"left": 1, "right": 2, "empty": 1, "disabled": 2, "reenabled": 2, "right-full": 1}
+def scatter(case, marked=False):
+    instances = {"left": 1, "right": 2, "empty": 2 if marked else 1, "disabled": 2,
+                 "reenabled": 2, "right-full": 1}
     if case in instances:
         return "instances", instances[case] * (16 + SCENE_BYTES["instances"] // 2)
     if case in EDIT:
@@ -187,12 +194,12 @@ def view_size(alignment, limit=MAX_CONSTANT_BYTES):
     return size
 
 
-def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment):
+def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False):
     ids, versions, passes = {}, defaultdict(int), {}
     sizes = dict(SCENE_BYTES, **{"Scene scatter input": scatter_bytes, ITEMS: max(1, capacity) * 16})
     sizes[ROOT[0]] = view_size(alignment)
     current = iter(records)
-    for index, (label, names, writes) in enumerate(schedule(draw, edit)):
+    for index, (label, names, writes) in enumerate(schedule(draw, edit, marked)):
         accesses = passes[label] = {}
         for slot, name in enumerate(names):
             row = next(current, None)
@@ -237,6 +244,8 @@ def bindings(records, passes, capacity, draw):
     expected = {}
     values = {"capacity": capacity, "frustumCulling": 1, "groupCapacity": 12}
     for label, (program, views, scalars) in PROGRAMS.items():
+        if label == MARK and MARK not in passes:
+            continue
         if not draw and label not in (APPEND, FINAL):
             continue
         accesses = passes[label]
@@ -245,8 +254,9 @@ def bindings(records, passes, capacity, draw):
         fields.update({name: values[name] for name in scalars.split()})
         # Depth belongs to the render pass. Every other access has a command token.
         fields.update({("access", str(a.slot)): a for a in accesses.values() if a.name != DEPTH})
-        expected[str(index)] = (stable_id("program:SceneShaders::" + program),
-                                stable_id("variant:SceneShaders::" + program + "::default"), fields)
+        qualified = ("SceneTestShaders::" if label == MARK else "SceneShaders::") + program
+        expected[str(index)] = (stable_id("program:" + qualified),
+                                stable_id("variant:" + qualified + "::default"), fields)
     for row in records:
         p, field = row["pass"], row["field"]
         check(p in expected and row["command"] == p, "unexpected command or pass")
@@ -288,7 +298,7 @@ def resources(capacity, draw, observed):
         yield ARGS, SCENE_BYTES[ARGS], False, observed
 
 
-def prior_readers(target):
+def prior_readers(target, marked=False):
     """Replay the fixed requests, including uncaptured frames, without reading a trace.
 
     Each frame completes before the next acquisition. The nth allocation with the
@@ -297,7 +307,7 @@ def prior_readers(target):
     """
     slots = {}
     tables = {name: set() for name in ROOT[1:] + (GEOMETRY,)}
-    for case in ORIGINAL + RIGHT + OFF + EDIT:
+    for case in (MARKER_CASES if marked else ORIGINAL + RIGHT + OFF + EDIT):
         if case in ("direct", "direct-after"):
             for stages in tables.values():
                 stages.add("Vertex")
@@ -308,7 +318,7 @@ def prior_readers(target):
             capacity = 12 if case == "unobserved" else LIMITS[OFF.index(case)]
             enabled = 2
         draw = bool(capacity and enabled)
-        edit, _ = scatter(case)
+        edit, _ = scatter(case, marked)
         previous = {name: shader_readers(stages) if stages else None
                     for name, stages in tables.items()}
         if edit:
@@ -318,7 +328,7 @@ def prior_readers(target):
             copies = {name: shader_readers(stages | {"Compute", "Mesh"})
                       for name, stages in tables.items()}
         readers = defaultdict(set)
-        for label, names, writes in schedule(draw, edit):
+        for label, names, writes in schedule(draw, edit, marked):
             for name in names:
                 if name not in writes and name not in TEXTURES and name != ARGS:
                     _, stage = usage(name, READ, label)
@@ -421,9 +431,9 @@ class Synchronization:
             before, source, kinds = layout, scope, ("WAW",)
         else:
             layout, scope = "ColorAttachment", ATTACH
-            if case == "full" and a.name in (VB, COLOR):
+            if case == "full" and a.name in (VB, COLOR, MARKERS):
                 before, source, kinds = "Undefined", "None@None", ("layout",)
-            elif case in ("restored", "reenabled") and a.name == VB:
+            elif a.name == MARKERS or (case in ("restored", "reenabled") and a.name == VB):
                 before, source, kinds = layout, scope, ("WAW",)
             else:
                 before, source, kinds = "ShaderReadOnly", SAMPLE_SCOPE, ("WAW", "WAR", "layout")
@@ -458,11 +468,11 @@ class Synchronization:
         return restore
 
 
-def synchronize(lines, passes, tickets, case):
+def synchronize(lines, passes, tickets, case, marked=False):
     accesses = [a for group in passes.values() for a in group.values()]
     resident = case != "disabled"
     sync = Synchronization(lines, accesses, idle_geometry=resident and EXPAND not in passes)
-    previous, readers = prior_readers(case)
+    previous, readers = prior_readers(case, marked)
     writers = {}
     first = {}
     for a in accesses:
@@ -510,11 +520,30 @@ def synchronize(lines, passes, tickets, case):
     sync.sampled(passes[PROCESS][OUTPUT], "export 1" if resident else "export 0", "at export")
 
 
-def audit(directory, frame, capacity, draw, alignment):
+def indirect(records, passes, frame):
+    """Check every accepted RHI indirect command, including the independent marker pass."""
+    commands = [passes[label][ARGS] for label in (DRAW, MARK)
+                if label in passes and ARGS in passes[label]]
+    check(len(records) == len(commands), "indirect command count")
+    allocation = None
+    for row, access in zip(records, commands):
+        if allocation is None:
+            allocation = int(row["allocation"])
+            check(allocation > 0, "invalid indirect allocation")
+        expected = (access.index, access.index, access.slot, access.resource, access.version,
+                    0, 12, allocation, frame.submission[1], frame.scene, frame.publication,
+                    frame.revision, frame.execution)
+        check(list(row.values()) == list(map(str, expected)), "indirect source, range or submission")
+
+
+def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_file=False):
     case = directory.name
-    edit, size = scatter(case)
-    passes = graph(rows(directory / "graph.tsv", GRAPH), frame, capacity, draw, edit, size, alignment)
+    edit, size = scatter(case, marked)
+    passes = graph(rows(directory / "graph.tsv", GRAPH), frame, capacity, draw, edit, size, alignment,
+                   marked)
     bindings(rows(directory / "bindings.tsv", INPUTS, short=True), passes, capacity, draw)
+    if marked or command_file or (directory / "draws.tsv").exists():
+        indirect(list(rows(directory / "draws.tsv", DRAWS)), passes, frame)
 
     # Independent ticket plan. Derive the source from the checked producer (or the actual
     # resolve input for tables), never from the copy's own version and length.
@@ -529,7 +558,9 @@ def audit(directory, frame, capacity, draw, alignment):
             ROOT[1:] + (GEOMETRY,), ("instances.bin", "geometries.bin", "materials.bin",
                                    "materialMaps.bin", "geometryData.bin"))]
     plan.append((RESOLVE, COLOR, "color.rgba"))
+    if marked and draw:
+        plan.append((MARK, MARKERS, "markers.rgba"))
     tickets = [passes[label][name] for label, name, _ in plan]
     synchronize((directory / "sync.txt").read_text(encoding="utf-8").splitlines(),
-                passes, tickets, case)
+                passes, tickets, case, marked)
     return {file: a for (_, _, file), a in zip(plan, tickets)}

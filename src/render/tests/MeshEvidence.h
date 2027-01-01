@@ -76,13 +76,21 @@ namespace origo::render::test::mesh
         void Place(float left, float right);
     };
 
+    struct MarkerInputs
+    {
+        rg::BufferVersion arguments, items, bucket, groups, header;
+    };
+    rhi::OwnedMeshPipeline MarkerPipeline(rhi::Device& device, const fs::path& probes);
+    void AddMarkers(rg::Graph& graph, detail::ScenePasses& passes, const MarkerInputs& inputs,
+                    uint32_t capacity, rhi::MeshPipelineHandle pipeline);
     void CheckBindings(const SceneGraphDiagnostics& snapshot, uint32_t capacity, uint32_t groups,
-                       bool submitted = true);
+                       bool submitted = true, bool marked = false);
     void CheckBindingFaults(const SceneGraphDiagnostics& snapshot);
     void CheckGraphFaults(rhi::Device& device, const SceneShaderArtifacts& shaders);
     rhi::OwnedGraphicsPipeline LinearColor(rhi::Device& device, const fs::path& probes);
     void RunEvidence(rhi::Device& device, const SceneShaderArtifacts& shaders,
-                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script);
+                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
+                     std::optional<rhi::MeshPipelineHandle> marker = {});
     void Qualify(rhi::Device& device, const fs::path& programs, const fs::path& probes,
                  const fs::path& output, rhi::test::TestDevice* script);
     void Save(const fs::path& path, std::span<const std::byte> bytes);

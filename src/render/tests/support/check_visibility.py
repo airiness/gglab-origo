@@ -10,7 +10,8 @@ from typing import NamedTuple
 import unittest
 
 from visibility_identity import (Binding, CreationKeys, Frame, Handle, Hit, Source, aligned, check,
-                                 compare_runs, decode, match, validate_groups, verify_visibility)
+                                 compare_group_members, compare_runs, decode, match, validate_groups,
+                                 validate_keys, verify_group_markers, verify_visibility)
 
 
 SHADERS = Path(__file__).resolve().parents[2] / "shaders"
@@ -197,11 +198,12 @@ def right_mask():
     return frozenset((x, y) for y in range(SIZE) for x in range(SIZE) if stable(x, y, segments))
 
 
-def verify_right_sequence(steps):
+def verify_right_sequence(steps, *, scene=FIRST, keys=None):
     """Verify one continuous right-view run. Only compare colors for an unobserved triplet.
 
     Each step supplies (Frame, process/session key, worldToClip bytes, capacity, verified hits
     or None, linear color bytes). The recorder must attest to the session and capture sources.
+    Supply the frozen scene and creation/version keys independently of the verified hits.
     """
     mask = right_mask()
     ordered = (*RIGHT_PROBES, *sorted(mask.difference(RIGHT_PROBES)))
@@ -214,7 +216,12 @@ def verify_right_sequence(steps):
           "right camera")
     seen = set()
     previous = 0
-    keys = FIRST.keys()
+    defaults = scene.keys()
+    if keys is None:
+        keys = defaults
+    validate_keys(keys)
+    for expected, table in zip(defaults, keys):
+        check(expected.keys() <= table.keys(), "right creation key")
     for i, (step, limit) in enumerate(zip(steps, (CAPACITY, CUT_SECTIONS, CAPACITY))):
         frame, owner, transform, capacity, hits, color = step
         match((frame.run, owner, frame.scene, frame.view, frame.revision),
@@ -232,7 +239,7 @@ def verify_right_sequence(steps):
             check(mask <= hits.keys(), "right stable pixel mask")
         check(type(color) is bytes and len(color) == SIZE * SIZE * 4, "right color bytes")
         # With only B passing, the legal prefix is unique even at C=2.
-        image, = reference(FIRST, (1,), limit).values()
+        image, = reference(scene, (1,), limit).values()
         for xy in ordered:
             x, y = xy
             index = y * SIZE + x
@@ -342,6 +349,7 @@ class Trial:
     def __init__(self, order=(0, 1), capacity=8, *, reverse=False, scene=FIRST, frame=FRAME,
                  palette=(RED, GREEN), enabled=True):
         self.frame = frame
+        self.verifier = verify_visibility
         self.files = capture(scene, frame, order, capacity, reverse,
                              palette=palette, enabled=enabled)
         # Pin producer ranges independently of observed lengths, including cleared tails.
@@ -365,10 +373,169 @@ class Trial:
             return ((observed or self.frame), (sources or self.sources)[name],
                     (changes or {}).get(name, self.files[name]))
 
-        return verify_visibility(self.frame, self.sources, read, **{**self.options, **options})
+        return self.verifier(self.frame, self.sources, read, **{**self.options, **options})
+
+
+def marker_trial(order=(1,), capacity=CAPACITY, *, reverse=False, scene=FIRST, frame=FRAME):
+    """Build an isolated CPU fixture directly from the cube recipe, without reading the tables."""
+    trial = Trial(order, capacity, reverse=reverse, scene=scene, frame=frame)
+    trial.verifier = verify_group_markers
+    del trial.options["extent"]
+    for name in ("visibility.rgba", "color.rgba"):
+        del trial.files[name], trial.sources[name]
+    count = min(len(order) * FACES_PER_CUBE, capacity)
+    image = bytearray(SIZE * SIZE * 4)
+    for g in range(count):
+        owner = count - 1 - g if reverse else g
+        actor, section = divmod(owner, FACES_PER_CUBE)
+        instance = scene.instances[order[actor]]
+        struct.pack_into("<12I", image, g * SIZE * 4,
+                         g + 1, owner, 0, TRIANGLES_PER_FACE, 0, instance.slot, section,
+                         instance.generation, scene.cube.generation, count,
+                         frame.publication & 0xffffffff, frame.publication >> 32)
+    trial.files["markers.rgba"] = bytes(image)
+    trial.files["arguments.bin"] = struct.pack("<3I", count, 1, 1)
+    trial.sources["markers.rgba"] = Source(11, 1, 0, SIZE * SIZE * 4)
+    trial.sources["arguments.bin"] = Source(12, 1, 0, 12)
+    return trial
+
+
+def version_keys(scene, cube_version=1, base_revision=1):
+    return CreationKeys(scene.keys().instances, {scene.cube: ("cube", cube_version)},
+                        {scene.paints[0]: ("base", base_revision),
+                         scene.paints[1]: ("override", 1)})
 
 
 class VisibilityTests(unittest.TestCase):
+    def test_group_markers(self):
+        full = marker_trial()
+        members = full.verify()
+        self.assertEqual(len(members), FACES_PER_CUBE)
+        self.assertEqual(members[0], ((0, 2, 0), "unit cube, six sections", 0, 0, 2,
+                                      "default red"))
+        self.assertEqual(members[1][-1], "override green")
+        # No normal pixel reveals retained B0, even though it must mark its own row.
+        visible = Trial((1,), CAPACITY).verify()
+        self.assertFalse(any(h and h[2] == 0 for h in visible.values()))
+        self.assertEqual(marker_trial(capacity=CUT_SECTIONS).verify(), members[:CUT_SECTIONS])
+        self.assertEqual(marker_trial(reverse=True).verify(), members[::-1])
+        self.assertEqual(marker_trial(()).verify(), ())
+        self.assertEqual(full.verify(), members)
+
+    def test_marker_reordering(self):
+        # Verify raw order in each Run first. Group and work numbers are not portable.
+        first = marker_trial((0, 1))
+        other = marker_trial((1, 0), scene=REUSED, reverse=True,
+                             frame=FRAME._replace(run="other", publication=1 << 32))
+        expected = first.verify(keys=version_keys(FIRST))
+        keys = version_keys(REUSED)
+        actual = other.verify(keys=keys)
+        self.assertNotEqual(expected, actual)
+        compare_group_members(expected, actual)
+        for wrong in (version_keys(REUSED, 2, 1), version_keys(REUSED, 1, 2)):
+            with self.assertRaisesRegex(ValueError, "cross-Run group membership"):
+                compare_group_members(expected, other.verify(keys=wrong))
+        # Two legal reservations of 6+2 need not have the same membership.
+        left = marker_trial((0, 1), 8).verify()
+        right = marker_trial((1, 0), 8).verify()
+        with self.assertRaisesRegex(ValueError, "cross-Run group membership"):
+            compare_group_members(left, right)
+        compare_group_members(expected, other.verify(keys=keys))
+
+    def test_split_group_markers(self):
+        # A single retained section spanning two groups. Keep a nonzero standard triangle
+        # base so the group-local offset cannot be mistaken for the absolute triangle.
+        trial = marker_trial(capacity=1)
+        first, count = 3, 17
+        binding = FIRST.binding(1, 0)._replace(first=first, count=count)
+        trial.options.update(requested=1, group_capacity=2, references={(binding,): ()})
+        positions = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+        indices = struct.pack("<3I", 0, 1, 2) * (first + count)
+        block = positions + indices + struct.pack("<2I", first, count)
+        block += bytes(-len(block) % 16)
+        directory = struct.pack("<8I", 1, 32, len(block), 1, 0, len(positions), 0,
+                                len(positions) + len(indices))
+        image = bytearray(SIZE * SIZE * 4)
+        for g, length in enumerate((16, 1)):
+            struct.pack_into("<12I", image, g * SIZE * 4, g + 1, 0, 16 * g, length, 0,
+                             1, 0, 1, 1, 2, FRAME.publication, 0)
+        for name, raw in (
+                ("bucket.bin", rows([(1, 1, 0, 0)])),
+                ("geometries.bin", struct.pack("<4I32x", 1, 3, first + count, 1)),
+                ("geometryData.bin", directory + block),
+                ("groups.bin", rows([(0, 0, 16, 0), (0, 16, 1, 0)])),
+                ("header.bin", rows([(2, 0, FRAME.publication, 0)])),
+                ("arguments.bin", struct.pack("<3I", 2, 1, 1)),
+                ("markers.rgba", bytes(image))):
+            trial.files[name] = raw
+            trial.sources[name] = trial.sources[name]._replace(size=len(raw))
+        original = trial.verify()
+        self.assertEqual([member[3:5] for member in original], [(3, 16), (19, 1)])
+        with self.assertRaisesRegex(ValueError, "marker row 1 column 2"):
+            trial.verify(changes={"markers.rgba": replace_word(image, SIZE * 4 + 8, 19)})
+        self.assertEqual(trial.verify(), original)
+
+    def test_marker_rows(self):
+        trial = marker_trial()
+        original = trial.verify()
+        image = trial.files["markers.rgba"]
+        stride = SIZE * WORD.size
+        # B0 and B5 are both red. Neither copying the row nor preserving only its ID works.
+        b5 = image[5 * stride:6 * stride]
+        for row in (bytes(stride), b5, image[:4] + b5[4:]):
+            with self.assertRaisesRegex(ValueError, "marker row 0"):
+                trial.verify(changes={"markers.rgba": row + image[stride:]})
+        for column in range(12):
+            offset = WORD.size * column
+            value, = WORD.unpack_from(image, offset)
+            with self.subTest(column=column), self.assertRaisesRegex(
+                    ValueError, f"marker row 0 column {column}"):
+                trial.verify(changes={"markers.rgba": replace_word(image, offset, value ^ 1)})
+        for offset, message in ((12 * WORD.size, "padding"), (stride - 4, "padding"),
+                                (6 * stride, "tail"), (len(image) - 4, "tail")):
+            with self.assertRaisesRegex(ValueError, message):
+                trial.verify(changes={"markers.rgba": replace_word(image, offset, 1)})
+        for case in (marker_trial(()), marker_trial(capacity=2)):
+            with self.assertRaisesRegex(ValueError, "marker"):
+                case.verify(changes={"markers.rgba": image})
+        self.assertEqual(trial.verify(), original)
+
+    def test_marker_sources(self):
+        trial = marker_trial()
+        original = trial.verify()
+        for name in trial.files:
+            source = trial.sources[name]
+            wrong = {**trial.sources, name: source._replace(version=source.version + 1)}
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "source"):
+                trial.verify(sources=wrong)
+        for name in ("markers.rgba", "arguments.bin"):
+            raw = trial.files.pop(name)
+            with self.assertRaisesRegex(ValueError, "missing observation"):
+                trial.verify()
+            trial.files[name] = raw
+            with self.assertRaisesRegex(ValueError, "range"):
+                trial.verify(changes={name: raw[:-4]})
+
+            def previous(key):
+                frame = FRAME._replace(execution=14) if key == name else FRAME
+                return frame, trial.sources[key], trial.files[key]
+
+            with self.assertRaisesRegex(ValueError, f"{name} frame"):
+                verify_group_markers(FRAME, trial.sources, previous, **trial.options)
+        for name, offset, value, message in (
+                ("arguments.bin", 0, 5, "arguments"), ("arguments.bin", 4, 2, "arguments"),
+                ("arguments.bin", 8, 0, "arguments"), ("header.bin", 4, 1, "header flags"),
+                ("bucket.bin", 0, 5, "bucket"), ("groups.bin", 16, 0, "group owner"),
+                ("items.bin", 4, 5, "scene binding"), ("materials.bin", 16, 0, "base color")):
+            with self.subTest(name=name, offset=offset), self.assertRaisesRegex(ValueError, message):
+                trial.verify(changes={name: replace_word(trial.files[name], offset, value)})
+        for limit in (0, SIZE + 1):
+            with self.assertRaisesRegex(ValueError, "marker capacity"):
+                trial.verify(group_capacity=limit)
+        with self.assertRaisesRegex(ValueError, "material plan"):
+            trial.verify(material_colors=None)
+        self.assertEqual(trial.verify(), original)
+
     def test_channels(self):
         write = source("MeshVisibility.slang")
         read = source("ResolveVisibility.slang")
@@ -690,25 +857,39 @@ class VisibilityTests(unittest.TestCase):
 
     def test_versioned_alignment(self):
         # Align immutable versions from the edit log. Matching RGB is not a version key.
-        def keys(scene, cube_version, base_revision):
-            original = scene.keys()
-            return CreationKeys(original.instances, {scene.cube: ("cube", cube_version)},
-                                {scene.paints[0]: ("base", base_revision),
-                                 scene.paints[1]: ("override", 1)})
-
         first = Trial(capacity=CAPACITY)
         other = Trial((1, 0), CAPACITY, scene=REUSED, reverse=True,
                       frame=FRAME._replace(run="other", scene=2, revision=5))
-        expected = first.verify(keys=keys(FIRST, 1, 1))
-        aligned_keys = keys(REUSED, 1, 1)
+        expected = first.verify(keys=version_keys(FIRST))
+        aligned_keys = version_keys(REUSED)
         actual = other.verify(keys=aligned_keys)
         compare_runs(expected, actual)
-        for wrong in (keys(REUSED, 2, 1), keys(REUSED, 1, 2)):
+        for wrong in (version_keys(REUSED, 2, 1), version_keys(REUSED, 1, 2)):
             with self.assertRaisesRegex(ValueError, "cross-Run identity"):
                 compare_runs(expected, other.verify(keys=wrong))
         with self.assertRaisesRegex(ValueError, "stable pixel mask"):
             compare_runs(expected, {xy: h for xy, h in actual.items() if xy != (45, 32)})
         compare_runs(expected, other.verify(keys=aligned_keys))
+
+    def test_versioned_right_sequence(self):
+        camera = RIGHT_CAMERA.pack(*WORLD_TO_CLIP)
+        keys = version_keys(REUSED)
+        steps = []
+        for i, limit in enumerate((CAPACITY, CUT_SECTIONS, CAPACITY)):
+            frame = FRAME._replace(publication=FRAME.publication + i, execution=15 + i,
+                                   submission=(1, 37 + i * 2))
+            case = Trial((1,), limit, scene=REUSED, frame=frame, reverse=i == 2)
+            steps.append((frame, (32, 1), camera, limit, case.verify(keys=keys),
+                          case.files["color.rgba"]))
+        verify_right_sequence(steps, scene=REUSED, keys=keys)
+        with self.assertRaisesRegex(ValueError, "right creation key"):
+            verify_right_sequence(steps, scene=REUSED, keys=version_keys(FIRST))
+        for wrong in (version_keys(REUSED, 2, 1), version_keys(REUSED, 1, 2)):
+            # A different geometry or material version can have identical pixels.
+            changed = (*steps[2][:4], case.verify(keys=wrong), steps[2][5])
+            with self.assertRaisesRegex(ValueError, "right identity"):
+                verify_right_sequence((*steps[:2], changed), scene=REUSED, keys=keys)
+        verify_right_sequence(steps, scene=REUSED, keys=keys)
 
     def test_right_cut(self):
         probes = {}

@@ -6,6 +6,8 @@ import csv
 import io
 from pathlib import Path
 import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -294,11 +296,102 @@ def history_controls(run, alignment, *, scripted=False):
                 reject("foreign sync " + other, (run / other / "sync.txt").read_bytes())
 
 
+def marker_controls(run, alignment, *, scripted=False):
+    """Audit captured commands even on a scripted device. Only real runs carry marker pixels."""
+    root = run / "markers"
+
+    def inspect(d):
+        row, = audit.rows(d / "frame.tsv", audit.FRAME)
+        receipt = {k: int(v) for k, v in row.items()}
+        frame = Frame(run.name, receipt["scene"], receipt["publication"], receipt["revision"],
+                      1, receipt["execution"], ("graphics", receipt["point"]))
+        capacity, _, enabled = audit.CASES[d.name]
+        if scripted:
+            audit.audit(d, frame, capacity, bool(capacity and enabled), alignment, marked=True)
+        else:
+            with contextlib.redirect_stdout(io.StringIO()):
+                evidence.inspect(d, receipt, frame, alignment, marked=True)
+
+    def reject(case, fault, expected):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = shutil.copytree(root / case, Path(tmp) / run.name / "markers" / case)
+            inspect(d)
+            fault(d)
+            evidence.reject(lambda: inspect(d), expected)
+        inspect(root / case)
+        print("marker rejected and restored", case, expected)
+
+    for case in audit.MARKER_CASES[1:]:
+        inspect(root / case)
+    first, second = audit.rows(root / "full/draws.tsv", audit.DRAWS)
+    select = {"pass": second["pass"]}
+    for key in ("pass", "command", "access", "resource", "version", "offset", "size", "allocation",
+                "point", "scene", "publication", "revision", "execution"):
+        change = {key: str(int(second[key]) + 1)}
+        reject("full", lambda d: mutate(d, "draws.tsv", select, change), "indirect source")
+    for record in (first, second):
+        reject("full", lambda d: mutate(d, "draws.tsv", {"pass": record["pass"]}, None),
+               "indirect command count")
+    for field, change in (("groups", {"size": "176"}), ("items", {"stride": "8"}),
+                          ("indirect", {"offset": "4"}), ("header", {"value_or_access": "3"})):
+        reject("full", lambda d: mutate(d, "bindings.tsv", dict(select, field=field), change),
+               "binding")
+    reject("full", lambda d: mutate(d, "bindings.tsv",
+           dict(select, field="access", value_or_access=second["access"]), None), "missing consumption")
+
+    def duplicate(d):
+        path = d / "draws.tsv"
+        with path.open("a") as stream:
+            stream.write("\t".join(second.values()) + "\n")
+
+    for case in ("full", "empty", "zero", "disabled"):
+        reject(case, duplicate, "indirect command count")
+
+    def wrong_edge(d):
+        path = d / "sync.txt"
+        incoming = f" -> pass {second['pass']}.{second['access']}"
+        lines = path.read_text().splitlines()
+        index, = [i for i, line in enumerate(lines) if line.endswith(incoming)]
+        lines[index] = lines[index].replace(" RAW ", " WAR ")
+        path.write_text("\n".join(lines) + "\n")
+
+    reject("full", wrong_edge, "missing Mesh arguments hazard")
+    if scripted:
+        return
+    for name in ("arguments.bin", "markers.rgba"):
+        reject("full", lambda d: mutate(d, "sources.tsv", {"file": name}, {"point": "0"}),
+               "foreign submission")
+        reject("full", lambda d: mutate(d, "sources.tsv", {"file": name}, {"version": "0"}),
+               "source or size")
+    for name in ("zero", "disabled"):
+        reject(name, lambda d: (d / "markers.rgba").write_bytes(bytes(64 * 64 * 4)),
+               "unexpected or missing raw file")
+
+    # Remove a group that has no pixel in the ordinary visibility target of the same submission.
+    vb = (root / "full/visibility.rgba").read_bytes()
+    present = {word >> 7 for word, in struct.iter_unpack("<I", vb) if word != 0xffffffff}
+    missing = min(set(range(12)) - present)
+    width = 64 * 4
+    image = (root / "full/markers.rgba").read_bytes()
+    start = missing * width
+    for fault in (image[:start] + bytes(width) + image[start+width:],
+                  image[:width] + image[:width] + image[2*width:],
+                  image[width:2*width] + image[:width] + image[2*width:],
+                  image[:20] + bytes([image[20] ^ 1]) + image[21:]):
+        reject("full", lambda d: (d / "markers.rgba").write_bytes(fault), "marker row")
+    for case in ("cut", "empty"):
+        reject(case, lambda d: (d / "markers.rgba").write_bytes(
+            (root / case / "markers.rgba").read_bytes()[:-1] + b"\x01"), "marker tail")
+    reject("restored", lambda d: (d / "markers.rgba").write_bytes(image), "marker row")
+
+
 def capture_controls(run):
     """Exercise the same offline reader on isolated copies of a completed two-cube run."""
     evidence.verify(run)
     original = run / "full"
     _, _, alignment = evidence.run_log(run)
+    if (run / "markers").exists():
+        marker_controls(run, alignment)
     history_controls(run, alignment)
     record, = audit.rows(original / "frame.tsv", audit.FRAME)
     receipt = {k: int(v) for k, v in record.items()}
@@ -387,11 +480,20 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--capture", type=Path)
     modes.add_argument("--scripted-graphs", type=Path, help="isolated CPU recordings only")
+    modes.add_argument("--record", type=Path, help="record and audit the scripted marker graph")
     args = parser.parse_args()
-    if args.capture:
+    if args.record:
+        exe, programs, probes, _ = evidence.preflight(args.record)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "scripted"
+            subprocess.run([exe, "scripted", programs, probes, output], check=True)
+            marker_controls(output, 512, scripted=True)
+    elif args.capture:
         capture_controls(args.capture)
     elif args.scripted_graphs:
         # TestDevice's FakeBackend advertises a 512-byte constant alignment.
         history_controls(args.scripted_graphs, 512, scripted=True)
+        if (args.scripted_graphs / "markers").exists():
+            marker_controls(args.scripted_graphs, 512, scripted=True)
     else:
         unittest.main(argv=[sys.argv[0]])

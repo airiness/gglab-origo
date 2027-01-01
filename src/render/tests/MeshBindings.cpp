@@ -7,6 +7,7 @@
 #include <SceneShaders/FinalizeMeshDraw.h>
 #include <SceneShaders/MeshVisibility.h>
 #include <SceneShaders/ResolveVisibility.h>
+#include <SceneTestShaders/MeshGroupMarkers.h>
 
 #include <algorithm>
 #include <map>
@@ -43,6 +44,9 @@ namespace origo::render::test::mesh
                                 MeshVisibility::kDefaultVariantId, kMesh};
         constexpr Program kResolve{"Resolve visibility", ResolveVisibility::kProgramId,
                                    ResolveVisibility::kDefaultVariantId, kPixel};
+        namespace marker = shader::ids::SceneTestShaders::MeshGroupMarkers;
+        constexpr Program kMark{"Mark mesh groups", marker::kProgramId, marker::kDefaultVariantId,
+                                kMesh};
 
         struct View
         {
@@ -221,7 +225,8 @@ namespace origo::render::test::mesh
                             (clear || std::get<uint32_t>(field("capacity")) == capacity),
                         "Wrong field count or mesh capacity");
                 std::vector<size_t> tokens;
-                if (!clear)
+                const bool marking = program.program == kMark.program;
+                if (!clear && !marking)
                 {
                     for (const auto* name :
                          {"Scene View", "instances", "geometries", "materials", "material maps"})
@@ -292,13 +297,13 @@ namespace origo::render::test::mesh
                             "Wrong indirect argument token or record");
                     Read("Mesh arguments", p, i, a);
                     tokens.push_back(i);
-                    const auto color = Access(p, "Visibility");
+                    const auto* target = marking ? "Group markers" : "Visibility";
+                    const auto color = Access(p, target);
                     const auto& write = accesses[color];
                     Require(write.use.usage == Use::ColorAttachment && write.mode == Mode::Write &&
                                 write.output == rg::VersionId{write.input.resource, 1},
                             "Wrong visibility target");
-                    writers.emplace("Visibility",
-                                    Writer{*write.output, {rg::Boundary::Pass, p, color}});
+                    writers.emplace(target, Writer{*write.output, {rg::Boundary::Pass, p, color}});
                     tokens.push_back(color);
                 }
                 else if (program.stage == kPixel)
@@ -323,7 +328,7 @@ namespace origo::render::test::mesh
     }
 
     void CheckBindings(const SceneGraphDiagnostics& d, uint32_t capacity, uint32_t groups,
-                       bool submitted)
+                       bool submitted, bool marked)
     {
         Require(d.run.point.has_value() == submitted &&
                     d.run.inputStatus == rg::ShaderInputStatus::Available,
@@ -331,6 +336,14 @@ namespace origo::render::test::mesh
         Checks checks{d, capacity, groups, {}, {}};
         const auto draw = checks.Pass(kDraw.pass);
         const auto resolve = checks.Pass(kResolve.pass);
+        const auto draws = std::ranges::count_if(
+            d.run.commands, [](const auto& c)
+            { return std::holds_alternative<rg::RecordedMeshDraw>(c.arguments); });
+        Require(draws == (groups ? 1 : 0) + int(marked) &&
+                    std::ranges::count(d.graph.passes, kMark.pass, &rg::PlannedPass::name) ==
+                        int(marked) &&
+                    (!marked || groups),
+                "Unexpected indirect command count or marker pass");
         if (!groups)
         {
             Require(std::ranges::none_of(d.run.commands,
@@ -381,6 +394,10 @@ namespace origo::render::test::mesh
                                 table,
                                 header,
                                 {"visibility", "Visibility", 0, Kind::SampledTexture, 0}});
+        if (marked)
+        {
+            checks.Check(kMark, {items, bucket, table, header});
+        }
     }
 
     void CheckBindingFaults(const SceneGraphDiagnostics& snapshot)

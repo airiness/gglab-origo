@@ -288,6 +288,7 @@ namespace origo::render::test::mesh
             fixture.Mesh(fixture.Detailed(fixture.Compact(fixture.Raster(fixture.Metadata()))));
         if (name.empty())
         {
+            Require(output.empty() || fs::create_directory(output), "Use a new script directory");
             rhi::test::TestDevice script(kHeap, false, 64 * 1024, kLimits);
             auto& device = script.GetDevice();
             PublicPath(script, shaders);
@@ -295,6 +296,9 @@ namespace origo::render::test::mesh
             Qualify(device, programs, probes, output, &script);
             RunEvidence(device, shaders, probes, output, &script);
             CheckSession(device, shaders, &script);
+            const auto marker = MarkerPipeline(device, probes);
+            RunEvidence(device, shaders, probes, output.empty() ? output : output / "markers",
+                        &script, marker.GetHandle());
             Require(!script.HasBackendViolations(), "Scripted device lifetime violation");
             return;
         }
@@ -341,11 +345,13 @@ namespace origo::render::test::mesh
             Require(gpu->HasMeshPrograms() && !gpu->Close(),
                     "Failed to qualify production pipelines");
         }
+        const auto marker = MarkerPipeline(device, probes);
         AwaitValidation("device");
         Qualify(device, programs, probes, output, nullptr);
         AwaitValidation("probes");
         RunEvidence(device, shaders, probes, output, nullptr);
         CheckSession(device, shaders, nullptr);
+        RunEvidence(device, shaders, probes, output / "markers", nullptr, marker.GetHandle());
     }
 }
 
@@ -355,9 +361,10 @@ try
     std::cout << std::unitbuf;
     const bool gpu = argc == 6 && std::string_view(argv[1]) == "vulkan" && *argv[5];
     origo::core::Require(
-        gpu || (argc == 4 && std::string_view(argv[1]) == "scripted"),
-        "Expected scripted <programs> <probes> or vulkan <programs> <probes> <output> <adapter>");
-    origo::render::test::mesh::Run(argv[2], argv[3], gpu ? argv[4] : "", gpu ? argv[5] : "");
+        gpu || ((argc == 4 || (argc == 5 && *argv[4])) && std::string_view(argv[1]) == "scripted"),
+        "Expected scripted <programs> <probes> [graphs] or vulkan <programs> <probes> <output> "
+        "<adapter>");
+    origo::render::test::mesh::Run(argv[2], argv[3], argc >= 5 ? argv[4] : "", gpu ? argv[5] : "");
     return 0;
 }
 catch (const std::exception& error)
