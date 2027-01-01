@@ -5,10 +5,10 @@
 #include <SceneRasterPrograms.h>
 #include <origo/core/BinaryFile.h>
 #include <origo/shader/ShaderContainer.h>
-#if ORIGO_FOUNDRY_CAPTURE
 #include <FoundryWorkPrograms.h>
-#endif
 
+#include <algorithm>
+#include <charconv>
 #include <format>
 
 #define WIN32_LEAN_AND_MEAN
@@ -18,6 +18,83 @@
 
 namespace origo::foundry
 {
+    namespace detail
+    {
+        template <typename T> T Number(std::string_view text)
+        {
+            T value{};
+            const auto end = text.data() + text.size();
+            const auto result = std::from_chars(text.data(), end, value);
+            Require(result.ec == std::errc{} && result.ptr == end, "Expected an unsigned integer");
+            return value;
+        }
+    }
+
+    inline Plan ParsePlan(int argc, const char* const* argv)
+    {
+        Require(argc >= 7, "Expected vulkan|d3d12 adapter case recipe destination mode [options]");
+        const std::string_view mode = argv[6];
+        Plan plan{argv[3], argv[4], argv[5], mode != "plain", mode == "limited" ? 1u : 8u, true};
+        if (plan.IsPressure())
+        {
+            plan.workGroups = 2;
+            if (argc >= 8 && std::string_view(argv[7]) == "--mesh")
+            {
+                Require((plan.name == "outside" || plan.name == "empty") &&
+                            (mode == "plain" || mode == "statistics" || mode == "capture") &&
+                            (argc == 8 || argc == 9),
+                        "Expected outside or empty with plain|statistics|capture --mesh [C]");
+                auto& mesh = plan.mesh.emplace();
+                if (argc == 9)
+                {
+                    mesh.experimentalCapacity = detail::Number<uint32_t>(argv[8]);
+                    Require(*mesh.experimentalCapacity <= plan.PressureMaps(),
+                            "Mesh capacity exceeds the material map");
+                }
+                if (plan.observe)
+                {
+                    plan.workCapacity = mesh.experimentalCapacity.value_or(plan.PressureMaps());
+                }
+            }
+            else
+            {
+                Require((mode == "plain" && argc == 7) || (mode == "statistics" && argc == 8) ||
+                            (mode == "capture" && (argc == 8 || argc == 9)),
+                        "Expected plain, statistics C or capture C [pair-budget-bytes]");
+                if (plan.observe)
+                {
+                    plan.workCapacity = detail::Number<uint32_t>(argv[7]);
+                    Require(*plan.workCapacity <= plan.PressureMaps(),
+                            "Capacity exceeds the material map");
+                }
+                if (argc == 9)
+                {
+                    plan.pairBudget = detail::Number<uint64_t>(argv[8]);
+                }
+            }
+            if (mode == "statistics")
+            {
+                plan.inspection = render::GeometryWorkInspection::Statistics;
+            }
+        }
+        else
+        {
+            Require(mode == "plain" || mode == "capture" ||
+                        (mode == "limited" && plan.name == "bindings"),
+                    "Expected plain, capture or limited (bindings only)");
+            Require(argc == 7 || (argc == 8 && std::string_view(argv[7]) == "--no-output"),
+                    "Unexpected options");
+            plan.output = argc == 7;
+        }
+        return plan;
+    }
+
+    inline rhi::BindlessDesc OffscreenBindings(bool mesh)
+    {
+        // Descriptors for resident tables, two views and their Detailed passes.
+        return {512, 8, mesh};
+    }
+
     namespace detail
     {
         using Bytes = std::vector<std::byte>;
@@ -39,15 +116,42 @@ namespace origo::foundry
             return result;
         }
 
-        template <typename Execute>
-        void WithShaders(bool observe, rhi::Device& device, Execute& execute)
+        inline rhi::BindlessStrategy CheckBinding(const rhi::Device& device, bool vulkan, bool mesh)
+        {
+            const auto binding = device.GetBindlessInfo();
+            const auto expected = vulkan ? rhi::BindlessStrategy::VulkanMutableV1
+                                         : rhi::BindlessStrategy::D3d12DirectV1;
+            Require(binding && binding->strategy == expected, "Wrong device binding");
+            if (mesh)
+            {
+                Require(binding->meshShader.has_value(), "Mesh shaders were not enabled");
+                const auto& limits = *binding->meshShader;
+                std::cout << "meshShader=enabled localX=" << limits.localSize[0]
+                          << " invocations=" << limits.invocations
+                          << " vertices=" << limits.outputVertices
+                          << " primitives=" << limits.outputPrimitives
+                          << " outputBytes=" << limits.outputMemoryBytes
+                          << " sharedBytes=" << limits.sharedMemoryBytes
+                          << " groups=" << limits.groupCount[0] << ',' << limits.groupCount[1]
+                          << ',' << limits.groupCount[2] << " total=" << limits.totalGroupCount
+                          << '\n';
+            }
+            return expected;
+        }
+
+        inline fs::path ShaderDirectory()
         {
             std::array<wchar_t, 32768> path{};
             const auto length =
                 GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
             Require(length && length < path.size(), "Cannot locate executable");
-            const auto root = fs::path(path.data()).parent_path() / "SceneShaders";
-            const auto strategy = device.GetBindlessInfo().value().strategy;
+            return fs::path(path.data()).parent_path() / "SceneShaders";
+        }
+
+        template <typename Execute>
+        void WithShaders(const fs::path& root, rhi::BindlessStrategy strategy, bool detailed,
+                         bool mesh, Execute execute)
+        {
             const bool vk = strategy == rhi::BindlessStrategy::VulkanMutableV1;
             Require(vk || strategy == rhi::BindlessStrategy::D3d12DirectV1, "Unsupported binding");
             const auto profile =
@@ -56,10 +160,10 @@ namespace origo::foundry
                                     : shader::BindingStrategy::D3d12DirectV1;
             std::cout << (vk ? "spirv_1_6 VulkanMutableV1" : "sm_6_6 D3d12DirectV1") << '\n';
 
-            const auto load = [&](const auto& programs)
+            const auto load = [&](const auto& programs, size_t count = SIZE_MAX)
             {
                 std::array<Bytes, std::tuple_size_v<std::remove_cvref_t<decltype(programs)>>> files;
-                for (size_t i = 0; i < files.size(); ++i)
+                for (size_t i = 0; i < std::min(count, files.size()); ++i)
                 {
                     auto& bytes = files[i];
                     const auto& program = programs[i];
@@ -88,27 +192,35 @@ namespace origo::foundry
                 load(render::kSceneRasterPrograms);
             render::SceneShaderArtifacts shaders{clear,    scatter,   probe,
                                                  geometry, composite, clearGeometry};
-#if ORIGO_FOUNDRY_CAPTURE
-            if (observe)
+            if (!detailed && !mesh)
             {
-                const auto [compact, append, finalize, fixed, build, checks, consume] =
-                    load(kWorkPrograms);
-                shaders.work = render::CompactWorkShaders{
-                    compact, append, finalize,
-                    render::DetailedWorkShaders{fixed, build, checks, consume}};
-                execute(device, shaders);
+                execute(shaders);
                 return;
             }
-#else
-            Require(!observe, "Capture components were disabled");
-#endif
-            execute(device, shaders);
+            // The first three programs generate compact work even without observation.
+            constexpr size_t kCompactPrograms = 3;
+            const auto [compact, append, finalize, fixed, build, checks, consume] =
+                load(kWorkPrograms, detailed ? kWorkPrograms.size() : kCompactPrograms);
+            shaders.work = render::CompactWorkShaders{compact, append, finalize};
+            if (detailed)
+            {
+                shaders.work->detailed = render::DetailedWorkShaders{fixed, build, checks, consume};
+            }
+            if (mesh)
+            {
+                const auto [clearGroups, expand, draw, visibility, resolve] = load(kMeshPrograms);
+                shaders.mesh =
+                    render::SceneMeshShaders{clearGroups, expand, draw, visibility, resolve};
+                execute(shaders);
+                return;
+            }
+            execute(shaders);
         }
     }
 
     template <typename Execute>
-    void WithDevice(std::string_view backend, std::string_view adapter, bool observe,
-                    Execute execute)
+    void WithDevice(std::string_view backend, std::string_view adapter, bool detailed,
+                    Execute execute, bool mesh = false)
     {
         const auto request = rhi::ParseAdapterRequest(adapter);
         Require(request.has_value(), "Specify a device UUID or luid:<hex>");
@@ -119,16 +231,40 @@ namespace origo::foundry
         {
             std::cout << detail.key << '=' << detail.value << '\n';
         }
-        // Descriptors for resident tables, two views and their Detailed passes.
-        const rhi::BindlessDesc bindings{512, 8};
-        auto selection =
-            rhi::SelectAdapters(Take(instance.EnumerateAdapters({.bindless = bindings})), request);
+        const auto bindings = OffscreenBindings(mesh);
+        auto candidates = Take(instance.EnumerateAdapters({.bindless = bindings}));
+        if (mesh)
+        {
+            if (const auto* uuid = std::get_if<rhi::AdapterUuid>(&*request))
+            {
+                Require(std::ranges::count_if(candidates, [&](const auto& candidate)
+                                              { return candidate.adapter.deviceUuid == *uuid; }) ==
+                            1,
+                        "Mesh requires one matching adapter UUID");
+            }
+            for (auto& candidate : candidates)
+            {
+                if (!candidate.meshShader)
+                {
+                    candidate.rejectionReasons.emplace_back("Missing Mesh shader limits");
+                }
+            }
+        }
+        auto selection = rhi::SelectAdapters(std::move(candidates), request);
+        Require(!mesh || selection.attempts.size() <= 1, "Ambiguous Mesh adapter");
         auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
             selection, "foundry", [&](const rhi::AdapterId& id)
             { return instance.CreateDevice(id, {.bindless = bindings}); }));
         try
         {
             const auto& info = device.GetAdapterInfo();
+            if (mesh)
+            {
+                const auto& selected = selection.candidates.at(selection.attempts.at(0)).adapter;
+                Require(info.deviceUuid == selected.deviceUuid &&
+                            info.deviceLuid == selected.deviceLuid,
+                        "Created Mesh device does not match the selected adapter");
+            }
             std::cout << "adapter=" << info.name
                       << " request=" << rhi::FormatAdapterRequest(*request);
             if (info.deviceLuid)
@@ -148,7 +284,9 @@ namespace origo::foundry
             {
                 std::cout << detail.key << '=' << detail.value << '\n';
             }
-            detail::WithShaders(observe, device, execute);
+            const auto strategy = detail::CheckBinding(device, backend == "vulkan", mesh);
+            detail::WithShaders(detail::ShaderDirectory(), strategy, detailed, mesh,
+                                [&](const auto& shaders) { execute(device, shaders); });
         }
         catch (...)
         {

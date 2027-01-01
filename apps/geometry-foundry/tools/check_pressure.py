@@ -288,10 +288,26 @@ def direct(root, case):
     check(colors == expected, "direct sample coverage")
 
 
-def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry_bytes=16*1024):
-    """Check this plan's complete compute/copy projection, including initialization."""
+def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry_bytes=16*1024,
+              mesh_origin=None):
+    """Check this plan's compute/copy projection and optional Mesh command stream."""
     record = pub["execution"]
+    check(type(record) is dict, "missing execution projection")
+    expected_fields = {"point", "passes"}
+    mesh = mesh_origin is not None
+    if mesh:
+        expected_fields.update(("schemaVersion", "origin"))
+        expect(record.get("schemaVersion"), 1, "execution schemaVersion")
+        expect(record.get("origin"), mesh_origin, "execution origin")
+    check(record.keys() == expected_fields, "execution fields")
     expect(record["point"], pub["point"], "execution point")
+    draw = bool(mesh and capacity and case.tested)
+    graphics = {}
+    if mesh:
+        graphics = {"Mesh visibility": [], "Resolve visibility": []}
+        if draw:
+            graphics["Resolve visibility"] = [dict(kind="draw", name="Resolve visibility",
+                                                    vertices=[0, 3], instances=[0, 1])]
     passes = array(record["passes"], "execution passes")
     dispatches = {}
     copies = {}
@@ -332,6 +348,12 @@ def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry
     dispatch("Clear compact work", groups=groups(max(capacity, 1)))
     dispatch("Append work", "Clear compact work", *tables)
     dispatch("Finalize work", "Append work")
+    if draw:
+        dispatch("Clear mesh groups")
+        dispatch("Expand mesh groups", "Clear mesh groups", "Finalize work", "Upload geometry")
+        dispatch("Finalize mesh draw", "Expand mesh groups")
+        dependencies["Mesh visibility"] = ["Finalize mesh draw"]
+        dependencies["Resolve visibility"] = ["Mesh visibility"]
     diagnostics = "Append work"
     if detailed:
         dispatch("Clear fixed work", groups=groups(case.maps))
@@ -359,18 +381,38 @@ def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry
         copies["Copy work diagnostics"] = diagnostics
 
     order = {}
+    arguments = None
     previous = -1
     for p in passes:
         name = p["name"]
-        check(type(name) is str and (name in dispatches or name in copies),
+        check(type(name) is str and (name in dispatches or name in copies or name in graphics),
               f"unexpected pass {name!r}")
         check(name not in order, f"duplicate pass {name}")
         index = uint(p["index"], name+" index")
         check(index > previous, "pass order")
         previous = order[name] = index
-        expect(p["copy"], name in copies, name+" copy")
-        expect(p["dispatches"], dispatches.get(name, []), name+" dispatches")
-    missing = (dispatches.keys() | copies.keys()) - order.keys()
+        if not mesh:
+            expect(p, dict(index=index, name=name, copy=name in copies,
+                           dispatches=dispatches.get(name, [])), name+" dispatches")
+            continue
+        kind = "graphics" if name in graphics else "copy" if name in copies else "compute"
+        expected = dict(index=index, name=name, kind=kind)
+        if name == "Finalize mesh draw":
+            resource, _ = array(p["arguments"], "finalizer arguments")
+            # The dedicated indirect buffer is a transient with a single full write.
+            arguments = [uint(resource, "argument resource"), 1]
+            expected["arguments"] = arguments
+        if name == "Mesh visibility" and draw:
+            check(arguments is not None, "draw before finalizer")
+            # Color and depth attachments precede the indirect read in this pass.
+            graphics[name] = [dict(kind="mesh-indirect", name="Draw mesh visibility",
+                                   access=2, producer=order["Finalize mesh draw"],
+                                   resource=arguments[0], version=arguments[1],
+                                   offsetBytes=0, sizeBytes=12)]
+        expected["commands"] = graphics.get(name, [
+            dict(kind="dispatch", name=cmd, groups=g) for cmd, g in dispatches.get(name, [])])
+        expect(p, expected, name+" recording")
+    missing = (dispatches.keys() | copies.keys() | graphics.keys()) - order.keys()
     check(not missing, f"Work dispatch or copy coverage: {sorted(missing)}")
     for name, inputs in dependencies.items():
         for source in inputs:
@@ -379,12 +421,22 @@ def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry
         check(order[source] < order[name], f"{name} before {source}")
 
 
-def schedule(data, mode, capacity, budget, case=TWO):
+def schedule(data, mode, capacity, budget, case=TWO, *, mesh=None):
     size = len(case.origins)
     revision = 4 + size  # Two materials and two geometries before the first creation.
     observed = mode != "plain"
     detailed = mode == "capture"
     pair = budget is not None
+    if mesh is None:
+        check("mesh" not in data, "unexpected Mesh request")
+    else:
+        check(case.name in ("empty", "outside") and case.outside and not pair, "Mesh plan")
+        experiment = mesh["experimentalCapacity"]
+        normalized = case.maps if experiment is None else uint(experiment, "Mesh capacity")
+        check(normalized <= case.maps and (not observed or normalized == capacity),
+              "Mesh capacity mismatch")
+        expect(data["mesh"], dict(schemaVersion=1, frustumCulling=True,
+                                  experimentalCapacity=experiment), "Mesh request")
     check(mode in ("plain", "statistics", "capture") and data["capture"] is observed and
           (not pair or detailed), "mode")
     if observed:
@@ -432,13 +484,22 @@ def schedule(data, mode, capacity, budget, case=TWO):
                         draws=sum(case.lengths) if case.enabled else 0, triangles=12*case.tested,
                         counts=counts, bytes=sum(a*b for a, b in zip(counts, (112, 64, 48, 32))),
                         geometryUploads=uploads, streamBytes=432*uploads)
+        if mesh is None:
+            check("mesh" not in pub, "unexpected Mesh receipt")
+        else:
+            candidates = sum(case.lengths)
+            expected.update(draws=0, triangles=0, mesh=dict(
+                capacity=normalized, frustumCulling=True, mayTruncate=normalized < candidates,
+                indirectDraws=int(bool(normalized and candidates))))
         for k, v in expected.items():
             expect(pub[k], v, f"view {n} {k}")
         busy = n == 2 and 2*required > limit
         if observed:
-            execution(pub, detailed, capacity, busy, case)
             graph, submission = array(pub["graph"], "graph")
             check(op < uint(graph, "graph", 64) < uint(submission, "submission", 64), "graph order")
+            origin = None if mesh is None else dict(execution=[data["run"], op, graph, submission],
+                                                     publication=[data["scene"], n, revision])
+            execution(pub, detailed, capacity, busy, case, mesh_origin=origin)
             previous = submission
             groups = int(n == 2)
             expect(admissions[n-1], dict(after=n-1, capacity=capacity, required=required,

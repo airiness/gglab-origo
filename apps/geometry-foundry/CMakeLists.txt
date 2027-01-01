@@ -137,21 +137,30 @@ if(WIN32 AND TARGET origo::render_session AND "app_entry" IN_LIST ORIGO_APP_COMP
         origo_deploy_agility_sdk(${host})
     endif()
     origo_deploy_scene_raster(${host})
+    target_sources(${host} PRIVATE DeployWork.cmake)
+    get_property(meshPrograms TARGET origo::render_session PROPERTY ORIGO_SCENE_MESH_PROGRAMS)
+    get_property(rasterPrograms TARGET origo::render_session PROPERTY ORIGO_SCENE_RASTER_PROGRAMS)
+    get_property(digests TARGET origo::render PROPERTY ORIGO_SHADER_DIGEST_DIRECTORY)
+    get_property(root TARGET origo::render PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
+    if(NOT digests OR NOT meshPrograms OR NOT rasterPrograms)
+        message(FATAL_ERROR "Foundry Mesh requires producer digests and both scene program lists")
+    endif()
+    set(directory "${CMAKE_CURRENT_BINARY_DIR}/work/$<CONFIG>")
+    set(manifest "${directory}/FoundryWorkPrograms.h")
+    target_include_directories(${host} PRIVATE "${directory}")
+    add_custom_target(${host}-work
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${root}/SceneShaders"
+            "-DDESTINATION=$<TARGET_FILE_DIR:${host}>/SceneShaders" "-DMANIFEST=${manifest}"
+            "-DMESH_PROGRAMS=${meshPrograms}" "-DRASTER_PROGRAMS=${rasterPrograms}"
+            "-DDIGESTS=${digests}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/DeployWork.cmake"
+        BYPRODUCTS "${manifest}" VERBATIM)
+    add_dependencies(${host}-work origo_render-bytecode ${host}-scene-raster)
+    add_dependencies(${host} ${host}-work)
     if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
-        target_sources(${host} PRIVATE Archive.cpp Archive.h DeployWork.cmake)
+        target_sources(${host} PRIVATE Archive.cpp Archive.h)
         target_link_libraries(${host} PRIVATE origo::graph_capture origo::capture_io)
         target_compile_definitions(${host} PRIVATE ORIGO_FOUNDRY_CAPTURE=1)
-        get_property(root TARGET origo::render PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
-        set(directory "${CMAKE_CURRENT_BINARY_DIR}/work/$<CONFIG>")
-        set(manifest "${directory}/FoundryWorkPrograms.h")
-        target_include_directories(${host} PRIVATE "${directory}")
-        add_custom_target(${host}-work
-            COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${root}/SceneShaders"
-                "-DDESTINATION=$<TARGET_FILE_DIR:${host}>/SceneShaders" "-DMANIFEST=${manifest}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/DeployWork.cmake"
-            BYPRODUCTS "${manifest}" VERBATIM)
-        add_dependencies(${host}-work origo_render-bytecode)
-        add_dependencies(${host} ${host}-work)
     else()
         target_compile_definitions(${host} PRIVATE ORIGO_FOUNDRY_CAPTURE=0)
         origo_exclude_sources(Archive.cpp Archive.h)
@@ -177,6 +186,32 @@ if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/pressure_cases.py")
     set_tests_properties(origo-foundry-submission origo-foundry-attempts origo-foundry-pressure
         PROPERTIES LABELS core)
+    get_property(profiles TARGET origo::shader PROPERTY ORIGO_SHADER_PROFILES)
+    if(TARGET origo_rhi_test_support AND NOT CMAKE_CROSSCOMPILING AND
+       "spirv_1_6" IN_LIST profiles AND ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND
+       "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
+        set(record origo-foundry-mesh-record)
+        add_executable(${record} tests/MeshReplay.cpp tests/mesh_replay.py tests/mesh_replay_cases.py
+            Offscreen.cpp Offscreen.h Win32Offscreen.h Archive.cpp Archive.h
+            Output.cpp Output.h SceneAdapter.cpp SceneAdapter.h Submission.h)
+        target_include_directories(${record} PRIVATE . "${directory}"
+            "${CMAKE_CURRENT_BINARY_DIR}/origo-foundry-offscreen-raster/$<CONFIG>")
+        target_link_libraries(${record} PRIVATE origo-foundry-simulation origo::geometry
+            origo::render_session origo::app_entry origo::shader origo::graph_capture
+            origo::capture_io origo_rhi_test_support nlohmann_json::nlohmann_json bcrypt)
+        target_compile_definitions(${record} PRIVATE ORIGO_FOUNDRY_CAPTURE=1)
+        set_property(TARGET ${record} PROPERTY FOLDER "Tests/Geometry Foundry")
+        add_dependencies(${record} origo-foundry-offscreen origo-capture-reader)
+        origo_set_msvc_options(${record})
+        origo_source_tree(${record} .)
+        add_test(NAME origo-foundry-mesh-replay COMMAND "${Python3_EXECUTABLE}" -I -B -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/mesh_replay_cases.py" "$<TARGET_FILE:${record}>"
+            "$<TARGET_FILE_DIR:origo-foundry-offscreen>/SceneShaders"
+            "${PROJECT_BINARY_DIR}/capture-reader.pyz")
+        set_tests_properties(origo-foundry-mesh-replay PROPERTIES LABELS core)
+    else()
+        origo_exclude_sources(tests/MeshReplay.cpp)
+    endif()
     if(TARGET origo::profiling AND ORIGO_ENABLE_PROFILING AND ORIGO_BUILD_CAPTURE AND
        ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
         # Share the manifests and runtime directory of the no-UI host.
@@ -202,5 +237,5 @@ if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         origo_exclude_sources(tests/Qualification.cpp tests/Cycle.cpp tests/Cycle.h)
     endif()
 else()
-    origo_exclude_sources(tests/SubmissionTests.cpp tests/Qualification.cpp tests/Cycle.cpp tests/Cycle.h)
+    origo_exclude_sources(tests/MeshReplay.cpp tests/SubmissionTests.cpp tests/Qualification.cpp tests/Cycle.cpp tests/Cycle.h)
 endif()

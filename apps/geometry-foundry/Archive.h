@@ -14,7 +14,8 @@ namespace origo::foundry
     using Json = nlohmann::json;
     // Return only validated report text for a pinned, application-owned selection.
     Json ReadFinding(const fs::path& root, const Json& grant);
-    Json WorkPasses(const render::ScenePublishReceipt& pub);
+    Json WorkPasses(const render::ScenePublishReceipt& pub,
+                    const rg::ExecutionResult* mesh = nullptr);
     Json WorkEvidence(const render::GeometryWorkResult& work);
 
     // Bounded to the short plans. Capture owns snapshots, Work and cutoff semantics.

@@ -204,6 +204,10 @@ below. Set the adapter to your Vulkan device UUID or Windows `luid:<16 hex digit
     cmake --build $b --config Release --target origo-foundry-offscreen origo-capture-reader `
         origo-foundry-submission-tests origo-foundry-replay origo-foundry-tests origo-geometry-tests
     if ($LASTEXITCODE) { throw "Build failed" }
+    if ($api -eq "vulkan") {
+        cmake --build $b --config Release --target origo-foundry-mesh-record
+        if ($LASTEXITCODE) { throw "Scripted host build failed" }
+    }
     ctest --test-dir $b -C Release --output-on-failure --no-tests=error -R '^origo-(geometry|foundry)'
     if ($LASTEXITCODE) { throw "Regression failed" }
 }
@@ -213,9 +217,10 @@ Use the entire `apps/geometry-foundry/bin/Release` directory from that build, in
 `SceneShaders` and the local Agility SDK for D3D12. Each launch checks the deployed
 programs against the compiled SHA-256 manifest and the selected device profile.
 For a build without Capture, request only `-DORIGO_APP_COMPONENTS=app_entry`, omit both
-Capture options and the reader target, and use `plain`. This deploys only the six
-raster programs. Both variants can use a compatible `ORIGO_SHADERC_EXECUTABLE` instead
-of building shaderc. The seven Work programs are used only for observation.
+Capture options and the reader target, and use `plain`. Both variants deploy
+the six raster, seven Work and five Mesh programs and check the producer digests.
+Plain Direct loads only the six raster programs. Both builds can use a compatible
+`ORIGO_SHADERC_EXECUTABLE` instead of building shaderc.
 Use Khronos synchronization validation or the deployed D3D12 Debug Layer for
 [device acceptance](../../TESTING.md#acceptance). Preserve both native streams.
 
@@ -491,7 +496,10 @@ python -I -B -S $test --runs $out --read $fixtures
 `--read` checks the supplied files without generating work or rasterizing.
 Require exit 0. Missing or inconsistent evidence exits 1. The simulation
 also runs rejection and recovery controls on copies. Reports separate the
-original `direct` inputs from `simulated` results in both modes.
+supplied `direct` inputs from `simulated` results in both modes. With
+`--runs`, supply `--origin` to identify original or derived inputs. Reports
+include that declaration (default `unspecified`) and the exact recipe, replay
+and image hashes. Neither the declaration nor the hashes authenticate a run.
 
 With `--runs`, the Direct reader above checks the frozen scene, original
 image, Work list and same-index compute checks. The simulation expands that
@@ -518,6 +526,77 @@ CPU counts and readback even with identical XYZ bytes. A nonzero error
 flag fails even when the command correctly suppresses all groups. These
 versions and serials belong to a test fixture. Actual GPU bindings, barriers,
 device conversion, coverage and same-session recovery still need separate evidence.
+
+### Offscreen Mesh replay
+
+The default path is Direct. For the one-tick `outside` and `empty` plans,
+append `--mesh [C]` after `plain`, `statistics` or `capture`. This selects
+one unlit bucket, frustum culling, Mesh visibility and base-color resolve.
+Omit C for complete rendering. An explicit experiment accepts 0 through 12.
+The capacity and culling policy also apply to any Work observation.
+Mesh always loads the three compact Work programs and all five Mesh
+programs. Only `capture` needs the four Detailed programs on this path.
+An ambiguous adapter, missing capability, disabled Mesh or wrong program
+fails the run. Keep the native logs and deployed files with the results.
+
+With Capture, the scripted RHI and SPIR-V enabled, build
+`origo-foundry-mesh-record` and run `origo-foundry-mesh-replay` through
+CTest. It uses the deployed containers, plan parser, SceneSession, offscreen
+output, archive and readers. A test device records commands and supplies
+scripted Work and pixel bytes. This test executes no shaders. To keep the
+inputs and outputs, use a fresh directory and the Release build above.
+
+```powershell
+$check = "$app/tests/mesh_replay.py"
+$scripted = "$b/scripted-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
+python -I -B -S "$app/tests/mesh_replay_cases.py" "$b/Release/origo-foundry-mesh-record.exe" `
+    "$b/$app/bin/Release/SceneShaders" $reader $scripted
+if ($LASTEXITCODE) { throw "Scripted replay failed" }
+```
+
+For a device run, first qualify the selected adapter, Mesh limits, indirect
+draw and zero-group behavior, shader bindings and RGBA8 byte round trip.
+Use a fresh output directory, explicit backend and device selector as above.
+
+```powershell
+$check = "$app/tests/mesh_replay.py"
+$runs = "$b/mesh-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
+python -I -B -S $check prepare $runs
+if ($LASTEXITCODE) { throw "Cannot prepare recipes" }
+foreach ($row in (Get-Content "$runs/runs.json" -Raw | ConvertFrom-Json)) {
+    $options = $row.options
+    & $exe $api $adapter $row.plan "$runs/$($row.recipe)" "$runs/$($row.name)" @options
+    if ($LASTEXITCODE) { throw "Failed $($row.name)" }
+}
+python -I -B -S $check check $runs $reader --origin "$api $adapter" --work-copy "$runs/decoded"
+if ($LASTEXITCODE) { throw "Mesh evidence rejected" }
+```
+
+Each row starts a new process. Full, cut and restored runs test replay across
+fresh sessions. The `right` recipe fixes a single passing instance, so even
+with observation off its C=2 image must turn (40,32) blue while (45,32)
+stays green. The two-instance C=8 case uses that publication's validated
+original prefix. The reader checks stable pixel centers against independent
+rays, all pixels on clears, and exact image equality between matched runs.
+
+Direct retains its unversioned compute/copy projection. Mesh adds a
+`mesh.schemaVersion` of 1 for the request and a separate Mesh receipt per
+publication. Observed Mesh uses `execution.schemaVersion` 1 with typed
+`dispatch`, `mesh-indirect` and `draw` commands. Its origin binds the Run,
+operation, graph, submission, scene, sequence and revision. Unknown versions fail.
+The indirect record identifies the finalizer, access, resource version and
+12-byte range. It carries no GPU-written group counts. A static empty scene
+or C=0 records zero commands for visibility and resolve. All culled records
+one indirect draw with zero **expected** groups. Direct geometry counts
+exclude that draw and the fullscreen resolve.
+
+The optional `--work-copy` directory contains `source.json` with input hashes
+and publication identities, plus little-endian `bucket.bin` from decoded Mesh
+statistics and `items.bin` from the Detailed list including its cleared tail.
+Plain emits neither. These derived copies carry no binding proof. The host
+stores the composed output in `color.rgba`. It does not read back the original
+scene tables, groups, header, indirect words, raw visibility or pre-composite
+color. Actual group counts and same-color surface identities remain unknown.
 
 ### Capacity and dispatch boundaries
 

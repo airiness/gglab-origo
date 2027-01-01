@@ -109,11 +109,14 @@ namespace origo::foundry
                                          .extent = kExtent,
                                          .clearColor = {0, 0, 1, 1}};
                 SceneViewRequest request{view};
+                request.mesh = m_Plan.mesh;
                 if (m_Plan.observe && (m_Adapter.Size() || m_Plan.IsPressure()))
                 {
                     request.bindingInputs = m_Adapter.Selection();
                     request.geometryWork = GeometryWorkRequest{
-                        m_Plan.inspection, m_Plan.name == "outside", m_Plan.workCapacity};
+                        m_Plan.inspection,
+                        request.mesh ? request.mesh->frustumCulling : m_Plan.name == "outside",
+                        m_Plan.workCapacity};
                     if (m_Plan.workCapacity)
                     {
                         request.includeGraphDiagnostics = true;
@@ -151,6 +154,24 @@ namespace origo::foundry
                 row["triangles"] = frame.raster.triangles;
                 row["geometryUploads"] = frame.raster.geometryUploads;
                 row["streamBytes"] = frame.raster.geometryUploadBytes;
+                Require(frame.mesh.has_value() == request.mesh.has_value(),
+                        "Unexpected rendering path");
+                if (frame.mesh)
+                {
+                    const auto& receipt = *frame.mesh;
+                    const auto capacity =
+                        request.mesh->experimentalCapacity.value_or(m_Plan.PressureMaps());
+                    const auto candidates = desired * kSections;
+                    Require(!frame.raster.draws && !frame.raster.triangles &&
+                                receipt.capacity == capacity && receipt.frustumCulling &&
+                                receipt.mayTruncate == (capacity < candidates) &&
+                                receipt.indirectDraws == unsigned(capacity && candidates),
+                            "Unexpected Mesh receipt");
+                    row["mesh"] = {{"capacity", receipt.capacity},
+                                   {"frustumCulling", receipt.frustumCulling},
+                                   {"mayTruncate", receipt.mayTruncate},
+                                   {"indirectDraws", receipt.indirectDraws}};
+                }
                 row["work"] =
                     frame.geometryWorkStatus == GeometryWorkObservationStatus::Submitted ? "pending"
                     : frame.geometryWorkStatus == GeometryWorkObservationStatus::BudgetFull
@@ -159,7 +180,8 @@ namespace origo::foundry
 #if ORIGO_FOUNDRY_CAPTURE
                 if (m_Plan.workCapacity)
                 {
-                    row["execution"] = WorkPasses(frame.publication);
+                    row["execution"] = WorkPasses(frame.publication,
+                                                  frame.mesh ? &m_Execution.graph.result : nullptr);
                 }
                 if (m_Archive)
                 {
@@ -546,6 +568,14 @@ namespace origo::foundry
                      {"capture", plan.observe},
                      {"groups", plan.workGroups},
                      {"output", nullptr}};
+        if (plan.mesh)
+        {
+            const auto capacity = plan.mesh->experimentalCapacity;
+            history["mesh"] = {
+                {"schemaVersion", 1},
+                {"frustumCulling", plan.mesh->frustumCulling},
+                {"experimentalCapacity", capacity ? Json(*capacity) : Json(nullptr)}};
+        }
         const bool slot = plan.name == "slot" || plan.name == "mapping" || plan.name == "expanded";
         const auto smallCapacity = plan.IsPressure() ? plan.PressureSlots() : 1u;
         Require(slot || plan.IsPressure() || plan.name == "odd" || plan.name == "even" ||

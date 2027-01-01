@@ -1,6 +1,7 @@
 """Exercise the offline Mesh fixture reader with CPU samples or relocated files."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -203,13 +204,18 @@ def run(args):
         controls(cases, samples)
     direct = {name: dict(case.direct, prefix=case.prefix) for name, case in cases.items()
               if case.direct}
+    for name, info in direct.items():
+        info["origin"] = args.origin
+        info["files"] = {file: hashlib.sha256((args.runs / name / file).read_bytes()).hexdigest()
+                         for file in ("recipe.txt", "replay.json", "color.rgba")}
     return dict(mode="read" if args.read else "simulate", direct=direct, simulated=reports,
                 rejected=REJECTED)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, help="one backend's original Direct run directories")
+    parser.add_argument("--runs", type=Path, help="one backend's Direct run directories")
+    parser.add_argument("--origin", default="unspecified", help="source or derivation of --runs")
     files = parser.add_mutually_exclusive_group()
     files.add_argument("--write", type=Path, help="create and read back a new fixture directory")
     files.add_argument("--read", type=Path, help="verify existing fixtures without rasterizing")

@@ -139,7 +139,59 @@ namespace origo::foundry
         return doc;
     }
 
-    Json WorkPasses(const render::ScenePublishReceipt& pub)
+    namespace
+    {
+        Json MeshArguments(const rg::GraphSnapshot& graph, const rg::RecordedCommand& command,
+                           const rg::RecordedMeshDraw& draw)
+        {
+            const auto& pass = graph.passes.at(command.pass);
+            const auto& input = pass.accesses.at(draw.argumentAccess);
+            const auto& resource = graph.resources.at(input.input.resource);
+            const auto& buffer = std::get<rhi::BufferDesc>(resource.spec);
+            constexpr rhi::BufferRange kRecord{0, sizeof(rhi::MeshIndirectRecord)};
+            const std::vector<rg::ResourceRange> ranges{kRecord};
+            constexpr auto usage =
+                rhi::BufferUsage::ShaderReadWrite | rhi::BufferUsage::IndirectArgument;
+            Require(buffer.usage == usage && pass.name == "Mesh visibility" &&
+                        resource.name == "Mesh arguments" &&
+                        buffer.memoryUsage == rhi::MemoryUsage::GpuOnly &&
+                        buffer.sizeBytes == kRecord.sizeBytes && draw.bytes == kRecord &&
+                        std::ranges::count(command.accesses, draw.argumentAccess) == 1 &&
+                        input.use == rg::AccessUse{rg::Usage::IndirectArgument} &&
+                        input.mode == rg::AccessMode::Read && !input.output &&
+                        input.ranges == ranges && input.sources.size() == 1,
+                    "Invalid Mesh argument access");
+            const auto& source = input.sources.front();
+            Require(source.producer && !source.importedRevision &&
+                        source.version == input.input.version && source.range == ranges.front(),
+                    "Invalid Mesh argument origin");
+            const auto& writer = graph.passes.at(*source.producer);
+            Require(writer.name == "Finalize mesh draw" && *source.producer < command.pass &&
+                        writer.kind == rg::PassKind::Compute &&
+                        std::ranges::count_if(
+                            writer.accesses,
+                            [&](const auto& access)
+                            {
+                                return access.output == input.input && access.ranges == ranges &&
+                                       access.mode == rg::AccessMode::Write &&
+                                       access.coverage == rg::WriteCoverage::FullOverwrite &&
+                                       access.use ==
+                                           rg::AccessUse{rg::Usage::StructuredUav,
+                                                         rhi::PipelineStage::ComputeShader};
+                            }) == 1,
+                    "Mesh arguments were not produced by the finalizer");
+            return {{"kind", "mesh-indirect"},
+                    {"name", command.name},
+                    {"access", draw.argumentAccess},
+                    {"resource", input.input.resource},
+                    {"version", input.input.version},
+                    {"producer", *source.producer},
+                    {"offsetBytes", draw.bytes.offsetBytes},
+                    {"sizeBytes", draw.bytes.sizeBytes}};
+        }
+    }
+
+    Json WorkPasses(const render::ScenePublishReceipt& pub, const rg::ExecutionResult* mesh)
     {
         const auto* proof = std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
             &pub.graphDiagnostics);
@@ -148,31 +200,90 @@ namespace origo::foundry
             return nullptr;
         }
         const auto& [graph, run, barriers] = **proof;
+        Require(graph.schemaVersion == 3 && run.schemaVersion == 5 &&
+                    run.point->GetValue() == pub.point.GetValue(),
+                "Unsupported or mismatched Work diagnostics");
         Json passes = Json::array();
+        size_t next = 0;
         for (auto id : run.passes)
         {
             const auto& pass = graph.passes.at(id);
-            if (pass.kind == rg::PassKind::Copy || pass.kind == rg::PassKind::Compute)
+            const bool graphics = pass.kind == rg::PassKind::Graphics;
+            const bool copy = pass.kind == rg::PassKind::Copy;
+            Json commands = Json::array();
+            while (next < run.commands.size() && run.commands[next].pass == id)
             {
-                Json dispatches = Json::array();
-                for (const auto& command : run.commands)
+                const auto& command = run.commands[next++];
+                if (const auto* groups = std::get_if<std::array<uint32_t, 3>>(&command.arguments))
                 {
-                    if (command.pass == id)
+                    Require(pass.kind == rg::PassKind::Compute, "Unexpected Work dispatch");
+                    if (mesh)
                     {
-                        if (const auto* groups =
-                                std::get_if<std::array<uint32_t, 3>>(&command.arguments))
+                        commands.push_back(
+                            {{"kind", "dispatch"}, {"name", command.name}, {"groups", *groups}});
+                    }
+                    else
+                    {
+                        commands.push_back({command.name, *groups});
+                    }
+                }
+                else if (const auto* draw = std::get_if<rg::RecordedMeshDraw>(&command.arguments))
+                {
+                    Require(graphics && mesh, "Unexpected Mesh command");
+                    commands.push_back(MeshArguments(graph, command, *draw));
+                }
+                else if (mesh)
+                {
+                    Require(graphics, "Unexpected graphics command");
+                    const auto& args = std::get<rhi::DrawArguments>(command.arguments);
+                    commands.push_back({{"kind", "draw"},
+                                        {"name", command.name},
+                                        {"vertices", {args.firstVertex, args.vertexCount}},
+                                        {"instances", {args.firstInstance, args.instanceCount}}});
+                }
+            }
+            if (mesh)
+            {
+                Json row{{"index", id},
+                         {"name", pass.name},
+                         {"kind", graphics ? "graphics"
+                                  : copy   ? "copy"
+                                           : "compute"},
+                         {"commands", std::move(commands)}};
+                if (pass.name == "Finalize mesh draw")
+                {
+                    for (const auto& access : pass.accesses)
+                    {
+                        if (access.output &&
+                            graph.resources.at(access.output->resource).name == "Mesh arguments")
                         {
-                            dispatches.push_back({command.name, *groups});
+                            row["arguments"] = {access.output->resource, access.output->version};
                         }
                     }
                 }
+                passes.push_back(std::move(row));
+            }
+            else if (!graphics)
+            {
                 passes.push_back({{"index", id},
                                   {"name", pass.name},
-                                  {"copy", pass.kind == rg::PassKind::Copy},
-                                  {"dispatches", std::move(dispatches)}});
+                                  {"copy", copy},
+                                  {"dispatches", std::move(commands)}});
             }
         }
-        return {{"point", run.point->GetValue()}, {"passes", std::move(passes)}};
+        Require(next == run.commands.size(), "Unmatched Work commands");
+        Json result{{"point", run.point->GetValue()}, {"passes", std::move(passes)}};
+        if (mesh)
+        {
+            Require(mesh->status == rg::ExecutionStatus::Submitted &&
+                        mesh->point == run.point->GetValue(),
+                    "Unmatched Mesh submission");
+            const auto& key = mesh->key;
+            result["schemaVersion"] = 1;
+            result["origin"] = {{"execution", {key.run, key.operation, key.graph, key.submission}},
+                                {"publication", {pub.sceneId, pub.sequence, pub.revision}}};
+        }
+        return result;
     }
 
     // The snapshot carries one selected check. Keep the original, unsorted

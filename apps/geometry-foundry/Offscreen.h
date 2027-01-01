@@ -40,6 +40,13 @@ namespace origo::foundry
         render::GeometryWorkInspection inspection = render::GeometryWorkInspection::Detailed;
         std::optional<uint32_t> workCapacity{};
         std::optional<uint64_t> pairBudget{};
+        std::optional<render::SceneMeshRequest> mesh{};
+
+        bool NeedsDetailedShaders() const
+        {
+            // Legacy observations load the complete Work set.
+            return observe && (!mesh || inspection == render::GeometryWorkInspection::Detailed);
+        }
 
         bool IsPressure() const
         {
