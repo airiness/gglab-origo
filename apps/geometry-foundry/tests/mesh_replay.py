@@ -78,7 +78,7 @@ def decoded_work(result):
     return copies
 
 
-def verify(folder, row, reader, copies=None):
+def verify(folder, row, reader, copies=None, *, legacy_projection=False):
     name, scene, mode, experiment = row
     case = workload(scene)
     raw = {file: (folder / file).read_bytes() for file in ("replay.json", "recipe.txt", "color.rgba")}
@@ -87,7 +87,8 @@ def verify(folder, row, reader, copies=None):
     frozen(data, case)
     capacity = case.maps if experiment is None else experiment
     mesh = None if name == "direct" else dict(experimentalCapacity=experiment)
-    items, = schedule(data, mode, None if mode == "plain" else capacity, None, case, mesh=mesh)
+    items, = schedule(data, mode, None if mode == "plain" else capacity, None, case, mesh=mesh,
+                      legacy_projection=legacy_projection)
     pub, = data["publications"]
     snapshots = sorted(p.name for p in folder.iterdir() if p.name == "early" or
                        p.name.startswith("view-"))
@@ -134,6 +135,9 @@ def verify(folder, row, reader, copies=None):
                 file: hashlib.sha256(content).hexdigest() for file, content in copies[name].items()}
         # Each cube section fits one group. This prediction cannot certify the GPU-written grid.
         draw = pub["mesh"]["indirectDraws"]
+        report["argumentEvidence"] = ("unobserved" if mode == "plain" else
+                                      "projection-only" if legacy_projection else
+                                      "graph-checked" if draw else "no-draw-checked")
         report.update(expectedGroups=min(case.demand, capacity) if draw else None,
                       actualGroups=None, visibility=None, groupTable=None,
                       recorded=None if mode == "plain" else [
@@ -142,14 +146,15 @@ def verify(folder, row, reader, copies=None):
     return report
 
 
-def run(root, reader, origin, work_copy=None):
+def run(root, reader, origin, work_copy=None, *, legacy_projection=False):
     check(origin.strip(), "empty input origin")
     reports = {}
     copies = {} if work_copy else None
     for row in RUNS:
         name = row[0]
         try:
-            reports[name] = verify(root / name, row, reader, copies)
+            reports[name] = verify(root / name, row, reader, copies,
+                                   legacy_projection=legacy_projection)
         except (ValueError, KeyError, IndexError, TypeError, OSError) as error:
             raise ValueError(f"{name}: {error}") from error
     check(len({r["run"] for r in reports.values()}) == len(RUNS), "reused run")
@@ -179,8 +184,11 @@ if __name__ == "__main__":
     verify_parser.add_argument("reader", type=Path)
     verify_parser.add_argument("--origin", required=True, help="caller-declared source of inputs")
     verify_parser.add_argument("--work-copy", type=Path, help="fresh directory for decoded Work")
+    verify_parser.add_argument("--legacy-projection", action="store_true",
+                               help="read Mesh execution v1 without checking graph resource identity")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.root)
     else:
-        print(json.dumps(run(args.root, args.reader, args.origin, args.work_copy), indent=2))
+        print(json.dumps(run(args.root, args.reader, args.origin, args.work_copy,
+                             legacy_projection=args.legacy_projection), indent=2))

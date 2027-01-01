@@ -141,6 +141,92 @@ namespace origo::foundry
 
     namespace
     {
+        Json MeshReads(const rg::GraphSnapshot& graph, rg::ResourceIndex slot,
+                       const rg::ContentSource& source)
+        {
+            Json reads = Json::array();
+            for (size_t pass = 0; pass < graph.passes.size(); ++pass)
+            {
+                const auto& accesses = graph.passes[pass].accesses;
+                for (size_t index = 0; index < accesses.size(); ++index)
+                {
+                    const auto& access = accesses[index];
+                    if (access.input.resource != slot || access.mode != rg::AccessMode::Read)
+                    {
+                        continue;
+                    }
+                    Require(access.input.version == source.version && access.ranges.size() == 1 &&
+                                access.ranges.front() == source.range &&
+                                access.sources.size() == 1 &&
+                                access.sources.front().producer == source.producer &&
+                                access.sources.front().version == source.version &&
+                                access.sources.front().range == source.range &&
+                                !access.sources.front().importedRevision,
+                            "Invalid Mesh graph read");
+                    Json read{{"pass", pass}};
+                    if (access.use == rg::AccessUse{rg::Usage::IndirectArgument})
+                    {
+                        read["usage"] = "indirect-argument";
+                        read["access"] = index;
+                    }
+                    else
+                    {
+                        constexpr rg::AccessUse mesh{rg::Usage::ShaderResource,
+                                                     rhi::PipelineStage::MeshShader};
+                        constexpr rg::AccessUse fragment{rg::Usage::ShaderResource,
+                                                         rhi::PipelineStage::FragmentShader};
+                        Require(access.use == mesh || access.use == fragment,
+                                "Invalid Mesh graph usage");
+                        read["usage"] = access.use == mesh ? "mesh-srv" : "fragment-srv";
+                    }
+                    reads.push_back(std::move(read));
+                }
+            }
+            return reads;
+        }
+
+        // Walk the graph independently of the command stream. The resource table position
+        // identifies a slot even if both command projections name the same wrong buffer.
+        Json MeshResources(const rg::GraphSnapshot& graph, const Json& origin, uint64_t point)
+        {
+            Json names = Json::array();
+            Json buffers = Json::object();
+            for (size_t slot = 0; slot < graph.resources.size(); ++slot)
+            {
+                const auto& resource = graph.resources[slot];
+                names.push_back(resource.name);
+                const bool indirect = resource.name == "Mesh arguments";
+                if (!indirect && resource.name != "Mesh draw header")
+                {
+                    continue;
+                }
+                const auto& desc = std::get<rhi::BufferDesc>(resource.spec);
+                const auto usage =
+                    rhi::BufferUsage::ShaderReadWrite |
+                    (indirect ? rhi::BufferUsage::IndirectArgument : rhi::BufferUsage::ShaderRead);
+                const auto& contents = graph.finalContents.at(slot);
+                Require(!buffers.contains(resource.name) &&
+                            resource.origin == rg::ResourceOrigin::Transient &&
+                            desc.memoryUsage == rhi::MemoryUsage::GpuOnly && desc.usage == usage &&
+                            contents.size() == 1 && contents.front().producer &&
+                            !contents.front().importedRevision,
+                        "Invalid Mesh graph buffer");
+                const auto& source = contents.front();
+                const auto range = std::get<rhi::BufferRange>(source.range);
+                buffers[resource.name] = {{"resource", slot},
+                                          {"sizeBytes", desc.sizeBytes},
+                                          {"usage", indirect ? "uav-indirect" : "uav-srv"},
+                                          {"producer", *source.producer},
+                                          {"version", source.version},
+                                          {"range", {range.offsetBytes, range.sizeBytes}},
+                                          {"reads", MeshReads(graph, slot, source)}};
+            }
+            return {{"origin", origin},
+                    {"point", point},
+                    {"names", std::move(names)},
+                    {"buffers", std::move(buffers)}};
+        }
+
         Json MeshArguments(const rg::GraphSnapshot& graph, const rg::RecordedCommand& command,
                            const rg::RecordedMeshDraw& draw)
         {
@@ -279,9 +365,10 @@ namespace origo::foundry
                         mesh->point == run.point->GetValue(),
                     "Unmatched Mesh submission");
             const auto& key = mesh->key;
-            result["schemaVersion"] = 1;
+            result["schemaVersion"] = 2;
             result["origin"] = {{"execution", {key.run, key.operation, key.graph, key.submission}},
                                 {"publication", {pub.sceneId, pub.sequence, pub.revision}}};
+            result["meshResources"] = MeshResources(graph, result.at("origin"), mesh->point);
         }
         return result;
     }

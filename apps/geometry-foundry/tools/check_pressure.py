@@ -21,6 +21,9 @@ YAW = [math.tau * n / 2**53 for n in (
     5437082675261336, 6687074295818493)]
 ORIGIN = (-.625, .625)
 FACES = 6
+ARGUMENT_BYTES = 3 * 4  # uint32 dispatch dimensions
+DRAW_HEADER_BYTES = 4 * 4  # count, flags and two serial words
+INDIRECT_ACCESS = 2  # color and depth attachments come first
 WORLD_ATOL = 1e-5  # metres, including FP32 multiply-add contraction
 # Unit cube, four signed corners per face, +X, -X, +Y, -Y, +Z, -Z.
 CORNERS = ("+-+ +-- ++- +++", "--- --+ -++ -+-", "-++ +++ ++- -+-",
@@ -288,8 +291,41 @@ def direct(root, case):
     check(colors == expected, "direct sample coverage")
 
 
+def mesh_resources(record, origin, order, arguments):
+    """Join the command projection to the resource table and final contents of this graph."""
+    proof = record.get("meshResources")
+    check(type(proof) is dict, "missing Mesh graph resources")
+    expect(proof.get("origin"), origin, "Mesh graph resources.origin")
+    expect(proof.get("point"), record["point"], "Mesh graph resources.point")
+    names = array(proof.get("names"), "graph resource names")
+    check(proof.keys() == {"origin", "point", "names", "buffers"}, "Mesh graph resource fields")
+    check(all(type(n) is str for n in names) and names.count("Visibility") == 1,
+          "missing visibility resource table")
+    header, indirect = "Mesh draw header", "Mesh arguments"
+    for role in (header, indirect):
+        expect(names.count(role), int(arguments is not None), role+" count")
+    buffers = {}
+    if arguments is not None:
+        # Both transients are fully defined once. Only the three-word argument record
+        # may drive the draw. The four-word header feeds both shader stages as an SRV.
+        writer = order["Finalize mesh draw"]
+        raster = order["Mesh visibility"]
+        resolve = order["Resolve visibility"]
+        buffers[header] = dict(resource=names.index(header), sizeBytes=DRAW_HEADER_BYTES,
+                               usage="uav-srv", producer=writer, version=1, range=[0, DRAW_HEADER_BYTES],
+                               reads=[{"pass": raster, "usage": "mesh-srv"},
+                                      {"pass": resolve, "usage": "fragment-srv"}])
+        buffers[indirect] = dict(resource=names.index(indirect), sizeBytes=ARGUMENT_BYTES,
+                                 usage="uav-indirect", producer=writer, version=1,
+                                 range=[0, ARGUMENT_BYTES],
+                                 reads=[{"pass": raster, "usage": "indirect-argument",
+                                         "access": INDIRECT_ACCESS}])
+        expect(arguments, [names.index(indirect), 1], "graph argument identity")
+    expect(proof["buffers"], buffers, "Mesh graph resources.buffers")
+
+
 def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry_bytes=16*1024,
-              mesh_origin=None):
+              mesh_origin=None, legacy_projection=False):
     """Check this plan's compute/copy projection and optional Mesh command stream."""
     record = pub["execution"]
     check(type(record) is dict, "missing execution projection")
@@ -297,8 +333,10 @@ def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry
     mesh = mesh_origin is not None
     if mesh:
         expected_fields.update(("schemaVersion", "origin"))
-        expect(record.get("schemaVersion"), 1, "execution schemaVersion")
+        expect(record.get("schemaVersion"), 1 if legacy_projection else 2, "execution schemaVersion")
         expect(record.get("origin"), mesh_origin, "execution origin")
+        if not legacy_projection:
+            expected_fields.add("meshResources")
     check(record.keys() == expected_fields, "execution fields")
     expect(record["point"], pub["point"], "execution point")
     draw = bool(mesh and capacity and case.tested)
@@ -404,16 +442,17 @@ def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry
             expected["arguments"] = arguments
         if name == "Mesh visibility" and draw:
             check(arguments is not None, "draw before finalizer")
-            # Color and depth attachments precede the indirect read in this pass.
             graphics[name] = [dict(kind="mesh-indirect", name="Draw mesh visibility",
-                                   access=2, producer=order["Finalize mesh draw"],
+                                   access=INDIRECT_ACCESS, producer=order["Finalize mesh draw"],
                                    resource=arguments[0], version=arguments[1],
-                                   offsetBytes=0, sizeBytes=12)]
+                                   offsetBytes=0, sizeBytes=ARGUMENT_BYTES)]
         expected["commands"] = graphics.get(name, [
             dict(kind="dispatch", name=cmd, groups=g) for cmd, g in dispatches.get(name, [])])
         expect(p, expected, name+" recording")
     missing = (dispatches.keys() | copies.keys() | graphics.keys()) - order.keys()
     check(not missing, f"Work dispatch or copy coverage: {sorted(missing)}")
+    if mesh and not legacy_projection:
+        mesh_resources(record, mesh_origin, order, arguments)
     for name, inputs in dependencies.items():
         for source in inputs:
             check(order[source] < order[name], f"{name} before {source}")
@@ -421,7 +460,7 @@ def execution(pub, detailed, capacity, busy, case=TWO, *, updates=None, geometry
         check(order[source] < order[name], f"{name} before {source}")
 
 
-def schedule(data, mode, capacity, budget, case=TWO, *, mesh=None):
+def schedule(data, mode, capacity, budget, case=TWO, *, mesh=None, legacy_projection=False):
     size = len(case.origins)
     revision = 4 + size  # Two materials and two geometries before the first creation.
     observed = mode != "plain"
@@ -499,7 +538,8 @@ def schedule(data, mode, capacity, budget, case=TWO, *, mesh=None):
             check(op < uint(graph, "graph", 64) < uint(submission, "submission", 64), "graph order")
             origin = None if mesh is None else dict(execution=[data["run"], op, graph, submission],
                                                      publication=[data["scene"], n, revision])
-            execution(pub, detailed, capacity, busy, case, mesh_origin=origin)
+            execution(pub, detailed, capacity, busy, case, mesh_origin=origin,
+                      legacy_projection=legacy_projection)
             previous = submission
             groups = int(n == 2)
             expect(admissions[n-1], dict(after=n-1, capacity=capacity, required=required,

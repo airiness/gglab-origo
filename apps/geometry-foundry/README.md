@@ -194,20 +194,23 @@ below. Set the adapter to your Vulkan device UUID or Windows `luid:<16 hex digit
 & {
     $ErrorActionPreference = "Stop"
     $api = "vulkan" # or d3d12
+    $capture = $true
     $b = "build/foundry-$api"
+    $components = if ($capture) { "app_entry;graph_capture" } else { "app_entry" }
+    $targets = @("origo-foundry-offscreen", "origo-foundry-submission-tests",
+                 "origo-foundry-replay", "origo-foundry-tests", "origo-geometry-tests")
+    if ($capture) {
+        $targets += "origo-capture-reader"
+        if ($api -eq "vulkan") { $targets += "origo-foundry-mesh-record" }
+    }
     cmake -S . -B $b -G "Visual Studio 18 2026" -A x64 -DBUILD_TESTING=ON `
         "-DORIGO_ENABLE_VULKAN=$($api -eq 'vulkan')" "-DORIGO_ENABLE_D3D12=$($api -eq 'd3d12')" `
         -DORIGO_DEPLOY_D3D12_DEBUG_LAYER=ON -DORIGO_BUILD_FOUNDRY=ON -DORIGO_BUILD_VIEWER=OFF `
         -DORIGO_BUILD_RENDER=ON -DORIGO_BUILD_RENDERGRAPH=ON -DORIGO_BUILD_SHADERC=ON `
-        "-DORIGO_APP_COMPONENTS=app_entry;graph_capture" -DORIGO_BUILD_CAPTURE=ON -DORIGO_BUILD_CAPTURE_IO=ON
+        "-DORIGO_APP_COMPONENTS=$components" "-DORIGO_BUILD_CAPTURE=$capture" "-DORIGO_BUILD_CAPTURE_IO=$capture"
     if ($LASTEXITCODE) { throw "Configure failed" }
-    cmake --build $b --config Release --target origo-foundry-offscreen origo-capture-reader `
-        origo-foundry-submission-tests origo-foundry-replay origo-foundry-tests origo-geometry-tests
+    cmake --build $b --config Release --target @targets
     if ($LASTEXITCODE) { throw "Build failed" }
-    if ($api -eq "vulkan") {
-        cmake --build $b --config Release --target origo-foundry-mesh-record
-        if ($LASTEXITCODE) { throw "Scripted host build failed" }
-    }
     ctest --test-dir $b -C Release --output-on-failure --no-tests=error -R '^origo-(geometry|foundry)'
     if ($LASTEXITCODE) { throw "Regression failed" }
 }
@@ -216,8 +219,9 @@ below. Set the adapter to your Vulkan device UUID or Windows `luid:<16 hex digit
 Use the entire `apps/geometry-foundry/bin/Release` directory from that build, including
 `SceneShaders` and the local Agility SDK for D3D12. Each launch checks the deployed
 programs against the compiled SHA-256 manifest and the selected device profile.
-For a build without Capture, request only `-DORIGO_APP_COMPONENTS=app_entry`, omit both
-Capture options and the reader target, and use `plain`. Both variants deploy
+For a build without Capture, set `$capture = $false` in a fresh build directory
+and use `plain`. This omits both `origo-capture-reader` and
+`origo-foundry-mesh-record`. Both variants deploy
 the six raster, seven Work and five Mesh programs and check the producer digests.
 Plain Direct loads only the six raster programs. Both builds can use a compatible
 `ORIGO_SHADERC_EXECUTABLE` instead of building shaderc.
@@ -581,14 +585,30 @@ rays, all pixels on clears, and exact image equality between matched runs.
 
 Direct retains its unversioned compute/copy projection. Mesh adds a
 `mesh.schemaVersion` of 1 for the request and a separate Mesh receipt per
-publication. Observed Mesh uses `execution.schemaVersion` 1 with typed
+publication. Observed Mesh uses `execution.schemaVersion` 2 with typed
 `dispatch`, `mesh-indirect` and `draw` commands. Its origin binds the Run,
 operation, graph, submission, scene, sequence and revision. Unknown versions fail.
-The indirect record identifies the finalizer, access, resource version and
-12-byte range. It carries no GPU-written group counts. A static empty scene
-or C=0 records zero commands for visibility and resolve. All culled records
-one indirect draw with zero **expected** groups. Direct geometry counts
-exclude that draw and the fullscreen resolve.
+
+The Foundry replay's `execution.meshResources` comes from the graph resource
+table, final contents and planned reads. The reader locates the slots by name
+in table order and checks both commands against that graph. The finalizer
+writes a 12-byte indirect record and a separate 16-byte shader-readable header.
+The raster pass reads the former as an indirect argument. Both raster and
+resolve read the header. Resource numbers may differ between plans.
+
+`argumentEvidence` reports `graph-checked` even when culling leaves zero
+**expected** groups and the host records one draw. A static empty scene or
+C=0 has neither buffer and records no visibility or resolve draw
+(`no-draw-checked`). Plain runs report `unobserved`. These checks establish
+consistency within the recording. They do not authenticate a rewritten archive
+or report GPU-written argument words. Direct counts exclude both Mesh draws
+and fullscreen resolve.
+
+For an older set of Mesh execution v1 replays, add `--legacy-projection` to
+the `check` command. Its observed rows report `projection-only`. They cannot
+distinguish two commands that agree on the wrong buffer. The default check
+requires v2 on every observed Mesh row. Neither mode changes the public
+Capture package or the Direct reader.
 
 The optional `--work-copy` directory contains `source.json` with input hashes
 and publication identities, plus little-endian `bucket.bin` from decoded Mesh

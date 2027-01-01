@@ -78,9 +78,9 @@ def controls(root):
     good, = data["publications"]
     case = workload("both")
 
-    def verify(pub):
+    def verify(pub, *, legacy=False):
         list(schedule(dict(data, publications=[pub]), "capture", MAPS, None, case,
-                      mesh=dict(experimentalCapacity=None)))
+                      mesh=dict(experimentalCapacity=None), legacy_projection=legacy))
 
     def corrupt(label, change, field):
         bad = deepcopy(good)
@@ -102,12 +102,77 @@ def controls(root):
         corrupt(key, lambda p: draw(p)["commands"][0].update({key: value}), "Mesh visibility")
     corrupt("missing draw", lambda p: draw(p)["commands"].clear(), "Mesh visibility")
     corrupt("extra draw", lambda p: draw(p)["commands"].append({}), "Mesh visibility")
-    corrupt("version", lambda p: p["execution"].update(schemaVersion=2), "schemaVersion")
+    corrupt("version", lambda p: p["execution"].update(schemaVersion=3), "schemaVersion")
     corrupt("absent version", lambda p: p["execution"].pop("schemaVersion"), "execution")
     corrupt("wrong receipt", lambda p: p["mesh"].update(indirectDraws=0), "indirectDraws")
     corrupt("direct", lambda p: p.update(draws=1), "draws")
     other, = json.loads((root / "restore/replay.json").read_bytes())["publications"]
     corrupt("wrong run", lambda p: p.update(execution=other["execution"]), "execution origin")
+
+    def graph(pub):
+        return pub["execution"]["meshResources"]
+
+    def arguments(pub):
+        return graph(pub)["buffers"]["Mesh arguments"]
+
+    def writer(pub):
+        return next(p["arguments"] for p in pub["execution"]["passes"]
+                    if p["name"] == "Finalize mesh draw")
+
+    def renumber(pub, slot):
+        writer(pub)[0] = draw(pub)["commands"][0]["resource"] = slot
+
+    names = graph(good)["names"]
+    header = names.index("Mesh draw header")
+    indirect = names.index("Mesh arguments")
+
+    def wrong_writer(pub):
+        writer(pub)[0] = header
+
+    corrupt("header as writer", wrong_writer, "Mesh visibility")
+    corrupt("header as draw", lambda p: draw(p)["commands"][0].update(resource=header),
+            "Mesh visibility")
+    for slot in (header, len(names), 2**32-1):
+        corrupt("both commands", lambda p: renumber(p, slot), "graph argument identity")
+    for slot in (-1, True, 2**32):
+        corrupt("invalid slot", lambda p: renumber(p, slot), "argument resource")
+    corrupt("missing evidence", lambda p: p["execution"].pop("meshResources"), "execution fields")
+    corrupt("other graph", lambda p: p["execution"].update(meshResources=graph(other)),
+            "Mesh graph resources.origin")
+    corrupt("wrong graph point", lambda p: graph(p).update(point=0), "Mesh graph resources.point")
+    corrupt("missing table", lambda p: graph(p).pop("names"), "graph resource names")
+    corrupt("duplicate slot", lambda p: graph(p)["names"].append("Mesh arguments"),
+            "Mesh arguments count")
+    corrupt("missing header", lambda p: graph(p)["names"].remove("Mesh draw header"),
+            "Mesh draw header count")
+    corrupt("missing buffer", lambda p: graph(p)["buffers"].pop("Mesh arguments"),
+            "Mesh graph resources.buffers")
+    corrupt("header as indirect", lambda p: graph(p)["buffers"]["Mesh draw header"].update(
+        usage="uav-indirect"), "Mesh draw header.usage")
+    for key, value in (("resource", header), ("version", 0), ("producer", draw(good)["index"]),
+                       ("sizeBytes", 16), ("range", [4, 12]), ("range", [0, 11]),
+                       ("range", [0, 13]), ("usage", "uav-srv"), ("reads", [])):
+        corrupt(key, lambda p: arguments(p).update({key: value}), "Mesh arguments."+key)
+    for key, value in (("pass", arguments(good)["producer"]), ("usage", "mesh-srv"),
+                       ("access", 0)):
+        corrupt(key, lambda p: arguments(p)["reads"][0].update({key: value}), "reads[0]."+key)
+    # The same graph with the slots permuted consistently must remain valid.
+    moved = deepcopy(good)
+    table = graph(moved)["names"]
+    table[header], table[indirect] = table[indirect], table[header]
+    graph(moved)["buffers"]["Mesh draw header"]["resource"] = indirect
+    arguments(moved)["resource"] = header
+    renumber(moved, header)
+    verify(moved)
+
+    def downgrade(pub):
+        pub["execution"].pop("meshResources")
+        pub["execution"]["schemaVersion"] = 1
+
+    corrupt("downgrade", downgrade, "schemaVersion")
+    legacy = deepcopy(good)
+    downgrade(legacy)
+    verify(legacy, legacy=True)
     bad = deepcopy(data)
     bad["mesh"]["schemaVersion"] = True
     try:
@@ -127,6 +192,39 @@ def controls(root):
         raise AssertionError("accepted unknown legacy extension")
     del old["execution"]["schemaVersion"]
     execution(old, True, MAPS, False, case)
+
+
+def clear_controls(root, report):
+    # All three images are clear. Only the dynamically culled case has an indirect source.
+    for name, scene, mode, experiment in RUNS:
+        if name not in ("vacant", "zero", "culled"):
+            continue
+        case = report["cases"][name]
+        draw = name == "culled"
+        check(case["argumentEvidence"] == ("graph-checked" if draw else "no-draw-checked") and
+              case["expectedGroups"] == (0 if draw else None) and case["actualGroups"] is None,
+              name+" indirect evidence")
+        data = json.loads((root / name / "replay.json").read_bytes())
+        good, = data["publications"]
+        bad = deepcopy(good)
+        names = bad["execution"]["meshResources"]["names"]
+        if draw:
+            names.remove("Mesh arguments")
+        else:
+            names.append("Mesh arguments")
+
+        def verify(pub):
+            list(schedule(dict(data, publications=[pub]), mode,
+                          MAPS if experiment is None else experiment, None, workload(scene),
+                          mesh=dict(experimentalCapacity=experiment)))
+
+        try:
+            verify(bad)
+        except ValueError as error:
+            check("Mesh arguments count" in str(error), name+" rejected elsewhere")
+        else:
+            raise AssertionError("accepted inconsistent clear resources for "+name)
+        verify(good)
 
 
 def exercise(record, shaders, reader, root):
@@ -152,6 +250,7 @@ def exercise(record, shaders, reader, root):
         invoke(plan, shaders, plan["name"], plan["options"])
     copies = root / "decoded"
     report = run(root, reader, "scripted TestDevice readbacks from inputs/", copies)
+    clear_controls(root, report)
     # Compare to bytes supplied to the backend, including the entire cleared tail.
     for name, _, mode, capacity in RUNS:
         files = copies / name
