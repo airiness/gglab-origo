@@ -618,6 +618,66 @@ stores the composed output in `color.rgba`. It does not read back the original
 scene tables, groups, header, indirect words, raw visibility or pre-composite
 color. Actual group counts and same-color surface identities remain unknown.
 
+#### Read a relocated Mesh replay
+
+Keep the complete run directory, including `runs.json`, its recipes, snapshots,
+outputs and `decoded/`. On the trusted originals, freeze the digest of each
+file set outside it. The optional Render set includes exactly one adjacent
+`<directory>.validation.log` or legacy `<directory>.log`. Move that log with
+the directory and keep their names. Write reports outside both inputs.
+
+```powershell
+$read = "$app/tests/mesh_reader.py"
+$foundryPin = python -I -B -S $read digest $runs
+if ($LASTEXITCODE) { throw "Missing Foundry archive" }
+$renderPin = python -I -B -S $read digest $renderRuns --render
+if ($LASTEXITCODE) { throw "Missing Render archive or log" }
+```
+
+After transfer use the saved pins, never a digest generated from the copy
+under investigation. Supply a trusted Capture reader separately. The first
+command below works without Render. The second also takes a trusted directory
+containing the matching Render readers `mesh_evidence.py`, `mesh_audit.py`,
+`check_visibility.py` and `visibility_identity.py`. These are executable
+inputs. Verify their provenance independently of the data.
+
+```powershell
+python -I -B -S $read check $runs $reader --digest $foundryPin
+if ($LASTEXITCODE) { throw "Foundry replay rejected" }
+python -I -B -S $read check $runs $reader --digest $foundryPin `
+    --render $renderRuns --render-digest $renderPin --render-support $support
+if ($LASTEXITCODE) { throw "Mesh comparison rejected" }
+```
+
+The reader reopens every publication and snapshot, checks the recipe and
+Run order and reconstructs the decoded files byte for byte. Add
+`--legacy-projection` only for the older execution format. The JSON report
+keeps the declared origin, per-Run evidence and file hashes. For scripted
+readbacks the reader reconstructs each expected buffer from the checked
+publication. It compares the fixed table, list, counts, bucket, diagnostics
+and consumer records in allocation order, plus the final color. Each 96-byte
+consumer must match its list position, including zero padding and the cleared
+tail. Zero capacity omits the list and consumers. Statistics omits all three
+Detailed buffers. Plain supplies only color. This tests recording and decoding
+without executing shaders. A host origin string alone cannot attest device
+execution.
+
+Render data stays under `render`. Its own reader validates the sequence,
+source tickets, bindings and raw observations. Each frame's `sources` and
+`hashes` list physical captures. At zero capacity, `storage.bin` is a 16-byte
+placeholder. The empty logical list appears under `derived["items.bin"]` with
+its parent, range and digest. There is no separate list file for that frame.
+Foundry checks the overlapping
+two-cube cases against its independent Work and ray references. Logical object
+and section order may differ across Runs. If legal truncations keep different
+sections, each image is checked against its own prefix and zero pixels are
+compared across Runs. A missing counterpart is explicit. Direct and plain
+controls compare stable colors without claiming a common recorded camera or
+any surface identity. Only the observed Render sweep supplies measured
+same-color surface changes. Older Render sets lack a process key and that
+sweep. None of these comparisons fills a missing Foundry capture or proves
+that separate host processes shared a session.
+
 ### Capacity and dispatch boundaries
 
 The same console host supports the following independent one-tick inputs.

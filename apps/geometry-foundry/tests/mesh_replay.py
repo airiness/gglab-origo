@@ -41,17 +41,23 @@ def recipe(scene):
     return recording(scene)
 
 
-def prepare(root):
-    root.mkdir(parents=True)
+def plans():
     rows = []
     for name, scene, mode, capacity in RUNS:
         source = (scene or "vacant") + ".txt"
-        (root / source).write_bytes(recipe(scene))
         options = [mode] if name == "direct" else [mode, "--mesh"]
         if capacity is not None:
             options.append(str(capacity))
         rows.append(dict(name=name, plan="outside" if scene else "empty", recipe=source,
                          options=options))
+    return rows
+
+
+def prepare(root):
+    root.mkdir(parents=True)
+    rows = plans()
+    for entry, (_, scene, _, _) in zip(rows, RUNS):
+        (root / entry["recipe"]).write_bytes(recipe(scene))
     (root / "runs.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="ascii")
 
 
@@ -146,10 +152,9 @@ def verify(folder, row, reader, copies=None, *, legacy_projection=False):
     return report
 
 
-def run(root, reader, origin, work_copy=None, *, legacy_projection=False):
+def collect(root, reader, origin, copies=None, *, legacy_projection=False):
     check(origin.strip(), "empty input origin")
     reports = {}
-    copies = {} if work_copy else None
     for row in RUNS:
         name = row[0]
         try:
@@ -164,7 +169,12 @@ def run(root, reader, origin, work_copy=None, *, legacy_projection=False):
         for name in names:
             expect(reports[name]["files"]["color.rgba"], reports[reference]["files"]["color.rgba"],
                    name+" matching color")
-    report = dict(origin=origin, cases=reports)
+    return dict(origin=origin, cases=reports)
+
+
+def run(root, reader, origin, work_copy=None, *, legacy_projection=False):
+    copies = {} if work_copy else None
+    report = collect(root, reader, origin, copies, legacy_projection=legacy_projection)
     if copies is not None:
         work_copy.mkdir(parents=True)
         for name, files in copies.items():

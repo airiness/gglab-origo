@@ -1,6 +1,7 @@
 """Exercise the deployed shaders and production host on a scripted RHI. No GPU execution."""
 
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -10,7 +11,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_replay import MAPS, RUNS, check, prepare, run, verify as verify_run, workload
+from mesh_replay import MAPS, RUNS, check, decoded_work, prepare, run, verify as verify_run, workload
+from mesh_reader import SCRIPTED, compare, decoded, digest, foundry, scripted_inputs
 from visibility_cases import ALL, CUBES, make_work, raster, scene_views
 from visibility_reference import BLUE
 from check_pressure import execution, floats, positions, schedule, transform
@@ -227,6 +229,106 @@ def clear_controls(root, report):
         verify(good)
 
 
+def reader_controls(root, reader, report):
+    # Reopen the published archive. A fresh reader must not need the host or its test state.
+    check(foundry(root, reader) == report, "relocated input")
+    before = digest(root)
+    copies = {}
+    for name, row in report["cases"].items():
+        if "decodedWorkCopies" in row:
+            data = json.loads((root / name / "replay.json").read_bytes())
+            copies[name] = decoded_work(data["publications"][0]["result"])
+
+    directory = root / "decoded"
+    source = directory / "source.json"
+
+    def verify():
+        decoded(root, report, copies, False)
+        scripted_inputs(root, report, copies)
+
+    def corrupt(changes, field):
+        originals = {p: p.read_bytes() if p.exists() else None for p in changes}
+        try:
+            for path, value in changes.items():
+                path.write_bytes(value)
+            # Recompute the pin, then exercise the semantic reader independently.
+            check(digest(root) != before, "input digest missed "+field)
+            try:
+                verify()
+            except ValueError as error:
+                check(field in str(error), f"{field} rejected elsewhere: {error}")
+            else:
+                raise AssertionError("accepted "+field)
+        finally:
+            for path, original in originals.items():
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
+        check(digest(root) == before, "reader recovery")
+        verify()
+
+    def swap(data, stride):
+        return data[stride:2*stride] + data[:stride] + data[2*stride:]
+
+    items = copies["cut"]["items.bin"]
+    swapped = swap(items, struct.calcsize("<4I"))
+    bad = deepcopy(report)
+    bad["cases"]["cut"]["decodedWorkCopies"]["items.bin"] = hashlib.sha256(swapped).hexdigest()
+    corrupt({directory / "cut/items.bin": swapped, source: json.dumps(bad).encode()}, "cut decoded items.bin")
+    corrupt({directory / "statistics/items.bin": items}, "inventory")
+    corrupt({directory / "zero/bucket.bin": copies["full"]["bucket.bin"]}, "zero decoded bucket")
+    for key, value in (("run", report["cases"]["restore"]["run"]), ("graph", [0, 0]),
+                       ("argumentEvidence", "projection-only"), ("actualGroups", MAPS)):
+        bad = deepcopy(report)
+        bad["cases"]["full"][key] = value
+        corrupt({source: json.dumps(bad).encode()}, "full."+key)
+
+    inputs = root / "inputs"
+    # Direct starts with A, the truncated Mesh case starts with B. Neither
+    # allows exchanging consumers while retaining the original compact list.
+    for name in ("direct", "cut"):
+        path = inputs / name / "5"
+        corrupt({path: swap(path.read_bytes(), struct.calcsize("<24I"))}, name+" scripted checks")
+    fixed, counts, flags, records = (inputs / "cut" / i for i in ("0", "2", "4", "5"))
+    for path, key in ((fixed, "fixed"), (counts, "counts"), (flags, "diagnostics"), (records, "checks")):
+        corrupt({path: path.read_bytes()[:-1]}, "cut scripted "+key)
+    corrupt({counts: flags.read_bytes(), flags: counts.read_bytes()}, "cut scripted counts")
+    corrupt({inputs / "zero/0": (inputs / "culled/0").read_bytes()}, "zero scripted fixed")
+    corrupt({inputs / "statistics/2": counts.read_bytes()}, "statistics scripted diagnostics")
+    corrupt({inputs / "plain/1": counts.read_bytes()}, "plain scripted readbacks")
+    tail = inputs / "culled/5"
+    corrupt({tail: tail.read_bytes()[:-1] + b"\x01"}, "culled scripted checks")
+
+
+def comparison_controls(root, report):
+    # A synthetic second reservation order exercises the comparison policy without
+    # importing a Render test tree or requiring a device archive.
+    for name, relation in (("full", "reordered"), ("cut", "different-retained-sections")):
+        row = report["cases"][name]
+        capacity = row["receipt"]["capacity"]
+        work = make_work(CUBES, [1, 0] if name == "full" else [0, 1], capacity)
+        other = dict(receipt=dict(indirect=1), consumption=dict(
+            bucket=work["bucket"], logicalPrefix=work["items"], header=[work["count"], 0, 1, 0]))
+        image = (root / name / "color.rgba").read_bytes()
+        lease = raster(scene_views("both")[0], work)[1]
+        expected = relation, row["stablePixels"] if name == "full" else 0
+
+        def verify():
+            check(compare(row, other, "both", image, lease) == expected, "membership policy")
+
+        verify()
+        other["consumption"]["header"][0] += 1
+        try:
+            verify()
+        except ValueError as error:
+            check("Render Q" in str(error), "wrong group rejection")
+        else:
+            raise AssertionError("accepted mismatched group count")
+        other["consumption"]["header"][0] -= 1
+        verify()
+
+
 def exercise(record, shaders, reader, root):
     prepare(root)
     inputs = root / "inputs"
@@ -249,23 +351,11 @@ def exercise(record, shaders, reader, root):
         script(inputs / plan["name"], row)
         invoke(plan, shaders, plan["name"], plan["options"])
     copies = root / "decoded"
-    report = run(root, reader, "scripted TestDevice readbacks from inputs/", copies)
+    report = run(root, reader, SCRIPTED, copies)
     clear_controls(root, report)
-    # Compare to bytes supplied to the backend, including the entire cleared tail.
-    for name, _, mode, capacity in RUNS:
-        files = copies / name
-        if mode == "plain" or name == "direct":
-            check(not files.exists(), "spurious Work copy")
-            continue
-        bucket = 1 if mode == "statistics" else 2 if capacity == 0 else 3
-        check((files / "bucket.bin").read_bytes() == (inputs / name / str(bucket)).read_bytes(),
-              name+" decoded bucket")
-        if mode == "capture":
-            expected = b"" if capacity == 0 else (inputs / name / "1").read_bytes()
-            check((files / "items.bin").read_bytes() == expected, name+" decoded items")
-        else:
-            check(not (files / "items.bin").exists(), "statistics list")
     (root / "checked.json").write_text(json.dumps(report, indent=2), encoding="ascii")
+    reader_controls(root, reader, report)
+    comparison_controls(root, report)
     controls(root)
     plain = plans[1]
     for i, options in enumerate((["plain", "--mesh", "13"], ["plain", "--mesh", "-1"],
