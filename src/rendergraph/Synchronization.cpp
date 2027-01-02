@@ -132,6 +132,8 @@ namespace origo::rendergraph
                 return {{use.stages, Access::ConstantRead}, {}};
             case Usage::StructuredUav:
                 return {{use.stages, Access::ShaderReadWrite}, {}};
+            case Usage::IndirectArgument:
+                return {{Stage::DrawIndirect, Access::IndirectArgumentRead}, {}};
             case Usage::HostRead:
                 return {{Stage::Host, Access::HostRead}, {}};
             case Usage::Present:

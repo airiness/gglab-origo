@@ -42,7 +42,8 @@ namespace origo::rhi::test
     {
     public:
         explicit TestDevice(std::optional<BindlessDesc> bindless = {}, bool presentation = false,
-                            uint64_t maxStorageRangeBytes = 64 * 1024);
+                            uint64_t maxStorageRangeBytes = 64 * 1024,
+                            std::optional<MeshShaderLimits> meshShader = {});
         ~TestDevice();
 
         [[nodiscard]] Device& GetDevice();
@@ -65,6 +66,7 @@ namespace origo::rhi::test
         [[nodiscard]] size_t GetPresentAttempts() const;
         void FailNextPipeline();
         [[nodiscard]] const std::vector<DrawArguments>& GetRecordedDraws() const;
+        [[nodiscard]] std::span<const DrawMeshIndirectArguments> GetRecordedMeshDraws() const;
         void FailNextBegin(size_t skip = 0);
         void FailNextEnd();
         void FailNextTimestampRead();

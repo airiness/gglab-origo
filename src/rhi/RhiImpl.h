@@ -10,6 +10,20 @@
 
 namespace origo::rhi::detail
 {
+    // Only append to the native report. Drop incomplete context if formatting fails.
+    template <class Append> void AppendShutdownContext(RhiError& error, Append append) noexcept
+    {
+        const auto original = error.message.size();
+        try
+        {
+            append();
+        }
+        catch (...)
+        {
+            error.message.resize(original);
+        }
+    }
+
     struct BindingBatch;
 
     enum class TimestampState
@@ -154,6 +168,10 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Poll() override;
         [[nodiscard]] std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
                                                                     uint64_t timeoutNs) override;
+        void ConfirmDeviceLoss() noexcept override
+        {
+            owner.LatchFaultKind(RhiErrorKind::DeviceLost);
+        }
         void ReleaseCompletedStorage() override;
         void ReleaseStorageForShutdown();
         // Always calls the native wait, even for a value already seen complete, so that
@@ -162,7 +180,7 @@ namespace origo::rhi
         WaitNative(uint64_t value, uint64_t timeoutNs, const char* context);
         [[nodiscard]] RhiError DescribeTimeout(const char* context) const;
         // Appends the last submitted and confirmed points to a shutdown error.
-        [[nodiscard]] RhiError DescribeCompletion(RhiError error) const;
+        void AppendCompletion(RhiError& error) const;
 
         [[nodiscard]] std::optional<RhiError> BeginBatch();
         void CollectTimestampPages() noexcept;
@@ -185,6 +203,9 @@ namespace origo::rhi
         [[nodiscard]] TextureSubresource GetDepthSubresource() const;
         void RecordDraw(detail::GraphicsPipelineSlot& pipeline, const detail::BindingBatch& batch,
                         const DrawArguments& arguments);
+        void RecordDrawMeshIndirect(detail::GraphicsPipelineSlot& pipeline,
+                                    detail::BufferSlot& buffer, const detail::BindingBatch& batch,
+                                    const DrawMeshIndirectArguments& arguments);
         void RecordDispatch(detail::PipelineSlot& pipeline, const detail::BindingBatch& batch,
                             std::array<uint32_t, 3> groupCount);
         [[nodiscard]] std::optional<RhiError> UseSwapchainImage(detail::TextureSlot& image,
@@ -351,7 +372,7 @@ namespace origo::rhi
         std::vector<Generation> generations;
         std::optional<RhiError> registrationError;
         std::optional<Outstanding> outstanding;
-        bool drained = false;
+        bool needsDrain = true;
         bool retain = false;
     };
 }

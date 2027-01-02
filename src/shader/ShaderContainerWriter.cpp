@@ -3,6 +3,8 @@
 #include "ShaderContainerFormat.h"
 #include "ShaderVersions.h"
 
+#include <origo/core/Fnv1a.h>
+
 #include <algorithm>
 #include <limits>
 
@@ -30,17 +32,21 @@ namespace origo::shader
         {
             return ContainerError::InvalidProvenance;
         }
+        const bool mesh = std::ranges::any_of(entries, [](const ShaderEntry& entry)
+                                              { return entry.key.stage == ShaderStage::Mesh; });
+        const auto version = mesh ? kContainerFormatVersion : wire::kOriginalVersion;
+        const auto stride = wire::EntrySize(version);
         std::vector<std::byte> bytes;
-        if (entries.size() > (bytes.max_size() - wire::kHeaderSize) / wire::kEntrySize)
+        if (entries.size() > (bytes.max_size() - wire::kHeaderSize) / stride)
         {
             return ContainerError::RangeOverflow;
         }
         std::vector<ShaderEntry> ordered(entries.begin(), entries.end());
         std::ranges::sort(ordered, {}, &ShaderEntry::key);
 
-        bytes.resize(wire::kHeaderSize + ordered.size() * wire::kEntrySize);
+        bytes.resize(wire::kHeaderSize + ordered.size() * stride);
         wire::Store(bytes, wire::kMagicOffset, wire::kMagic);
-        wire::Store(bytes, wire::kVersionOffset, kContainerFormatVersion);
+        wire::Store(bytes, wire::kVersionOffset, version);
         wire::Store(bytes, wire::kProgramIdOffset, identity.programId);
         wire::Store(bytes, wire::kLayoutSignatureOffset, identity.layoutSignature);
         wire::Store(bytes, wire::kCompilerOptionsHashOffset, provenance.compilerOptionsHash);
@@ -71,8 +77,22 @@ namespace origo::shader
             {
                 return ContainerError::RangeOverflow;
             }
-            auto record = std::span(bytes).subspan(wire::kHeaderSize + i * wire::kEntrySize,
-                                                   wire::kEntrySize);
+            auto record = std::span(bytes).subspan(wire::kHeaderSize + i * stride, stride);
+            if (mesh)
+            {
+                wire::Store(record, wire::kMaxVerticesOffset, entry.maxOutputVertices);
+                wire::Store(record, wire::kMaxPrimitivesOffset, entry.maxOutputPrimitives);
+                wire::Store(record, wire::kPassBytesOffset, entry.passSizeBytes);
+                wire::Store(record, wire::kPushBytesOffset, entry.pushSizeBytes);
+            }
+            else if (entry.maxOutputVertices || entry.maxOutputPrimitives)
+            {
+                return ContainerError::InvalidMeshOutput;
+            }
+            else if (entry.passSizeBytes || entry.pushSizeBytes)
+            {
+                return ContainerError::InvalidBindingLayout;
+            }
             wire::Store(record, wire::kProfileOffset,
                         static_cast<std::uint32_t>(entry.key.profile));
             wire::Store(record, wire::kBindingOffset,
@@ -95,7 +115,22 @@ namespace origo::shader
             bytes.resize(nameEnd + padding);
             bytes.insert(bytes.end(), entry.bytecode.begin(), entry.bytecode.end());
         }
+        const auto payloadEnd = bytes.size();
+        if (mesh)
+        {
+            if (sizeof(std::uint64_t) > bytes.max_size() - payloadEnd)
+            {
+                return ContainerError::RangeOverflow;
+            }
+            bytes.resize(payloadEnd + sizeof(std::uint64_t));
+        }
         wire::Store(bytes, wire::kSizeOffset, static_cast<std::uint64_t>(bytes.size()));
+        if (mesh)
+        {
+            auto hash = core::kFnv1aOffsetBasis;
+            core::AppendFnv1aBytes(hash, std::span(bytes).first(payloadEnd));
+            wire::Store(bytes, payloadEnd, hash);
+        }
         const auto validated = ShaderContainer::Open(bytes);
         if (const auto* error = std::get_if<ContainerError>(&validated))
         {

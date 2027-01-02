@@ -4,6 +4,9 @@
 
 #include <origo/rhi/RhiError.h>
 #include <origo/viewer/Run.h>
+#if ORIGO_HUB_FOUNDRY
+#include <origo/geometry-foundry/Run.h>
+#endif
 
 #include <format>
 #include <stdexcept>
@@ -31,7 +34,9 @@ namespace origo::hub
 
     const char* ApplicationName(Choice choice)
     {
-        return IsConsole(choice) ? "Console" : "Viewer";
+        return choice == Choice::Storm ? "Geometry Foundry"
+               : IsConsole(choice)     ? "Console"
+                                       : "Viewer";
     }
 
     bool IsShot(Choice choice)
@@ -40,10 +45,17 @@ namespace origo::hub
                choice == Choice::ReverseEdited;
     }
 
+    bool UsesCourtyard(Choice choice)
+    {
+        return choice == Choice::Courtyard || IsShot(choice);
+    }
+
     const char* Title(Choice choice)
     {
         switch (choice)
         {
+        case Choice::Storm:
+            return "Geometry Storm";
         case Choice::Courtyard:
             return "Courtyard";
         case Choice::Overview:
@@ -86,6 +98,12 @@ namespace origo::hub
         }
         switch (request.choice)
         {
+        case Choice::Storm:
+            if (background || request.diagnostics)
+            {
+                args.emplace_back("--window-diagnostics");
+            }
+            return command;
         case Choice::Courtyard:
             args.emplace_back("--courtyard");
             if (request.animationTime)
@@ -111,6 +129,10 @@ namespace origo::hub
             args.insert(args.end(), {"--console", ConsoleMode(request.choice)});
             return command;
         }
+        if (request.mesh)
+        {
+            args.insert(args.end(), {"--scene-producer", "mesh"});
+        }
         if (request.work != WorkMode::None)
         {
             args.emplace_back("--geometry-work");
@@ -126,6 +148,14 @@ namespace origo::hub
 
     std::string Command::Error() const
     {
+        if (request.mesh && !UsesCourtyard(request.choice))
+        {
+            return "Mesh requires a courtyard scene";
+        }
+        if (request.choice == Choice::Storm)
+        {
+            return ORIGO_HUB_FOUNDRY ? "" : "Geometry Foundry is unavailable in this build";
+        }
         if (IsConsole(request.choice))
         {
             return Available(request.backend) ? "" : "Console backend unavailable";
@@ -155,12 +185,24 @@ namespace origo::hub
 
     app::RunResult Command::Run(const QuitQuery& consumeQuit) const
     {
+        if (request.mesh && !UsesCourtyard(request.choice))
+        {
+            throw std::logic_error(Error());
+        }
         if (IsConsole(request.choice))
         {
             return RunConsole(request, consumeQuit);
         }
         const auto argv = Pointers(arguments);
         const int argc = static_cast<int>(argv.size());
+        if (request.choice == Choice::Storm)
+        {
+#if ORIGO_HUB_FOUNDRY
+            return foundry::Run(argc, argv.data());
+#else
+            throw std::logic_error(Error());
+#endif
+        }
         return viewer::Run(argc, argv.data(), app::RunMode::WindowOnly);
     }
 

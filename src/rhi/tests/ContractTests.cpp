@@ -435,16 +435,11 @@ int main(int argc, char** argv)
         if (origo::rhi::tests::RunResourceContract(name) ||
             origo::rhi::tests::RunBindlessContract(name) ||
             origo::rhi::tests::RunPipelineContract(name) ||
-            origo::rhi::tests::RunCommandRecordingContract(name))
+            origo::rhi::tests::RunCommandRecordingContract(name) ||
+            origo::rhi::tests::RunWindowContract(name))
         {
             return 0;
         }
-#if ORIGO_PLATFORM(WINDOWS)
-        if (origo::rhi::tests::RunWindowContract(name))
-        {
-            return 0;
-        }
-#endif
         throw std::runtime_error("unknown contract test: " + std::string(name));
     }
     catch (const std::exception& error)

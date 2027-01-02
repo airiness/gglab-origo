@@ -16,7 +16,7 @@ namespace
 
     using Pass = std::optional<rg::PassIndex>;
     std::string ReadPanel(const std::optional<GraphInspection>& submission, Pass focus = {},
-                          Pass* clicked = nullptr)
+                          Pass* clicked = nullptr, const char* window = "Inspector test")
     {
         std::string text;
         auto& platform = ImGui::GetPlatformIO();
@@ -26,7 +26,7 @@ namespace
         ImGui::NewFrame();
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize({524, 320});
-        ImGui::Begin("Inspector test", nullptr, ImGuiWindowFlags_NoTitleBar);
+        ImGui::Begin(window, nullptr, ImGuiWindowFlags_NoTitleBar);
         ImGui::LogToClipboard();
         const auto result = tools::DrawGraphInspector(submission, focus, focus.has_value());
         if (clicked)
@@ -42,6 +42,50 @@ namespace
             throw std::runtime_error("inspector did not generate draw data");
         }
         return text;
+    }
+
+    void CheckRecordedCommands()
+    {
+        rg::GraphSnapshot graph;
+        graph.passes.push_back({.name = "Generate", .kind = rg::PassKind::Compute});
+        graph.passes.push_back({.name = "Render", .kind = rg::PassKind::Graphics});
+        rg::GraphRunRecord run;
+        run.passes = {0, 1};
+        run.commands.push_back({0, "Build", std::array<uint32_t, 3>{2, 3, 4}, {0, 1}});
+        run.commands.push_back({1, "Background", origo::rhi::DrawArguments{1, 3, 2, 4}, {0}});
+        // Keep the parameter token distinct from its position in the command's access list.
+        run.commands.push_back(
+            {1,
+             "Consume",
+             rg::RecordedMeshDraw{3, {20, sizeof(origo::rhi::MeshIndirectRecord)}},
+             {0, 3, 1, 2}});
+        const GraphInspection item{"Case", "Mixed", {}, graph, &run};
+        const auto check = [&](Pass focus, const char* window, bool inputs)
+        {
+            const auto panel = ReadPanel(item, focus, nullptr, window);
+            const auto has = [&](const char* text)
+            { return panel.find(text) != std::string::npos; };
+            if ((!focus && !has("Dispatch Build   2 x 3 x 4")) ||
+                !has("Draw Background   vertices 1+3   instances 2+4") ||
+                !has("DrawMeshIndirect Consume   arguments #3   bytes 20+12") ||
+                !has("Accesses: #0 #3 #1 #2") ||
+                has("Command 2   program 42   variant 7") != inputs ||
+                has("List = access #2   bytes 0+192") != inputs)
+            {
+                throw std::runtime_error("wrong recorded command display: " + panel);
+            }
+        };
+        check({}, "Default commands", false);
+        check(1, "Selected commands", false);
+        run.inputStatus = rg::ShaderInputStatus::Available;
+        run.shaderInputs.push_back(
+            {2,
+             42,
+             7,
+             {{"List",
+               rg::RecordedView{2, origo::rhi::DescriptorKind::RawBufferSrv, {0, 192}, 0}}}});
+        check({}, "Default inputs", true);
+        check(1, "Selected inputs", true);
     }
 }
 
@@ -134,6 +178,7 @@ try
     {
         throw std::runtime_error("capture transitions or host visibility lost: " + capture);
     }
+    CheckRecordedCommands();
     return 0;
 }
 catch (const std::exception& error)

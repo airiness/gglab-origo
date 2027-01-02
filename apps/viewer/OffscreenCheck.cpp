@@ -8,10 +8,10 @@
 #include "ProfileExport.h"
 #include "ViewerProfile.h"
 #endif
-#include "OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
 #include <origo/core/Fnv1a.h>
 #include <origo/core/Require.h>
@@ -1074,6 +1074,8 @@ namespace origo::viewer
             uint64_t lastOutputPoint = 0;
             uint64_t draws = 0;
             uint64_t triangles = 0;
+            std::optional<render::SceneMeshReceipt> mesh;
+            uint64_t indirectDrawsTotal = 0;
             uint64_t tableBytes = 0;
             uint32_t composites = 0;
             uint32_t observations = 0;
@@ -1083,6 +1085,20 @@ namespace origo::viewer
             int64_t completedNs = 0;
             int64_t collectedNs = 0;
         };
+
+        void CheckShotProducer(const render::SceneViewRequest& request,
+                               const render::SceneViewReceipt& frame)
+        {
+            CheckSceneProducer(request, frame);
+            // Each fixed shot has all courtyard sections as candidates, before culling.
+            if (frame.mesh)
+            {
+                const auto& mesh = *frame.mesh;
+                core::Require(mesh.indirectDraws == (mesh.capacity ? 1u : 0u) &&
+                                  mesh.mayTruncate == (mesh.capacity < kCourtyardMapCapacity),
+                              "Invalid fixed-shot Mesh receipt");
+            }
+        }
 
         BatchResult RunBatch(rhi::Device& device, render::SceneSession& session,
                              const render::SceneViewRequest& request, WorkHistory& history,
@@ -1198,6 +1214,7 @@ namespace origo::viewer
                 }
 #endif
                 auto* work = history.Track(frame, request.view, request.geometryWork);
+                CheckShotProducer(request, frame);
                 const auto& receipt = frame.publication;
                 if (!i)
                 {
@@ -1243,6 +1260,11 @@ namespace origo::viewer
                 result.lastOutputPoint = point.GetValue();
                 result.draws += frame.raster.draws;
                 result.triangles += frame.raster.triangles;
+                if (frame.mesh)
+                {
+                    result.mesh = frame.mesh;
+                    result.indirectDrawsTotal += frame.mesh->indirectDraws;
+                }
                 result.tableBytes += receipt.uploadBytes;
                 ++result.composites;
             }
@@ -1364,13 +1386,16 @@ namespace origo::viewer
 
     void CaptureCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                           CourtyardShot shot, const std::filesystem::path& image,
-                          const WorkOptions& options, DetailedExport* detailed,
-                          OffscreenReceipts* receipts)
+                          const SceneSelection& selection, const WorkOptions& options,
+                          DetailedExport* detailed, OffscreenReceipts* receipts)
     {
         const auto time = GetShotTime(shot);
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
-        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(kCourtyardShotExtent);
-        view.directionalLight = kCourtyardLight;
+        auto request =
+            selection.MakeRequest(scene, OrbitCamera::ForCourtyardShot(shot), kCourtyardShotExtent);
+        request.includeGraphDiagnostics = true;
+        request.geometryWork = options.request;
+        const auto& view = request.view;
         std::vector<std::byte> reference;
         auto& queue = device.GetGraphicsQueue();
         WorkHistory history(queue, true, CheckCourtyardWork, detailed);
@@ -1381,12 +1406,10 @@ namespace origo::viewer
                 uint64_t revision = 0;
                 for (const bool repeat : {false, true})
                 {
-                    auto frame = SubmitOffscreenView(session, queue,
-                                                     {.view = view,
-                                                      .includeGraphDiagnostics = true,
-                                                      .geometryWork = options.request},
-                                                     &history, receipts, repeat ? 2 : 1);
+                    auto frame = SubmitOffscreenView(session, queue, request, &history, receipts,
+                                                     repeat ? 2 : 1);
                     auto* work = history.Track(frame, view, options.request);
+                    CheckShotProducer(request, frame);
                     const auto& receipt = frame.publication;
                     const auto* diagnostics =
                         std::get_if<std::shared_ptr<const render::SceneGraphDiagnostics>>(
@@ -1451,10 +1474,10 @@ namespace origo::viewer
                         {"geometrySectionBytes", frame.raster.geometrySectionBytes},
                         {"geometryPaddingBytes", frame.raster.geometryPaddingBytes},
                         {"geometryClearDispatches", frame.raster.geometryClearDispatches},
-                        {"draws", frame.raster.draws},
-                        {"triangles", frame.raster.triangles},
                         {"sceneGraph", DescribeGraph((*diagnostics)->graph, (*diagnostics)->run)},
                         {"outputGraph", std::move(capture.graph)}};
+                    record.update(
+                        DescribeDrawing(frame.raster.draws, frame.raster.triangles, frame.mesh));
                     record.update(DescribeView(view));
                     Emit(record);
                 }
@@ -1482,15 +1505,15 @@ namespace origo::viewer
 
     void BenchmarkCourtyard(rhi::Device& device, const render::SceneShaderArtifacts& shaders,
                             CourtyardShot shot, const BenchmarkOptions& benchmark,
-                            const WorkOptions& options,
+                            const SceneSelection& selection, const WorkOptions& options,
                             [[maybe_unused]] const nlohmann::json& deviceInfo,
                             OffscreenReceipts* receipts)
     {
         auto scene = ViewerScene::CreateCourtyardForShot(shot);
         const auto extent = benchmark.extent;
-        auto view = OrbitCamera::ForCourtyardShot(shot).GetView(extent);
-        view.directionalLight = kCourtyardLight;
-        const render::SceneViewRequest request{.view = view, .geometryWork = options.request};
+        auto request = selection.MakeRequest(scene, OrbitCamera::ForCourtyardShot(shot), extent);
+        request.geometryWork = options.request;
+        const auto& view = request.view;
         const rhi::TextureDesc desc{extent.width, extent.height, rhi::TextureFormat::Rgba8Unorm,
                                     rhi::TextureUsage::ColorAttachment, "Offscreen output"};
         OutputSlot slots[]{{Take(device.CreateTexture(desc))}, {Take(device.CreateTexture(desc))}};
@@ -1561,6 +1584,11 @@ namespace origo::viewer
             },
             budget, &history, &run);
         auto record = DescribeView(view);
+        record.update(DescribeDrawing(batch.draws, batch.triangles, batch.mesh));
+        if (batch.mesh)
+        {
+            record["indirectDrawsTotal"] = batch.indirectDrawsTotal;
+        }
         record.update(
             {{"event", "courtyard-benchmark"},
              {"schemaVersion", 1},
@@ -1583,8 +1611,6 @@ namespace origo::viewer
              {"lastSequence", batch.lastSequence},
              {"firstScenePoint", batch.firstScenePoint},
              {"lastOutputPoint", batch.lastOutputPoint},
-             {"draws", batch.draws},
-             {"triangles", batch.triangles},
              {"tableBytes", batch.tableBytes},
              {"composites", batch.composites},
              {"observations", batch.observations},

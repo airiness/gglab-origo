@@ -1,0 +1,42 @@
+#pragma once
+
+#include "GeometryAccess.slangh"
+
+// Check the physical capacity independently of the GPU-provided prefix.
+bool LoadMeshSection(SceneAbi::SceneViewConstants view, uint items, uint bucket, uint capacity,
+                     uint workIndex, ByteAddressBuffer storage, out SceneAbi::WorkItem item,
+                     out SceneAbi::InstanceRecord instance, out ResolvedGeometry geometry,
+                     out uint2 section)
+{
+    item = (SceneAbi::WorkItem)0;
+    instance = (SceneAbi::InstanceRecord)0;
+    geometry = (ResolvedGeometry)0;
+    section = uint2(0);
+    let prefix = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkBucket>(bucket)[0];
+    if (prefix.requestedCount > view.scene.materialMapCapacity ||
+        prefix.effectiveCount != min(prefix.requestedCount, capacity) ||
+        workIndex >= prefix.effectiveCount)
+    {
+        return false;
+    }
+    item = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::WorkItem>(items)[workIndex];
+    let scene = view.scene;
+    if (item.instanceSlot >= scene.instanceCapacity || item.instanceGeneration == 0 ||
+        item.geometryGeneration == 0)
+    {
+        return false;
+    }
+    instance = OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::InstanceRecord>(
+        scene.instances)[item.instanceSlot];
+    if (instance.generation != item.instanceGeneration ||
+        (instance.flags & SceneAbi::kRasterEnabled) == 0 ||
+        instance.geometryGeneration != item.geometryGeneration)
+    {
+        return false;
+    }
+    if (!ResolveGeometry(scene, instance, storage, view.geometryStorageBytes, geometry))
+    {
+        return false;
+    }
+    return LoadSection(storage, geometry, item.sectionIndex, section);
+}

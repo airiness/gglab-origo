@@ -2,6 +2,37 @@
   "namespace": "SceneTestShaders",
   "programs": [
     {
+      "name": "ProbeLinearColor",
+      "source": "ProbeLinearColor.slang",
+      "binding": "bindless",
+      "entryPoints": ["fullscreen", "readColor"],
+      "sharedHeaders": ["MeshProbeLayout.h"]
+    },
+    {
+      "name": "ProbeMeshArguments",
+      "source": "ProbeMeshArguments.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["uint"],
+      "sharedHeaders": ["MeshProbeLayout.h"]
+    },
+    {
+      "name": "MeshGroupMarkers",
+      "source": "MeshGroupMarkers.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::WorkItem", "SceneAbi::WorkBucket", "SceneAbi::MeshGroup", "SceneAbi::MeshDrawHeader"
+      ],
+      "entryPoints": ["emitMarkers", "writeMarker"],
+      "sharedHeaders": ["MeshProbeLayout.h"]
+    },
+    {
+      "name": "ProbeMeshBytes",
+      "source": "ProbeMeshBytes.slang",
+      "binding": "bindless",
+      "entryPoints": ["emitProbe", "writeBytes"],
+      "sharedHeaders": ["MeshProbeLayout.h"]
+    },
+    {
       "name": "ClearFixedWork",
       "source": "ClearFixedWork.slang",
       "binding": "bindless",

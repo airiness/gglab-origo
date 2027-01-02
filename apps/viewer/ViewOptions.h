@@ -1,6 +1,7 @@
 #pragma once
 
-#include "CourtyardShot.h"
+#include <origo/viewer/CourtyardShot.h>
+#include "SceneSelection.h"
 #include "ViewerWork.h"
 
 #if ORIGO_VIEWER_WINDOW
@@ -30,6 +31,7 @@ namespace origo::viewer
         uint64_t captureWorkOnce = 0;
 #endif
         bool courtyard = true;
+        SceneSelection selection;
         std::optional<double> animationTime;
         std::optional<CourtyardShot> shot;
         WorkOptions work;

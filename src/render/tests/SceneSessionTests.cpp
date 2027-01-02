@@ -316,6 +316,17 @@ namespace
             }
             else
             {
+                const auto pipeline = test::MakeColorPipeline(device);
+                auto processed = view;
+                processed.colorPass = pipeline.GetHandle();
+                const auto refused = session->SubmitView({.view = processed});
+                const auto& failure = std::get<SceneSessionError>(refused);
+                const auto& extra = std::get<SceneDescriptorCapacityError>(failure.cause);
+                core::Require(
+                    failure.kind == SceneSessionErrorKind::InvalidWork &&
+                        extra.required == required + 1 && extra.capacity == capacity &&
+                        !session->GetState().sequence && !backend.GetBeginAttempts(),
+                    "Color processing must reserve one extra sampled view before recording");
                 {
                     auto buffer = Take(device.CreateBuffer(
                         {16, rhi::MemoryUsage::GpuOnly, rhi::BufferUsage::ShaderRead}));
@@ -561,7 +572,7 @@ namespace
         }
     }
 
-    void CheckViewSettlement(const SceneShaderArtifacts& shaders)
+    void CheckViewSettlement(const SceneShaderArtifacts& shaders, bool processColor)
     {
         namespace rg = rendergraph;
         rhi::test::TestDevice testDevice(rhi::BindlessDesc{128, 8});
@@ -575,7 +586,26 @@ namespace
         const auto mesh = Take(scene.CreateGeometry(desc, {vertices, indices}));
         const auto instance = Take(scene.CreateInstance({mesh}));
         auto session = Take(SceneSession::Create(device, scene, shaders, 1024));
-        const SceneViewDesc view{.extent = {16, 16}};
+        SceneViewDesc view{.extent = {16, 16}};
+        auto empty = view;
+        empty.extent.width = 0;
+        core::Require(
+            std::holds_alternative<SceneSessionError>(session->SubmitView({.view = empty})) &&
+                !session->GetState().sequence && !testDevice.GetBeginAttempts(),
+            "Empty view must fail before recording");
+        rhi::OwnedGraphicsPipeline pipeline;
+        if (processColor)
+        {
+            view.colorPass = rhi::GraphicsPipelineHandle{};
+            const auto refused = session->SubmitView({.view = view});
+            const auto& failure = std::get<SceneSessionError>(refused);
+            core::Require(failure.kind == SceneSessionErrorKind::InvalidWork &&
+                              std::get<SceneError>(failure.cause).field == "colorPass" &&
+                              !session->GetState().sequence && !testDevice.GetBeginAttempts(),
+                          "A missing application pipeline must not fall back to direct output");
+            pipeline = test::MakeColorPipeline(device);
+            view.colorPass = pipeline.GetHandle();
+        }
 
         testDevice.FailNextEnd();
         const auto unrecorded = session->SubmitView({.view = view});
@@ -592,7 +622,33 @@ namespace
                           testDevice.GetLastSubmittedValue() == 0,
                       "Rejected submission published a view");
 
-        std::optional first{Take(session->SubmitView({.view = view}))};
+        if (processColor)
+        {
+            CancelControl pending;
+            testDevice.RejectNextSubmit();
+            const auto deferred = session->SubmitView({.view = view});
+            core::Require(std::get<SceneSessionError>(deferred).kind ==
+                                  SceneSessionErrorKind::CancellationPending &&
+                              pending.attempts == 1 && !session->GetState().sequence,
+                          "Declined color work must wait for cancellation");
+            pending.allow = true;
+            core::Require(!session->Poll().settlement.cancellationPending &&
+                              pending.attempts == 2 && !session->GetState().publishedRevision,
+                          "A confirmed cancellation must not publish the view");
+        }
+        std::optional first{
+            Take(session->SubmitView({.view = view, .includeGraphDiagnostics = processColor}))};
+        if (processColor)
+        {
+            const auto& snapshot = *std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+                first->publication.graphDiagnostics);
+            const auto draws = std::ranges::count_if(
+                snapshot.run.commands, [](const auto& command)
+                { return std::holds_alternative<rhi::DrawArguments>(command.arguments); });
+            core::Require(
+                first->publication.sequence == 1 && draws == 2 && first->raster.draws == 1,
+                "Rebuilding the frozen input must produce one geometry and one color draw");
+        }
         core::Require(first->raster.geometryUploads == 1,
                       "Retry did not upload the uncommitted mesh");
         const auto colorRevision = first->color.GetContentRevision();
@@ -600,10 +656,16 @@ namespace
         core::Require(!scene.SetInstanceGeometry(instance, replacement) &&
                           !scene.DestroyGeometry(mesh),
                       "Could not retire a mesh while its first view was pending");
-        std::optional second{Take(session->SubmitView({.view = view}))};
+        auto next = view;
+        if (processColor)
+        {
+            next.extent = {12, 12};
+        }
+        std::optional second{Take(session->SubmitView({.view = next}))};
         core::Require(second->raster.geometryUploads == 1, "Replacement geometry was not uploaded");
 
-        const rhi::TextureDesc outputDesc{16, 16, rhi::TextureFormat::Rgba8Unorm,
+        const rhi::TextureDesc outputDesc{processColor ? 24u : 16u, 16,
+                                          rhi::TextureFormat::Rgba8Unorm,
                                           rhi::TextureUsage::ColorAttachment};
         const auto target = Take(device.CreateTexture(outputDesc));
         rg::ImportedResource targetState(target.GetHandle());
@@ -613,8 +675,41 @@ namespace
                                                  targetState.GetSnapshot());
         std::vector imports{rg::ImportBinding{version.GetResourceIndex(), targetState}};
         std::vector<rg::PassCallback> callbacks;
-        const auto composite = Take(session->AddCompositePass(
-            graph, imports, callbacks, first->color, {version, view.extent, outputDesc.format}));
+        SceneOutputTarget request{version, rhi::GetMipExtent(outputDesc, 0), outputDesc.format};
+        const auto append = [&](SceneOutputTarget targetInfo)
+        { return session->AddCompositePass(graph, imports, callbacks, first->color, targetInfo); };
+        if (processColor)
+        {
+            const auto reject = [&](SceneOutputTarget invalid)
+            {
+                const auto result = append(invalid);
+                core::Require(std::holds_alternative<SceneSessionError>(result) &&
+                                  imports.size() == 1 && callbacks.empty() &&
+                                  first->color.GetContentRevision() == colorRevision,
+                              "Invalid composition consumed the lease or changed the graph");
+            };
+            reject(request);
+            request.fitSource = view.extent;
+            auto wrong = request;
+            wrong.fitSource = next.extent;
+            reject(wrong);
+            wrong = request;
+            wrong.extent.width = 15;
+            reject(wrong);
+            wrong = request;
+            wrong.extent.height = 0;
+            reject(wrong);
+            wrong = request;
+            wrong.format = rhi::TextureFormat::Rgba8Srgb;
+            reject(wrong);
+            wrong = request;
+            wrong.encoding = static_cast<SceneOutputEncoding>(99);
+            reject(wrong);
+        }
+        const auto composite = Take(append(request));
+        core::Require(std::holds_alternative<SceneSessionError>(append(request)) &&
+                          callbacks.size() == 1 && imports.size() == 2,
+                      "A staged color must not enter the graph twice");
         const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
         std::ranges::reverse(imports);
         const auto& source = composite.sceneColor;
@@ -1143,7 +1238,8 @@ try
         else if (test == "view-settlement")
         {
             CheckViewCounts(raster);
-            CheckViewSettlement(raster);
+            CheckViewSettlement(raster, false);
+            CheckViewSettlement(raster, true);
         }
         else
         {

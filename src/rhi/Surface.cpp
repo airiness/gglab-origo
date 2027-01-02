@@ -14,16 +14,9 @@ namespace origo::rhi
     Surface::Surface(Surface&&) noexcept = default;
     Surface::~Surface() = default;
 
-    std::variant<Surface, RhiError> Surface::Create(Instance& instance, Win32WindowHandle window)
+    Surface InstanceAssembly::AssembleSurface(Instance& instance,
+                                              std::unique_ptr<detail::SurfaceBackend> backend)
     {
-        auto& owner = *instance.m_Impl;
-        owner.CheckThread();
-        auto result = owner.backend->CreateSurface(window);
-        if (auto* error = std::get_if<RhiError>(&result))
-        {
-            return std::move(*error);
-        }
-        return Surface(std::make_unique<Impl>(
-            owner, std::get<std::unique_ptr<detail::SurfaceBackend>>(std::move(result))));
+        return Surface(std::make_unique<Surface::Impl>(*instance.m_Impl, std::move(backend)));
     }
 }

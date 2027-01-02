@@ -12,7 +12,7 @@
 #include <origo/rendergraph/Execution.h>
 #include <origo/rhi/Device.h>
 #include <origo/rhi/Instance.h>
-#include <origo/rhi/Surface.h>
+#include <origo/rhi/win32/Surface.h>
 #include <origo/rhi/RhiError.h>
 #include <origo/rhi/test/ResultTestSupport.h>
 #include <origo/shader/ShaderContainer.h>
@@ -1317,7 +1317,7 @@ namespace
                                                 module, nullptr)};
         core::Require(window.handle != nullptr, "could not create the graph test window");
         ShowWindow(window.handle, SW_SHOWNOACTIVATE);
-        auto surface = Take(rhi::Surface::Create(instance, {window.handle, module}));
+        auto surface = Take(rhi::win32::CreateSurface(instance, {window.handle, module}));
         const rhi::BindlessDesc bindings{8, 4};
         auto selection = rhi::SelectAdapters(
             Take(instance.EnumerateAdapters({.surface = &surface, .bindless = bindings})),

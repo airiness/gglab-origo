@@ -6,6 +6,7 @@
 
 #include <deque>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace origo::rhi::detail
@@ -239,10 +240,29 @@ namespace origo::rhi::detail
             return handle.m_Generation == slot.generation ? &slot : nullptr;
         }
 
+        static void Clear(Slot& slot)
+        {
+            if constexpr (std::is_same_v<Slot, TextureSlot>)
+            {
+                // Swapchain images have no owned metadata. Drop the borrow in place:
+                // even an empty replacement string can allocate during lost-device
+                // teardown. Publish overwrites the description before the next use.
+                if (slot.swapchainImage)
+                {
+                    slot.backend.reset();
+                    static_cast<ResourceUse&>(slot) = {};
+                    slot.pendingLayout.reset();
+                    slot.swapchainImage = false;
+                    return;
+                }
+            }
+            slot = {};
+        }
+
         void Recycle(uint32_t index, uint64_t generation)
         {
             auto& slot = At(index);
-            slot = {};
+            Clear(slot);
             slot.generation = generation;
             slot.next = m_Free;
             m_Free = index;
@@ -253,7 +273,7 @@ namespace origo::rhi::detail
             auto& slot = At(index);
             if (slot.generation == std::numeric_limits<uint64_t>::max())
             {
-                slot = {};
+                Clear(slot);
                 slot.state = ResourceState::Exhausted;
             }
             else
@@ -273,7 +293,8 @@ namespace origo::rhi::detail
     struct DeviceResources
     {
         DeviceResources(Device::Impl& owner, uint64_t id)
-            : owner(owner), textures(id), buffers(id), graphicsPipelines(id), computePipelines(id)
+            : owner(owner), textures(id), buffers(id), graphicsPipelines(id), meshPipelines(id),
+              computePipelines(id)
         {
         }
 
@@ -281,6 +302,7 @@ namespace origo::rhi::detail
         void Release(TextureHandle handle) noexcept;
         void Release(BufferHandle handle) noexcept;
         void Release(GraphicsPipelineHandle handle) noexcept;
+        void Release(MeshPipelineHandle handle) noexcept;
         void Release(ComputePipelineHandle handle) noexcept;
         void CollectPipelines();
         void Unmap(BufferHandle handle) noexcept;
@@ -290,6 +312,7 @@ namespace origo::rhi::detail
         ResourceRegistry<TextureHandle, TextureSlot> textures;
         ResourceRegistry<BufferHandle, BufferSlot> buffers;
         ResourceRegistry<GraphicsPipelineHandle, GraphicsPipelineSlot> graphicsPipelines;
+        ResourceRegistry<MeshPipelineHandle, GraphicsPipelineSlot> meshPipelines;
         ResourceRegistry<ComputePipelineHandle, PipelineSlot> computePipelines;
         uint64_t completed = 0;
         bool lost = false;

@@ -7,8 +7,8 @@ scratch, drawing on our experiments in [GGLab](https://github.com/airiness/graph
 Double-click **Courtyard** in Origo Hub to launch the Viewer, shown here with the
 [Profiler](apps/viewer/README.md#interactive-profiler) open.
 
-[<img src="docs/images/hub.png" width="52%" alt="Origo Hub with Courtyard selected">](docs/images/hub.png)
-[<img src="docs/images/viewer.png" width="45%" alt="Origo Viewer with the Profiler open">](docs/images/viewer.png)
+[<img src="assets/media/hub.png" width="52%" alt="Origo Hub with Courtyard selected">](assets/media/hub.png)
+[<img src="assets/media/viewer.png" width="45%" alt="Origo Viewer with the Profiler open">](assets/media/viewer.png)
 
 ## Roadmap
 
@@ -45,6 +45,7 @@ The launcher uses Visual Studio's bundled CMake and prefers VS 2026.
 |---|---|---|
 | All (default) | `.\open-vs.bat all` | Origo Hub |
 | Viewer | `.\open-vs.bat viewer` | Origo Viewer |
+| Geometry Foundry | `.\open-vs.bat foundry` | [Geometry Storm](apps/geometry-foundry/README.md#geometry-storm) |
 
 ### PowerShell
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <origo/app/WindowSubmission.h>
+#include <origo/devtools/ImGuiRenderer.h>
 #include <origo/render/SceneSession.h>
 #ifndef ORIGO_VIEWER_PROFILING
 #error "Use the Viewer runtime profiling definitions when including private Viewer headers."
@@ -34,6 +35,7 @@ namespace origo::viewer
         std::optional<rendergraph::GraphSnapshot> graph;
         rendergraph::GraphRunRecord run;
         bool presentationFailed = false;
+        rhi::Extent2D sceneExtent{};
 #if ORIGO_VIEWER_PROFILING
         void ReportPresentation(ViewerProfile& profile) const;
 #endif
@@ -55,7 +57,8 @@ namespace origo::viewer
                     devtools::ImGuiRenderer* renderer = nullptr, const ImDrawData* draws = nullptr,
                     WorkOutput* work = nullptr,
                     rendergraph::ExecutionObservation* execution = nullptr,
-                    rendergraph::TimingRequest* timing = nullptr);
+                    rendergraph::TimingRequest* timing = nullptr,
+                    std::optional<rhi::Extent2D> fitSource = {});
         void Settle();
 #if ORIGO_VIEWER_CAPTURE
         void SetCapture(WindowCapture* capture) { m_Capture = capture; }
@@ -82,13 +85,16 @@ namespace origo::viewer
         [[nodiscard]] const auto& GetAcquireStatus() const { return m_AcquireStatus; }
 
     private:
+        void ReleaseSettledInputs() noexcept;
+
         rhi::Swapchain& m_Swapchain;
+        std::optional<render::SceneColor> m_Color;
+        std::optional<devtools::ImGuiBufferLease> m_Vertices;
         app::WindowSubmission m_Submission;
         Report m_Report;
 #if ORIGO_VIEWER_CAPTURE
         WindowCapture* m_Capture = nullptr;
 #endif
-        std::optional<render::SceneColor> m_Color;
         std::shared_ptr<OutputSubmission> m_Last;
         std::optional<uint64_t> m_SceneSequenceWithoutOutput;
         std::optional<rhi::AcquireStatus> m_AcquireStatus;

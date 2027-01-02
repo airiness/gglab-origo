@@ -78,6 +78,10 @@ namespace origo::rhi::detail
             {
                 return resources.graphicsPipelines;
             }
+            else if constexpr (std::is_same_v<Handle, MeshPipelineHandle>)
+            {
+                return resources.meshPipelines;
+            }
             else
             {
                 return resources.computePipelines;

@@ -1432,12 +1432,136 @@ namespace
                   sync.barriers[1].source.access == rhi::Access::CopyRead,
               "pooled subresources inherit their own layouts and access scopes");
     }
+    void TestMeshDependencies()
+    {
+        using Access = rhi::Access;
+        constexpr rhi::BufferRange record{20, sizeof(rhi::MeshIndirectRecord)};
+        constexpr AccessUse mesh{Usage::ShaderResource, Stage::MeshShader};
+        constexpr AccessUse argument{Usage::IndirectArgument};
+        struct Case
+        {
+            bool list = true, args = true;
+            bool oldList = false, oldArgs = false;
+            rhi::BufferRange items{0, 16};
+            rhi::BufferRange bytes{20, sizeof(rhi::MeshIndirectRecord)};
+            bool indirect = true;
+            PassKind kind = PassKind::Graphics;
+            Stage stage = Stage::None;
+        };
+        const auto build = [](Case test)
+        {
+            Graph graph;
+            const auto list = graph.CreateBuffer("List", Buffer());
+            auto spec = Buffer();
+            if (test.indirect)
+            {
+                spec.usage = spec.usage | rhi::BufferUsage::IndirectArgument;
+            }
+            const auto args = graph.CreateBuffer("Args", spec);
+            const auto compute = graph.AddPass("Generate", PassKind::Compute);
+            const auto work = graph.Write(compute, list, kUav, kFirstPart, kFull);
+            const auto words = graph.Write(compute, args, kUav, kWholeBuffer, kFull);
+            const auto consume = graph.AddPass("Consume", test.kind);
+            if (test.list)
+            {
+                static_cast<void>(graph.Read(consume, test.oldList ? list : work.version,
+                                             AccessUse{Usage::ShaderResource, Stage::MeshShader},
+                                             test.items));
+            }
+            if (test.args)
+            {
+                static_cast<void>(graph.Read(consume, test.oldArgs ? args : words.version,
+                                             {Usage::IndirectArgument, test.stage}, test.bytes));
+            }
+            if (test.kind == PassKind::Graphics)
+            {
+                static_cast<void>(
+                    graph.UseAttachment(consume, graph.CreateTexture("Target", Color()), {}, {}));
+            }
+            return graph.Compile();
+        };
+        const auto reject = [&](Case test, Code expected, ResourceIndex resource)
+        {
+            const auto result = build(test);
+            const auto* error = std::get_if<GraphDiagnostic>(&result);
+            Check(error && error->code == expected && error->pass == 1 && error->requestedVersion &&
+                      error->requestedVersion->resource == resource,
+                  "wrong mesh dependency diagnostic");
+        };
+        reject({.oldList = true}, Code::StaleRead, 0);
+        reject({.oldArgs = true}, Code::StaleRead, 1);
+        reject({.items = {0, 20}}, Code::UndefinedRead, 0);
+        reject({.bytes = {21, 12}}, Code::InvalidRange, 1);
+        reject({.bytes = {20, 8}}, Code::InvalidRange, 1);
+        reject({.bytes = {16, 16}}, Code::InvalidRange, 1);
+        reject({.bytes = {40, 12}}, Code::InvalidRange, 1);
+        reject({.indirect = false}, Code::MissingUsage, 1);
+        reject({.list = false, .kind = PassKind::Compute}, Code::InvalidAccess, 1);
+        reject({.stage = Stage::MeshShader}, Code::UnsupportedStages, 1);
+
+        // An omitted edge or a different aligned record can be a valid graph for another
+        // workload. Match both producer versions, byte ranges and hazards for this workload.
+        const auto matches = [&](Case test)
+        {
+            const auto plan = ExpectPlan(build(test));
+            const auto sync = std::get<SynchronizationPlan>(PlanSynchronization(plan));
+            const auto& reads = plan.GetPasses()[1].accesses;
+            const auto dependency = [&](size_t index, AccessUse usage, rhi::BufferRange bytes,
+                                        rhi::AccessScope destination)
+            {
+                const auto& read = reads.at(index);
+                if (read.input != VersionId{index, 1} || read.use != usage ||
+                    read.sources.size() != 1 || read.sources.front().producer != 0 ||
+                    read.sources.front().version != 1 ||
+                    read.sources.front().range != ResourceRange{bytes})
+                {
+                    return false;
+                }
+                return std::ranges::any_of(
+                    sync.barriers,
+                    [&](const PlannedBarrier& barrier)
+                    {
+                        return barrier.resource == index && barrier.beforePass == 1 &&
+                               barrier.physicalRange == ResourceRange{kWholeBuffer} &&
+                               barrier.source == rhi::AccessScope{Stage::ComputeShader,
+                                                                  Access::ShaderReadWrite} &&
+                               barrier.destination == destination &&
+                               std::ranges::any_of(
+                                   barrier.hazards,
+                                   [&](size_t id)
+                                   {
+                                       const auto& hazard = sync.hazards.at(id);
+                                       return hazard.kind == HazardKind::ReadAfterWrite &&
+                                              hazard.resource == index &&
+                                              hazard.earlier ==
+                                                  AccessLocation{Boundary::Pass, 0, index} &&
+                                              hazard.later ==
+                                                  AccessLocation{Boundary::Pass, 1, index};
+                                   });
+                    });
+            };
+            return reads.size() == 3 &&
+                   dependency(0, mesh, kFirstPart, {Stage::MeshShader, Access::ShaderRead}) &&
+                   dependency(1, argument, record,
+                              {Stage::DrawIndirect, Access::IndirectArgumentRead}) &&
+                   DumpGraph(plan).find("indirect-argument") != std::string::npos &&
+                   DumpSynchronization(sync).find("ShaderRead@Mesh") != std::string::npos &&
+                   DumpSynchronization(sync).find("IndirectArgumentRead@DrawIndirect") !=
+                       std::string::npos;
+        };
+        Check(!matches({.list = false}) && !matches({.args = false}) &&
+                  !matches({.items = {0, 12}}) && !matches({.bytes = {16, 12}}),
+              "missing or shifted mesh read escaped both dependency checks");
+        Check(matches({}), "both mesh reads must be visible before the draw");
+    }
+
 }
 
 int main()
 {
     try
     {
+        TestMeshDependencies();
         TestDump();
         TestTextureVersions();
         TestBufferContents();

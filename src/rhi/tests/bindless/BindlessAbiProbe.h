@@ -80,6 +80,22 @@ namespace origo::rhi::test
     RunBindlessContainerProbe(std::span<const std::byte> bytes, std::span<const std::byte> stages,
                               const Fixture& fixture, Capacity capacity,
                               std::string_view adapterFilter);
+    enum class MeshReadback
+    {
+        Work,
+        Identities,
+        ColorOnly
+    };
+
+    struct MeshWorkInput
+    {
+        std::span<const std::byte> producer;
+        std::span<const std::byte> scene;
+        MeshReadback readback = MeshReadback::Work;
+    };
+
+    void RunMeshPipelineProbe(std::span<const std::byte> stages, std::span<const std::byte> mesh,
+                              std::string_view adapter, MeshWorkInput input = {});
     void RunPipelineBindingsProbe(std::span<const std::byte> bytes, std::string_view adapterFilter);
     void RunGeneratedVerticesProbe(std::span<const std::byte> producer,
                                    std::span<const std::byte> consumer,

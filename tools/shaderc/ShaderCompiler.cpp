@@ -178,8 +178,45 @@ namespace origo::shaderc
                 return shader::ShaderStage::Fragment;
             case SLANG_STAGE_COMPUTE:
                 return shader::ShaderStage::Compute;
+            case SLANG_STAGE_MESH:
+                return shader::ShaderStage::Mesh;
             default:
                 throw std::runtime_error("Unsupported shader stage " + std::to_string(stage));
+            }
+        }
+
+        void ReflectMeshOutputs(slang::EntryPointReflection& reflection, CompiledEntry& entry)
+        {
+            for (unsigned i = 0; i < reflection.getParameterCount(); ++i)
+            {
+                auto* type = reflection.getParameterByIndex(i)->getType();
+                if (type->getKind() != slang::TypeReflection::Kind::MeshOutput)
+                {
+                    continue;
+                }
+                // Slang models mesh output arrays as built-in generic types. The concrete
+                // integer argument is the declared bound, independent of SetMeshOutputCounts.
+                const std::string_view name = type->getName() ? type->getName() : "";
+                if (name != "OutputVertices" && name != "OutputIndices")
+                {
+                    continue;
+                }
+                auto* generic = type->getGenericContainer();
+                auto* parameter = generic && generic->getValueParameterCount() == 1
+                                      ? generic->getValueParameter(0)
+                                      : nullptr;
+                const auto count = parameter ? generic->getConcreteIntVal(parameter) : 0;
+                auto& bound =
+                    name == "OutputVertices" ? entry.maxOutputVertices : entry.maxOutputPrimitives;
+                if (bound || count <= 0 || !std::in_range<std::uint32_t>(count))
+                {
+                    throw std::runtime_error("Invalid mesh output bound in " + entry.entryPoint);
+                }
+                bound = static_cast<std::uint32_t>(count);
+            }
+            if (!entry.maxOutputVertices || !entry.maxOutputPrimitives)
+            {
+                throw std::runtime_error("Missing mesh output bounds in " + entry.entryPoint);
             }
         }
 
@@ -346,7 +383,11 @@ namespace origo::shaderc
                         entry.pushSizeBytes =
                             blocks[index].push ? blocks[index].push->sizeBytes : 0;
                     }
-                    if (stage == shader::ShaderStage::Compute)
+                    if (stage == shader::ShaderStage::Mesh)
+                    {
+                        ReflectMeshOutputs(*reflection, entry);
+                    }
+                    if (stage == shader::ShaderStage::Compute || stage == shader::ShaderStage::Mesh)
                     {
                         std::array<SlangUInt, 3> sizes{};
                         reflection->getComputeThreadGroupSize(sizes.size(), sizes.data());
@@ -438,13 +479,17 @@ namespace origo::shaderc
         }
     }
 
-    shader::ShaderEntry CompiledEntry::View() const
+    shader::ShaderEntry CompiledEntry::View(bool meshProgram) const
     {
         auto* blob = code.get();
         return {key,
                 entryPoint,
                 groupSize,
-                {static_cast<const std::byte*>(blob->getBufferPointer()), blob->getBufferSize()}};
+                {static_cast<const std::byte*>(blob->getBufferPointer()), blob->getBufferSize()},
+                maxOutputVertices,
+                maxOutputPrimitives,
+                meshProgram ? passSizeBytes : 0,
+                meshProgram ? pushSizeBytes : 0};
     }
 
     CompiledProgram::CompiledProgram(const ComPtr<slang::IGlobalSession>& global) : m_Global(global)

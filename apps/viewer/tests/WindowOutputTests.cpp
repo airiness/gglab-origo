@@ -1,9 +1,14 @@
-#include "../OrbitCamera.h"
+#include "GraphCommandTests.h"
+
+#include <origo/viewer/OrbitCamera.h>
 #include "../ViewerWork.h"
 #include "../SceneShaders.h"
+#include "../SceneSelection.h"
+#include "../ViewerAdapters.h"
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
-#include "../ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
+#include "../WindowCameraInput.h"
 #include "../WindowConditions.h"
 #include "../WindowDiagnostics.h"
 #include "../WindowOutput.h"
@@ -23,10 +28,10 @@
 #include "../WindowProfile.h"
 #include "../WindowTiming.h"
 #include <origo/app/GraphProfile.h>
-#include <imgui.h>
 #include <nlohmann/json.hpp>
 #endif
 
+#include <origo/app/ImGuiSession.h>
 #include <origo/core/Bytes.h>
 #include <origo/core/Platform.h>
 #include <origo/core/Require.h>
@@ -34,10 +39,12 @@
 #include <origo/rhi/test/TestDevice.h>
 
 #include <glm/geometric.hpp>
+#include <imgui.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -541,6 +548,8 @@ namespace origo::viewer
                 gpu.Complete(warm.publication.point);
             }
             run.Poll();
+            bool rejectedIndirect = true;
+            bool restoredDirect = true;
             std::shared_ptr<const Diagnostics> baseline;
             const auto sample = [&](uint32_t capacity, uint32_t section)
             {
@@ -573,27 +582,11 @@ namespace origo::viewer
                     return a.name == b.name && a.kind == b.kind &&
                            std::ranges::equal(a.accesses, b.accesses, sameAccess);
                 };
-                const auto sameCommand = [](const auto& a, const auto& b)
-                {
-                    using Groups = std::array<uint32_t, 3>;
-                    if (a.name != b.name || a.pass != b.pass || a.accesses != b.accesses ||
-                        a.arguments.index() != b.arguments.index())
-                    {
-                        return false;
-                    }
-                    if (const auto* dispatch = std::get_if<Groups>(&a.arguments))
-                    {
-                        return *dispatch == std::get<Groups>(b.arguments);
-                    }
-                    const auto& x = std::get<rhi::DrawArguments>(a.arguments);
-                    const auto& y = std::get<rhi::DrawArguments>(b.arguments);
-                    return x.firstVertex == y.firstVertex && x.vertexCount == y.vertexCount &&
-                           x.firstInstance == y.firstInstance && x.instanceCount == y.instanceCount;
-                };
                 Require(
                     data->graph.resources.size() == baseline->graph.resources.size() &&
                         std::ranges::equal(data->graph.passes, baseline->graph.passes, samePass) &&
-                        std::ranges::equal(data->run.commands, baseline->run.commands, sameCommand),
+                        std::ranges::equal(data->run.commands, baseline->run.commands,
+                                           tests::SameCommand),
                     "command control changed graph topology, dispatch groups or draws");
                 const auto* scene = row ? recorder.History().Scene(row->primary.id) : nullptr;
                 Require(!receipt.uploadBytes && scene &&
@@ -644,6 +637,19 @@ namespace origo::viewer
                                 !missing.draw && missing.section,
                             "inferred missing command data from related inputs");
                 }
+                auto mixed = std::make_shared<Diagnostics>(*data);
+                mixed->run.commands.push_back({0, "Indirect", rendergraph::RecordedMeshDraw{}, {}});
+                auto changed = receipt;
+                changed.graphDiagnostics = std::shared_ptr<const Diagnostics>{mixed};
+                const auto unsupported = ProjectScene(row->primary.id, changed, nullptr);
+                // Finish the pending sample before reporting a projection failure.
+                rejectedIndirect = rejectedIndirect &&
+                                   unsupported.commands == capture::Delivery::Failed &&
+                                   !unsupported.work && !unsupported.draw && unsupported.section;
+                const auto recovered = ProjectScene(row->primary.id, receipt, nullptr);
+                restoredDirect = restoredDirect &&
+                                 recovered.commands == capture::Delivery::Available &&
+                                 recovered.draw && recovered.work;
                 const auto result = *scene;
                 const auto reads = gpu.GetReadbackIds().subspan(start);
                 Require(reads.size() == 3, "unexpected Statistics copies");
@@ -668,6 +674,9 @@ namespace origo::viewer
                     "failed to distinguish commands at equal group or vertex counts");
             Require(session.Close().canDestroy && !gpu.HasBackendViolations(),
                     "command samples did not drain");
+            Require(rejectedIndirect,
+                    "Direct section evidence silently dropped an indirect command");
+            Require(restoredDirect, "Direct section evidence failed after rejection");
             std::cout << "Finalize capacity " << a.work->finalize.capacity << " -> "
                       << b.work->finalize.capacity << ", equal-length Draw firstIndex "
                       << b.draw->firstIndex << " -> " << c.draw->firstIndex << '\n';
@@ -1303,6 +1312,34 @@ namespace origo::viewer
             }
         }
 #endif
+
+        void CheckSceneMapping()
+        {
+            constexpr rhi::Extent2D target{1280, 720};
+            const auto image = render::FitScene({800, 600}, target).value();
+            const auto first = SceneCoordinates(image, {160, 0}).value();
+            const auto last = SceneCoordinates(image, {1119, 719}).value();
+            Require(image.x == 160 && image.y == 0 && image.width == 960 && image.height == 720 &&
+                        !SceneCoordinates(image, {159, 0}) &&
+                        !SceneCoordinates(image, {1120, 719}) &&
+                        !SceneCoordinates(image, {640, -1}) &&
+                        !SceneCoordinates(image, {640, 720}) && first.x * 800 < 1 &&
+                        last.x * 800 >= 799 && first.y * 600 < 1 && last.y * 600 >= 599 &&
+                        SceneCoordinates(image, {639.5f, 359.5f}) == glm::dvec2(0.5),
+                    "Scene input must exclude the bars and use pixel centers");
+            const auto odd = render::FitScene({960, 540}, {1281, 720}).value();
+            const auto tall = render::FitScene({960, 540}, {1280, 723}).value();
+            Require(odd.x == 0 && odd.width == 1280 && !SceneCoordinates(odd, {1280, 0}) &&
+                        tall.y == 1 && tall.height == 720 && !SceneCoordinates(tall, {0, 0}) &&
+                        !SceneCoordinates(tall, {0, 721}),
+                    "Odd remainder must go to the right or bottom");
+            const auto wide =
+                render::FitScene({UINT32_MAX - 1, 1}, {UINT32_MAX, UINT32_MAX}).value();
+            Require(wide.width == UINT32_MAX && wide.height == 1 &&
+                        !render::FitScene({0, 1}, target) && !render::FitScene({1, 0}, target) &&
+                        !render::FitScene({1281, 1}, target) && !render::FitScene({1, 721}, target),
+                    "Invalid or overflowing scene layout");
+        }
 
         void CheckWindowConditions()
         {
@@ -2967,7 +3004,8 @@ namespace origo::viewer
             };
             const auto begin = [&](const render::SceneSettlement& pending)
             {
-                measurement.StartIfRequested(profile, conditions, std::chrono::steady_clock::now(),
+                measurement.StartIfRequested(profile, conditions, conditions.surface.extent,
+                                             std::chrono::steady_clock::now(),
                                              pending.probesPending);
             };
             const auto submitted =
@@ -2986,8 +3024,22 @@ namespace origo::viewer
             begin(delivered.settlement);
             Require(!measurement.Active(), "Rejected Start replayed after probe completion");
             Require(request(submitted.sequence) > 0, "Probe refusal was not displayed");
+            conditions.surface.extent = {1280, 720};
+            for (const auto size : {rhi::Extent2D{960, 540}, rhi::Extent2D{800, 600}})
+            {
+                Require(measurement.Starting(), "Missing scaled measurement request");
+                measurement.StartIfRequested(profile, conditions, size,
+                                             std::chrono::steady_clock::now(), false);
+                Require(!measurement.Starting() && !measurement.Active() &&
+                            profile.Version() == version,
+                        "A scaled measurement reserved records or changed recording");
+                begin(delivered.settlement);
+                Require(!measurement.Active(), "A rejected request started on return to native");
+                Require(request(submitted.sequence) > 0,
+                        "Scaled measurement refusal was not displayed");
+            }
             begin(delivered.settlement);
-            Require(measurement.Active(), "A fresh Start failed after probe completion");
+            Require(measurement.Active(), "A fresh Start failed after return to native");
             measurement.Close(profile);
         }
 
@@ -3305,6 +3357,449 @@ namespace origo::viewer
                     "Terminal batch failed to drain");
         }
 #endif
+    }
+
+    void RecordCourtyard(const std::filesystem::path& directory, const SceneSelection& selection,
+                         bool interactive = false)
+    {
+        constexpr rhi::MeshShaderLimits limits{
+            {128, 128, 128}, 128, 256, 256, 32768, 16384, {65535, 65535, 65535}, 1u << 22};
+        const bool mesh = selection.mesh.has_value();
+        const auto shaders = SceneShaders::Load(directory, true, {}, mesh);
+        rhi::test::TestDevice gpu(ViewerBindings(mesh), true, kViewerGeometryStorageBytes, limits);
+        auto& device = gpu.GetDevice();
+        auto chain = gpu.MakeSwapchain(kCourtyardShotExtent);
+        constexpr auto shot = CourtyardShot::Overview;
+        auto scene = interactive ? ViewerScene::CreateCourtyard()
+                                 : ViewerScene::CreateCourtyardForShot(shot);
+        auto session = Take(render::SceneSession::Create(
+            device, scene.GetScene(), shaders.GetArtifacts(), kViewerGeometryStorageBytes));
+        WindowOutput output(device, chain,
+                            [](const auto& result) { ReportWindowOutput(result, true); });
+        auto camera = OrbitCamera::ForCourtyardShot(shot);
+        const auto draw = [&](bool skip = false, bool playing = false)
+        {
+            auto request = selection.MakeRequest(scene, camera, kCourtyardShotExtent);
+            request.includeGraphDiagnostics = true;
+            auto frame = Take(session->SubmitView(request));
+            CheckSceneProducer(request, frame);
+            ReportPublication(scene, frame, request.view,
+                              interactive ? std::nullopt : std::optional{shot}, playing);
+            const auto receipt = frame.publication;
+            if (interactive)
+            {
+                // Interactive diagnostics omit snapshots. Keep this separate from the host record.
+                const auto& graph = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                    receipt.graphDiagnostics);
+                Emit({{"event", "recorded-scene"},
+                      {"graph", DescribeGraph(graph.graph, graph.run)}});
+            }
+            const auto revision = frame.color.GetContentRevision();
+            if (skip)
+            {
+                gpu.SkipNextAcquire(rhi::AcquireStatus::NotReady);
+            }
+            output.Render(*session, std::move(frame), true);
+            if (skip)
+            {
+                core::Require(output.GetSceneSequenceWithoutOutput() == receipt.sequence,
+                              "Missing skipped acquisition");
+                Emit(DescribeSkippedOutput(receipt, revision, rhi::AcquireStatus::NotReady));
+                gpu.Complete(receipt.point);
+            }
+            else
+            {
+                CheckOutput(output, receipt, revision);
+                gpu.Complete(output.GetLastSubmission()->point);
+            }
+        };
+        if (interactive)
+        {
+            const auto ring = scene.GetSelected().id;
+            const auto instances = scene.GetInstances();
+            const auto amber = std::ranges::find(instances, "amber-block", &SceneInstance::name);
+            core::Require(amber != instances.end(), "Missing sculpture");
+            const auto home = amber->GetTranslation();
+            draw();
+            camera.Orbit({24, 16});
+            draw();
+            camera.Reset();
+            draw();
+            core::Require(scene.Select(amber->id), "Select sculpture");
+            draw();
+            core::Require(!scene.SetSelectedTranslation({5, home.y, home.z}), "Move sculpture");
+            draw(true);
+            draw();
+            core::Require(scene.Select(ring) && !scene.AdvanceAnimation(2), "Rotate sculpture");
+            draw(false, true);
+            core::Require(scene.Select(amber->id) && !scene.AdvanceAnimation(1), "Pause sculpture");
+            draw();
+            core::Require(!scene.SetSelectedTranslation(home), "Restore position");
+            draw();
+            core::Require(!scene.SetAnimationTime(0), "Restore phase");
+            draw();
+            draw();
+        }
+        else
+        {
+            draw();
+            draw(true);
+            draw();
+        }
+        core::Require(session->Close().canDestroy && !gpu.HasBackendViolations() &&
+                          gpu.GetReadbackIds().empty(),
+                      "Unobserved window failed to settle or read back work");
+    }
+
+    void CheckOverlaySettlement(const render::SceneShaderArtifacts& shaders,
+                                const std::vector<std::byte>& imgui)
+    {
+        namespace rg = rendergraph;
+        constexpr rhi::Extent2D kExtent{64, 64};
+        rhi::test::TestDevice gpu(rhi::BindlessDesc{256, 8}, true, kViewerGeometryStorageBytes);
+        auto& device = gpu.GetDevice();
+        auto chain = gpu.MakeSwapchain(kExtent);
+        app::ImGuiSession ui(device, imgui);
+        ui.UploadFont();
+        auto scene = ViewerScene::CreateRasterFixture();
+        auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
+                                                         kViewerGeometryStorageBytes, {96, 2}));
+        const render::SceneViewDesc view{.extent = kExtent};
+        const auto draw = [&]
+        {
+            ui.BeginFrame(kExtent);
+            ImGui::GetForegroundDrawList()->AddRectFilled({1, 1}, {20, 20}, IM_COL32_WHITE);
+            ImGui::Render();
+            return ImGui::GetDrawData();
+        };
+        // One page with just the graph begin and end markers.
+        rg::GpuTimings pool(device, {1, 2, 2 * sizeof(uint64_t), 1});
+        rg::TimingRequest timing{pool, rg::TimingMode::Graph};
+        rg::ExecutionIds ids{1};
+        rg::ExecutionObservation trace{ids, ids.Next()};
+        size_t reports = 0;
+        WindowOutput output(device, chain, [&](const auto&) { ++reports; });
+        try
+        {
+            // Occupy the other color slot. Both producers complete before the rejection.
+            const auto held = Take(session->SubmitView({.view = view}));
+            auto frame = Take(session->SubmitView({.view = view}));
+            const auto producer = frame.publication.point;
+            gpu.Complete(producer);
+            Require(Take(device.GetGraphicsQueue().Query(producer)) ==
+                        rhi::CompletionStatus::Completed,
+                    "Producer still pending");
+            const auto buffers = gpu.GetObservationCounts().liveBuffers;
+            const auto writes = gpu.GetWriteAttempts();
+            const auto draws = gpu.GetRecordedDraws().size();
+            const auto submits = gpu.GetSubmitAttempts();
+            gpu.RejectNextSubmit();
+            try
+            {
+                output.Render(*session, std::move(frame), false, &ui.GetRenderer(), draw(), nullptr,
+                              &trace, &timing);
+            }
+            catch (const std::runtime_error& e)
+            {
+                Require(std::string_view(e.what()).starts_with("submit output submission"),
+                        "Expected a rejected output");
+            }
+            Require(trace.result.status == rg::ExecutionStatus::NotEnqueued &&
+                        !trace.result.point && pool.Pending() == 1 && output.IsPending() &&
+                        gpu.GetObservationCounts().liveBuffers == buffers + 1,
+                    "Rejected output lost the UI lease or timing page");
+            gpu.RejectNextSubmit();
+            output.Settle();
+            Require(gpu.GetWriteAttempts() == writes + 1 &&
+                        gpu.GetRecordedDraws().size() == draws + 2 &&
+                        gpu.GetSubmitAttempts() == submits + 2 && !gpu.GetPresentAttempts(),
+                    "Unconfirmed return retried a draw or presented an image");
+            // The scene can write its own buffers before discovering the occupied color slots.
+            const auto blocked = session->SubmitView({.view = view});
+            const auto resumeWrites = gpu.GetWriteAttempts();
+            const auto* retry = std::get_if<render::SceneSessionError>(&blocked);
+            Require(retry && retry->kind == render::SceneSessionErrorKind::Retry &&
+                        std::get<render::SceneError>(retry->cause).field == "colorSlots" &&
+                        output.IsPending() && pool.Pending() == 1 &&
+                        gpu.GetObservationCounts().liveBuffers == buffers + 1 &&
+                        gpu.GetLastSubmittedValue() == producer.GetValue(),
+                    "Unconfirmed return released a recording input");
+            gpu.RejectNextPresent();
+            output.Settle();
+            Require(output.IsPending() && !pool.Pending() && !pool.Poll() &&
+                        gpu.GetObservationCounts().liveBuffers == buffers &&
+                        gpu.GetLastSubmittedValue() == producer.GetValue() + 1,
+                    "Confirmed cancellation did not release the batch");
+            output.Settle();
+            Require(!output.IsPending() && !output.GetLastSubmission() && !reports &&
+                        gpu.GetSubmitAttempts() == submits + 3 && gpu.GetPresentAttempts() == 2 &&
+                        gpu.GetWriteAttempts() == resumeWrites &&
+                        gpu.GetRecordedDraws().size() == draws + 2,
+                    "Return retried a draw or published an output");
+
+            auto next = Take(session->SubmitView({.view = view}));
+            const auto scenePoint = next.publication.point;
+            gpu.Complete(scenePoint);
+            Require(Take(device.GetGraphicsQueue().Query(scenePoint)) ==
+                        rhi::CompletionStatus::Completed,
+                    "Next producer still pending");
+            const auto beforeBuffers = gpu.GetObservationCounts().liveBuffers;
+            const auto before = gpu.GetWriteAttempts();
+            const auto beforeDraws = gpu.GetRecordedDraws().size();
+            gpu.RejectNextPresent();
+            output.Render(*session, std::move(next), false, &ui.GetRenderer(), draw());
+            const auto* last = output.GetLastSubmission();
+            Require(last && last->point.GetValue() == scenePoint.GetValue() + 1 &&
+                        output.IsPending() && !last->presentation && !reports &&
+                        last->drawCount == 1,
+                    "Present retry lost the submitted overlay");
+            const auto pending = gpu.GetObservationCounts().liveBuffers;
+            Require(pending == beforeBuffers + 1,
+                    "Submitted output lost its in-flight vertex buffer");
+            output.Settle();
+            Require(!output.IsPending() && last == output.GetLastSubmission() &&
+                        last->presentation == rhi::PresentStatus::Presented && reports == 1 &&
+                        gpu.GetWriteAttempts() == before + 1 &&
+                        gpu.GetRecordedDraws().size() == beforeDraws + 2 &&
+                        gpu.GetLastSubmittedValue() == last->point.GetValue() &&
+                        gpu.GetObservationCounts().liveBuffers == pending,
+                    "Present retried the output or freed in-flight vertices");
+            gpu.Complete(last->point);
+            Require(Take(device.GetGraphicsQueue().Query(last->point)) ==
+                            rhi::CompletionStatus::Completed &&
+                        gpu.GetObservationCounts().liveBuffers + 1 == pending,
+                    "Completed output retained its vertex buffer");
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << error.what() << std::endl;
+            std::_Exit(EXIT_FAILURE);
+        }
+        Require(session->Close().canDestroy && !gpu.HasBackendViolations(),
+                "Overlay output did not retire safely");
+    }
+
+    void CheckResolutionChanges(const render::SceneShaderArtifacts& shaders)
+    {
+        namespace rg = rendergraph;
+        constexpr rhi::Extent2D target{1280, 720};
+        constexpr rhi::Extent2D small{960, 540};
+        rhi::test::TestDevice fixture(rhi::BindlessDesc{256, 8}, true, kViewerGeometryStorageBytes);
+        auto& device = fixture.GetDevice();
+        auto swapchain = fixture.MakeSwapchain(target);
+        const auto info = swapchain.GetInfo();
+        WindowCameraInput input;
+        WindowOutput output(device, swapchain,
+                            [&](const auto& current) { input.OnOutputSettled(current); });
+        auto scene = ViewerScene::CreateRasterFixture();
+        auto session = Take(render::SceneSession::Create(device, scene.GetScene(), shaders,
+                                                         kViewerGeometryStorageBytes));
+        try
+        {
+            // An acquired image can disagree with an otherwise valid compiled graph.
+            {
+                auto frame = Take(session->SubmitView({.view = {.extent = small}}));
+                rg::Graph graph;
+                std::vector<rg::ImportBinding> imports;
+                std::vector<rg::PassCallback> callbacks;
+                constexpr rhi::Extent2D wrong{1281, 720};
+                const auto version = graph.ImportAcquiredTexture(
+                    "Window",
+                    {wrong.width, wrong.height, info.format, rhi::TextureUsage::ColorAttachment},
+                    {});
+                const auto composite = Take(session->AddCompositePass(
+                    graph, imports, callbacks, frame.color,
+                    {version, wrong, info.format, render::SceneOutputEncoding::Srgb, small}));
+                graph.Export(composite.output.version, {rg::Usage::Present}, rg::TextureRange{});
+                const auto plan = Take(graph.Compile({.attachmentLoadStore = true}));
+                app::WindowSubmission submission(device, swapchain, "Viewer");
+                core::Require(!submission.Acquire(), "Missing image");
+                const auto attempts = fixture.GetSubmitAttempts();
+                bool rejected = false;
+                try
+                {
+                    static_cast<void>(submission.Submit(plan, imports, callbacks));
+                }
+                catch (const std::runtime_error& error)
+                {
+                    rejected = std::string_view(error.what()).find("compiled window target") !=
+                               std::string_view::npos;
+                }
+                core::Require(rejected && submission.IsPending() &&
+                                  fixture.GetSubmitAttempts() == attempts && !submission.Settle() &&
+                                  !submission.IsPending() &&
+                                  fixture.GetSubmitAttempts() == attempts + 1,
+                              "A mismatched image must only enqueue a return");
+                fixture.Complete(frame.publication.point);
+            }
+
+            // Equal-sized views of an unchanged scene are still different submissions.
+            {
+                auto old = Take(session->SubmitView({.view = {.extent = target}}));
+                fixture.Complete(old.publication.point);
+                auto current = Take(session->SubmitView({.view = {.extent = target}}));
+                const auto point = current.publication.point;
+                const auto attempts = fixture.GetSubmitAttempts();
+                current.color = std::move(old.color);
+                bool rejected = false;
+                try
+                {
+                    output.Render(*session, std::move(current), true);
+                }
+                catch (const std::runtime_error& error)
+                {
+                    rejected = std::string_view(error.what()).starts_with("Output source point");
+                }
+                core::Require(rejected && !output.IsPending() && !output.GetLastSubmission() &&
+                                  attempts == fixture.GetSubmitAttempts(),
+                              "A previous color impersonated the current publication");
+                fixture.Complete(point);
+            }
+
+            uint64_t last = 0;
+            for (auto size : {target, small, target})
+            {
+                auto frame = Take(session->SubmitView({.view = {.extent = size}}));
+                const auto publication = frame.publication;
+                const auto color = frame.color.GetContentRevision();
+                if (size == small)
+                {
+                    fixture.RejectNextPresent();
+                }
+                output.Render(*session, std::move(frame), true, nullptr, nullptr, nullptr, nullptr,
+                              nullptr, size);
+                const auto attempts = fixture.GetSubmitAttempts();
+                if (size == small)
+                {
+                    core::Require(output.IsPending(), "Missing present retry");
+                    output.Settle();
+                }
+                CheckOutput(output, publication, color);
+                const auto& current = *output.GetLastSubmission();
+                core::Require(!output.IsPending() && !output.NeedsRebuild() &&
+                                  current.presentation == rhi::PresentStatus::Presented &&
+                                  current.target.generation == info.generation &&
+                                  current.target.extent == target && current.sceneExtent == size &&
+                                  current.scenePoint.GetValue() > last &&
+                                  current.run.commands.size() == 1 &&
+                                  current.run.commands[0].accesses.size() == 2 &&
+                                  fixture.GetSubmitAttempts() == attempts,
+                              "A size change lost the source or replayed the submission");
+                last = current.point.GetValue();
+                fixture.Complete(current.point);
+            }
+            // Keep the client size unchanged. Events can arrive before the scheduled rebuild.
+            constexpr rhi::Extent2D boxed{800, 600};
+            constexpr glm::vec2 center{640, 360};
+            OrbitCamera camera;
+            const auto view = [&] { return camera.GetView(boxed); };
+            const auto renderFrame = [&]
+            {
+                auto frame = Take(session->SubmitView({.view = view()}));
+                const auto scenePoint = frame.publication.point;
+                output.Render(*session, std::move(frame), false, nullptr, nullptr, nullptr, nullptr,
+                              nullptr, boxed);
+                if (const auto skipped = output.GetAcquireStatus())
+                {
+                    input.OnAcquireSkipped(*skipped);
+                    fixture.Complete(scenePoint);
+                }
+                else
+                {
+                    fixture.Complete(output.GetLastSubmission()->point);
+                }
+            };
+            const auto startDrag = [&]
+            {
+                core::Require(!input.BeginDrag(platform::PointerButton::Left, {159, 360}) &&
+                                  input.BeginDrag(platform::PointerButton::Left, center),
+                              "Restored input did not match the displayed content");
+            };
+            const auto checkInput = [&](bool usable)
+            {
+                auto expected = camera;
+                constexpr glm::vec2 delta{20, 10};
+                const auto before = view().worldToView;
+                core::Require(input.Move(camera, center + delta) == usable &&
+                                  (view().worldToView != before) == usable,
+                              "A skipped output left the wrong camera drag state");
+                input.EndDrag();
+                const auto moved = view().worldToView;
+                core::Require(input.Zoom(camera, center, 1) == usable &&
+                                  (view().worldToView != moved) == usable,
+                              "A skipped output left the wrong wheel mapping");
+                if (usable)
+                {
+                    expected.Orbit(delta);
+                    expected.Zoom(1);
+                    // Pan against the displayed box, not the smaller scene texture.
+                    core::Require(input.BeginDrag(platform::PointerButton::Middle, center) &&
+                                      input.Move(camera, center + delta) &&
+                                      input.Move(camera, center + delta),
+                                  "Cannot pan the displayed scene");
+                    input.EndDrag();
+                    expected.Pan(delta, target.height);
+                }
+                core::Require(
+                    view().worldToView == expected.GetView(boxed).worldToView,
+                    "Window input changed axes, used the wrong height or replayed a delta");
+            };
+            renderFrame();
+            for (const auto status : {rhi::AcquireStatus::Timeout, rhi::AcquireStatus::NotReady})
+            {
+                startDrag();
+                fixture.SkipNextAcquire(status);
+                renderFrame();
+                core::Require(output.GetAcquireStatus() == status && !output.NeedsRebuild() &&
+                                  swapchain.GetInfo().generation == info.generation,
+                              "A transient skip requested a rebuild");
+                checkInput(true);
+            }
+            auto generation = info.generation;
+            for (const bool acquire : {true, false})
+            {
+                startDrag();
+                if (acquire)
+                {
+                    fixture.SkipNextAcquire(rhi::AcquireStatus::OutOfDate);
+                }
+                else
+                {
+                    fixture.InvalidateNextPresent();
+                }
+                renderFrame();
+                core::Require(output.NeedsRebuild() && !output.IsPending() &&
+                                  (acquire
+                                       ? output.GetAcquireStatus() == rhi::AcquireStatus::OutOfDate
+                                       : output.GetLastSubmission()->presentation ==
+                                             rhi::PresentStatus::OutOfDate),
+                              "Outdated image did not request a rebuild");
+                checkInput(false);
+                core::Require(Take(swapchain.Rebuild({})) == rhi::RebuildStatus::Deferred &&
+                                  swapchain.GetInfo().generation == generation,
+                              "A deferred rebuild replaced the image");
+                checkInput(false);
+                core::Require(Take(swapchain.Rebuild(target)) == rhi::RebuildStatus::Rebuilt,
+                              "Failed to rebuild an outdated surface");
+                output.OnRebuilt();
+                ++generation;
+                checkInput(false);
+                renderFrame();
+                core::Require(
+                    !output.NeedsRebuild() && swapchain.GetInfo().generation == generation &&
+                        output.GetLastSubmission()->presentation == rhi::PresentStatus::Presented,
+                    "Input recovery did not settle in one generation");
+                startDrag();
+                checkInput(true);
+            }
+            core::Require(session->Close().canDestroy && !fixture.HasBackendViolations(),
+                          "Scaled outputs did not settle");
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << error.what() << std::endl;
+            std::_Exit(EXIT_FAILURE);
+        }
     }
 
     void CheckWindowSettlement(const render::SceneShaderArtifacts& shaders)
@@ -3673,7 +4168,27 @@ try
         return 0;
     }
 #endif
+    if (argc == 3 && std::string_view(argv[1]) == "--record-dynamics")
+    {
+        using namespace origo;
+        viewer::RecordCourtyard(argv[2], {false, {}}, true);
+        viewer::RecordCourtyard(argv[2], {false, render::SceneMeshRequest{}}, true);
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--record-courtyard")
+    {
+        using namespace origo;
+        viewer::RecordCourtyard(argv[2], {});
+        viewer::RecordCourtyard(argv[2], {false, render::SceneMeshRequest{}});
+        viewer::RecordCourtyard(argv[2], {false, render::SceneMeshRequest{true, 0}});
+        return 0;
+    }
     origo::core::Require(argc == 2, "expected the scene shader directory");
+    if (std::string_view(argv[1]) == "--graph-commands")
+    {
+        origo::viewer::tests::CheckGraphCommands();
+        return 0;
+    }
     if (std::string_view(argv[1]) == "--instance-identity")
     {
         origo::viewer::tests::ViewerSceneTestAccess::CheckIdentityAfterReorder();
@@ -3691,9 +4206,15 @@ try
     }
     const auto shaders = origo::viewer::SceneShaders::Load(
         argv[1], true, origo::render::GeometryWorkInspection::Detailed);
+    origo::viewer::CheckSceneMapping();
     origo::viewer::CheckWindowConditions();
     origo::viewer::CheckWindowSchedule();
+    origo::viewer::CheckResolutionChanges(shaders.GetArtifacts());
     origo::viewer::CheckWindowSettlement(shaders.GetArtifacts());
+    origo::viewer::CheckOverlaySettlement(
+        shaders.GetArtifacts(),
+        origo::app::ReadImGuiShader(
+            std::filesystem::path(argv[1]).parent_path() / "DevtoolsOverlay/ImGui.orsc", "Viewer"));
     origo::viewer::CheckDeferredObservations(shaders.GetArtifacts());
 #if ORIGO_VIEWER_CAPTURE
     origo::viewer::CheckWorkCaptureCancellation(shaders.GetArtifacts());

@@ -56,6 +56,18 @@ namespace BindlessProbeAbi
         ORIGO_PROBE_UINT push;
     };
 
+    ORIGO_PROBE_SHARED(MeshWorkPush, "BindlessProbeAbi::MeshWorkPush")
+    {
+        ORIGO_PROBE_UINT sceneIndex;
+        ORIGO_PROBE_UINT listIndex;
+        ORIGO_PROBE_UINT argumentIndex;
+        ORIGO_PROBE_UINT mask;
+        ORIGO_PROBE_UINT capacity;
+        ORIGO_PROBE_UINT groupLimit;
+        ORIGO_PROBE_UINT marker;
+        ORIGO_PROBE_UINT countWord;
+    };
+
     ORIGO_PROBE_SHARED(GeneratedVertex, "BindlessProbeAbi::GeneratedVertex")
     {
         ORIGO_PROBE_FLOAT4 positionAndColor;

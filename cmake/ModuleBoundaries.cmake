@@ -34,10 +34,32 @@ origo_check_links(origo_capture_io PUBLIC origo_core
     PRIVATE nlohmann_json nlohmann_json::nlohmann_json bcrypt OpenSSL::Crypto)
 origo_check_links(origo-capture PRIVATE origo_capture_io)
 origo_check_links(origo_math PUBLIC origo_core)
+origo_check_links(origo_geometry PUBLIC origo_math)
+origo_check_links(origo-geometry-tests PRIVATE origo_geometry)
+origo_check_links(origo-render-geometry-tests PRIVATE origo_geometry origo_render)
+origo_check_links(origo-foundry-simulation PUBLIC origo_math)
+origo_check_links(origo-foundry-replay PRIVATE origo-foundry-simulation origo_geometry)
+set(foundryCaptureLinks)
+set(foundryLiveLinks)
+if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
+    set(foundryCaptureLinks origo_graph_capture origo_capture_io)
+    set(foundryLiveLinks advapi32)
+endif()
+origo_check_links(origo-foundry-window PUBLIC origo_app_entry
+    PRIVATE origo-foundry-simulation origo_geometry origo_render_session origo_app_imgui
+        origo_window_submission nlohmann_json nlohmann_json::nlohmann_json bcrypt
+        ${foundryCaptureLinks} ${foundryLiveLinks})
+origo_check_links(origo-foundry PRIVATE origo-foundry-window)
+origo_check_links(origo-foundry-tests PRIVATE origo-foundry-simulation)
+origo_check_links(origo-foundry-submission-tests PRIVATE origo_render_session)
+origo_check_links(origo-foundry-offscreen PRIVATE origo-foundry-simulation origo_geometry
+    origo_render_session origo_app_entry origo_shader nlohmann_json nlohmann_json::nlohmann_json
+    bcrypt ${foundryCaptureLinks})
 origo_check_links(origo_shader PRIVATE origo_core)
 origo_check_links(origo_profiling_api PUBLIC origo_core)
 origo_check_links(origo_profiling PUBLIC origo_profiling_api PRIVATE origo_core)
-origo_check_links(origo_rhi PUBLIC origo_core PRIVATE origo_rhi_vulkan origo_rhi_d3d12)
+origo_check_links(origo_rhi PUBLIC origo_core
+    PRIVATE origo_rhi_vulkan origo_rhi_d3d12 ${origoWindowNativeLink})
 origo_check_links(origo_rendergraph PUBLIC origo_core origo_rhi origo_profiling_api)
 origo_check_links(origo_render PUBLIC origo_core origo_math PRIVATE origo_shader origo_rendergraph)
 origo_check_links(origo_render_session PUBLIC origo_render origo_rhi origo_rendergraph
@@ -46,6 +68,13 @@ origo_check_links(origo_profile_inspection PUBLIC origo_profiling origo_rendergr
 origo_check_links(origo_profiler_panel PUBLIC origo_profile_inspection origo_imgui
     PRIVATE origo_graph_inspector)
 origo_check_links(origo_app_pacing)
+origo_check_links(origo_platform PUBLIC origo_core PRIVATE user32)
+origo_check_links(origo_app_input PUBLIC origo_platform origo_imgui)
+origo_check_links(origo_app_imgui PUBLIC origo_app origo_imgui_renderer origo_app_input)
+origo_check_links(origo_imgui_renderer PUBLIC origo_rendergraph origo_imgui PRIVATE origo_shader)
+origo_check_links(origo_app_entry PUBLIC origo_core)
+origo_check_links(origo-app-entry-tests PRIVATE origo_app_entry)
+origo_check_links(origo_window_submission PUBLIC origo_rendergraph origo_rhi PRIVATE origo_core)
 origo_check_links(origo_app PUBLIC origo_platform origo_rhi origo_app_pacing)
 origo_check_links(origo_graph_profile PUBLIC origo_profiling origo_rendergraph PRIVATE origo_core)
 origo_check_links(origo_measurement_report PUBLIC origo_profiling nlohmann_json
@@ -64,7 +93,7 @@ if(ORIGO_ENABLE_PROFILING AND TARGET origo_profiling)
     endif()
 endif()
 if(ORIGO_BUILD_VIEWER_WINDOW)
-    list(APPEND viewerOptionalLinks origo_app_imgui origo_graph_inspector)
+    list(APPEND viewerOptionalLinks origo_window_submission origo_app_imgui origo_graph_inspector)
     if(TARGET origo_graph_capture)
         list(APPEND viewerOptionalLinks origo_graph_capture)
         if(WIN32 AND ORIGO_BUILD_CAPTURE)
@@ -75,9 +104,14 @@ if(ORIGO_BUILD_VIEWER_WINDOW)
         endif()
     endif()
 endif()
-origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo_render_session
-    origo_platform_process origo_viewer_geometry nlohmann_json nlohmann_json::nlohmann_json
+origo_check_links(origo-viewer-shared PUBLIC origo_render_session PRIVATE origo_geometry)
+origo_check_links(origo-viewer-runtime PUBLIC origo_app_entry PRIVATE origo-viewer-shared
+    origo_platform_process nlohmann_json nlohmann_json::nlohmann_json
     ${viewerOptionalLinks})
+set(hubFoundry)
+if(ORIGO_BUILD_FOUNDRY_WINDOW)
+    set(hubFoundry origo-foundry-window)
+endif()
 origo_check_links(origo-hub-launch PUBLIC origo_app_entry origo_rhi
-    PRIVATE origo_platform origo-viewer-runtime nlohmann_json nlohmann_json::nlohmann_json)
-origo_check_links(origo-hub PRIVATE origo_app_imgui origo_platform_process origo-hub-launch)
+    PRIVATE origo_platform origo-viewer-runtime ${hubFoundry} nlohmann_json nlohmann_json::nlohmann_json)
+origo_check_links(origo-hub PRIVATE origo_window_submission origo_app_imgui origo_platform_process origo-hub-launch)

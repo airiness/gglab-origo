@@ -15,6 +15,8 @@ namespace origo::shaderc
 
     namespace
     {
+        constexpr std::uint32_t kFirstBlockSizeVersion = 2;
+
         std::string_view BindingName(shader::BindingStrategy binding)
         {
             switch (binding)
@@ -76,6 +78,7 @@ namespace origo::shaderc
             const bool spirv = entry.key.profile == TargetProfile::VulkanSpirv16;
             const auto stage = entry.key.stage == ShaderStage::Compute  ? "compute"
                                : entry.key.stage == ShaderStage::Vertex ? "vertex"
+                               : entry.key.stage == ShaderStage::Mesh   ? "mesh"
                                                                         : "fragment";
             std::cout << '[' << index << "] " << (spirv ? "spirv_1_6" : "sm_6_6")
                       << " binding=" << BindingName(entry.key.binding) << " variant=0x" << std::hex
@@ -83,10 +86,20 @@ namespace origo::shaderc
                       << " entry=" << std::quoted(entry.entryPoint)
                       << " offset=" << (entry.bytecode.data() - bytes.data())
                       << " bytes=" << entry.bytecode.size();
-            if (entry.key.stage == ShaderStage::Compute)
+            if (entry.key.stage == ShaderStage::Compute || entry.key.stage == ShaderStage::Mesh)
             {
                 const auto [x, y, z] = entry.threadGroupSize;
                 std::cout << " threads=(" << x << ", " << y << ", " << z << ')';
+            }
+            if (entry.key.stage == ShaderStage::Mesh)
+            {
+                std::cout << " maxVertices=" << entry.maxOutputVertices
+                          << " maxPrimitives=" << entry.maxOutputPrimitives;
+            }
+            if (container.GetVersion() >= kFirstBlockSizeVersion)
+            {
+                std::cout << " passBytes=" << entry.passSizeBytes
+                          << " pushBytes=" << entry.pushSizeBytes;
             }
             std::cout << '\n';
             if (!extractDir.empty())

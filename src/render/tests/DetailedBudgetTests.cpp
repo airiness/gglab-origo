@@ -1,5 +1,6 @@
 #include "DetailedBudgetTests.h"
 
+#include "SceneShaderFixture.h"
 #include "WorkBarrierTests.h"
 #include "WorkDispatchChecks.h"
 #include "WorkGraphChecks.h"
@@ -320,6 +321,7 @@ namespace origo::render::test
         {
             Admitted,
             DescriptorShortage,
+            ColorPass,
             MaterialEdit,
             ObservationTooLarge,
             ObservationBusy
@@ -363,6 +365,13 @@ namespace origo::render::test
                                                    .frustumCulling = false,
                                                    .capacity = kCubeFaces};
             SceneViewRequest request{.view = kView, .geometryWork = detailed};
+            rhi::OwnedGraphicsPipeline pipeline;
+            if (scenario == UpgradeCase::ColorPass)
+            {
+                pipeline = MakeColorPipeline(gpu.GetDevice());
+                request.view.colorPass = pipeline.GetHandle();
+                request.includeGraphDiagnostics = true;
+            }
             if (tooLarge)
             {
                 request.allowStatisticsFallback = true;
@@ -397,6 +406,16 @@ namespace origo::render::test
                              : frame->rejectedUpgrade == refusal &&
                                    std::holds_alternative<std::monostate>(frame->workCapture),
                         "Capture receipt disagreed with upgrade admission");
+                if (scenario == UpgradeCase::ColorPass)
+                {
+                    const auto& snapshot = *std::get<std::shared_ptr<const SceneGraphDiagnostics>>(
+                        frame->publication.graphDiagnostics);
+                    const auto draws = std::ranges::count_if(
+                        snapshot.run.commands, [](const auto& command)
+                        { return std::holds_alternative<rhi::DrawArguments>(command.arguments); });
+                    Require(draws == kCubeFaces + 1 && frame->raster.geometryUploads == 0,
+                            "Statistics rebuild must preserve exactly one color draw");
+                }
                 constexpr auto upgradedBytes = demand + kMetadataBytes;
                 constexpr size_t kCompactDispatches = 3;
                 Require(gpu.GetRecordedBufferCopyBytes() - bytes ==
@@ -487,6 +506,8 @@ namespace origo::render::test
             CheckUpgradePressure(shaders, kRequired - 1, UpgradeCase::DescriptorShortage);
             CheckUpgradePressure(shaders, kRequired, UpgradeCase::Admitted);
             CheckUpgradePressure(shaders, kRequired, UpgradeCase::MaterialEdit);
+            // The extra sampled view no longer fits Detailed. Rebuild the same frozen view.
+            CheckUpgradePressure(shaders, kRequired, UpgradeCase::ColorPass);
             {
                 Fixture f(shaders, {kDetailedBytes - 1, 1}, kMaps, kRequired - 1);
                 f.Submit(std::nullopt, Status::None);

@@ -21,6 +21,8 @@ namespace origo::hub
 
     const char* Command::ExecutableName(Choice choice)
     {
+        if (choice == Choice::Storm)
+            return "origo-foundry.exe";
         return IsConsole(choice) ? "origo-hub.exe" : "origo-viewer.exe";
     }
 

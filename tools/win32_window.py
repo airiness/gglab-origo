@@ -26,6 +26,8 @@ VK_ESCAPE = 0x1B
 MK_LBUTTON = 0x0001
 MK_RBUTTON = 0x0002
 MK_MBUTTON = 0x0010
+SRCCOPY = 0x00CC0020
+CAPTUREBLT = 0x40000000
 PW_CLIENTONLY = 1
 PW_RENDERFULLCONTENT = 2
 SW_SHOWNOACTIVATE = 4
@@ -118,7 +120,9 @@ class Win32Window:
         self._get_dc = bind(user32, "GetDC", w.HDC, w.HWND)
         self._release_dc = bind(user32, "ReleaseDC", c.c_int, w.HWND, w.HDC)
         gdi32 = c.WinDLL("gdi32", use_last_error=True)
-        self._pixel = bind(gdi32, "GetPixel", w.DWORD, w.HDC, c.c_int, c.c_int)
+        self._pt_visible = bind(gdi32, "PtVisible", w.BOOL, w.HDC, c.c_int, c.c_int)
+        self._bit_blt = bind(gdi32, "BitBlt", w.BOOL, w.HDC, c.c_int, c.c_int, c.c_int, c.c_int,
+                             w.HDC, c.c_int, c.c_int, w.DWORD)
         self._print = bind(user32, "PrintWindow", w.BOOL, w.HWND, w.HDC, w.UINT)
         self._create_dc = bind(gdi32, "CreateCompatibleDC", w.HDC, w.HDC)
         self._create_bitmap = bind(gdi32, "CreateCompatibleBitmap", w.HBITMAP, w.HDC, c.c_int, c.c_int)
@@ -263,14 +267,52 @@ class Win32Window:
                     return None
                 # Keep hit testing in logical coordinates. The desktop DC uses physical pixels.
                 check(self._to_physical(hwnd, c.byref(point)), "LogicalToPhysicalPointForPerMonitorDPI")
-                color = self._pixel(dc, point.x, point.y)
-                if color == 0xFFFFFFFF:
+                # BitBlt clips only the destination. Reject unreadable source points explicitly.
+                if not self._pt_visible(dc, point.x, point.y):
                     return None
-                samples.append({"client": [x, y], "screen": [point.x, point.y],
-                                "rgb": [color & 255, (color >> 8) & 255, (color >> 16) & 255]})
+                samples.append({"client": [x, y], "screen": [point.x, point.y]})
+            if not samples:
+                return []
+
+            # Read the composed desktop once, including layered windows. Keep the caller's order.
+            xs, ys = zip(*(sample["screen"] for sample in samples))
+            left, top = min(xs), min(ys)
+            width, height = max(xs) - left + 1, max(ys) - top + 1
+            bgrx = self._desktop_region(dc, left, top, width, height)
+            if bgrx is None:
+                return None
+            for sample in samples:
+                x, y = sample["screen"]
+                offset = ((y - top) * width + x - left) * 4
+                sample["rgb"] = list(bgrx[offset:offset + 3][::-1])
             return samples
         finally:
             self._release_dc(None, dc)
+
+    def _desktop_region(self, screen, left, top, width, height):
+        dc = self._create_dc(screen)
+        check(dc, "CreateCompatibleDC")
+        bitmap = previous = None
+        try:
+            bitmap = self._create_bitmap(screen, width, height)
+            check(bitmap, "CreateCompatibleBitmap")
+            previous = self._select(dc, bitmap)
+            check(previous, "SelectObject")
+            if not self._bit_blt(dc, 0, 0, width, height, screen, left, top, SRCCOPY | CAPTUREBLT):
+                return None
+            check(self._select(dc, previous), "SelectObject (restore)")
+            previous = None
+            info = BitmapInfoHeader(c.sizeof(BitmapInfoHeader), width, -height, 1, 32)
+            buffer = c.create_string_buffer(width * height * 4)
+            if self._get_dibits(screen, bitmap, 0, height, buffer, c.byref(info), 0) != height:
+                return None
+            return buffer
+        finally:
+            if previous:
+                self._select(dc, previous)
+            if bitmap:
+                self._delete(bitmap)
+            self._delete_dc(dc)
 
     def capture_rgb(self):
         hwnd = self.handle()

@@ -19,7 +19,8 @@ namespace origo::rhi
                 auto allowed = BufferUsage::CopySource | BufferUsage::CopyDestination;
                 if (bindless)
                 {
-                    allowed = allowed | shaderReads | BufferUsage::ShaderReadWrite;
+                    allowed = allowed | shaderReads | BufferUsage::ShaderReadWrite |
+                              BufferUsage::IndirectArgument;
                 }
                 return desc.usage != BufferUsage::None && (desc.usage & allowed) == desc.usage;
             }

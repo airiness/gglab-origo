@@ -41,7 +41,8 @@ if(TARGET origo-viewer)
     list(APPEND replayHosts origo-viewer)
     get_target_property(scenePrograms origo-viewer ORIGO_SCENE_PROGRAMS)
     get_target_property(detailedPrograms origo-viewer ORIGO_DETAILED_PROGRAMS)
-    list(APPEND replayOptions --viewer "$<TARGET_FILE:origo-viewer>"
+    get_target_property(viewerChecks origo-viewer ORIGO_VIEWER_CHECKS)
+    list(APPEND replayOptions --viewer "$<TARGET_FILE:origo-viewer>" --viewer-tests "${viewerChecks}"
         --scene ${scenePrograms} --detailed ${detailedPrograms})
     if(TARGET origo_profiling AND ORIGO_ENABLE_PROFILING)
         list(APPEND replayOptions --measurement)
@@ -60,7 +61,7 @@ add_custom_target(origo-capture-replay ALL
     COMMAND "$<IF:${replayEnabled},${buildReplay},${skipReplay}>"
     COMMAND_EXPAND_LISTS
     BYPRODUCTS "$<${replayEnabled}:${replay}>"
-    SOURCES build_replay.py replay.py graph_receipts.py viewer_receipts.py
+    SOURCES build_replay.py replay.py graph_receipts.py
         tests/check_replay_run.py tests/check_replay_layout.py tests/check_viewer_replay.py
     VERBATIM)
 add_dependencies(origo-capture-replay origo-capture-compare ${replayHosts})

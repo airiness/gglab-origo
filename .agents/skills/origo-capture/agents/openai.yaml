@@ -1,0 +1,3 @@
+interface:
+  display_name: "Origo Capture"
+  short_description: "Investigate Origo submissions and compare capture evidence"

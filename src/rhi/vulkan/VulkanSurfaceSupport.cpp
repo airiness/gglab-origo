@@ -1,10 +1,12 @@
 #include "VulkanSurfaceSupport.h"
 
+#include "VulkanPresentation.h"
 #include "VulkanResults.h"
 
 #include <algorithm>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -93,15 +95,6 @@ namespace origo::rhi
         }
     }
 
-    void vulkan::AddSwapchainRetirementDetail(AdapterInfo& adapter,
-                                              const char* presentFenceExtension)
-    {
-        adapter.backendDetails.push_back(
-            {"swapchainRetirement", "Swapchain retirement",
-             presentFenceExtension ? std::string(presentFenceExtension) + " present fences"
-                                   : "base WSI (reacquire proof; device idle at shutdown)"});
-    }
-
     std::variant<std::vector<const char*>, RhiError>
     vulkan::GetPresentationInstanceExtensions(const char* platformSurfaceExtension)
     {
@@ -115,6 +108,20 @@ namespace origo::rhi
         }
         const auto& available = std::get<std::vector<VkExtensionProperties>>(queried);
         std::vector<const char*> names{VK_KHR_SURFACE_EXTENSION_NAME, platformSurfaceExtension};
+        std::string missing;
+        for (const char* name : names)
+        {
+            if (!HasExtension(available, name))
+            {
+                missing += ' ';
+                missing += name;
+            }
+        }
+        if (!missing.empty())
+        {
+            return RhiError{
+                "instance creation", "missing required presentation extensions:" + missing, {}};
+        }
         if (HasExtension(available, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
         {
             if (HasExtension(available, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME))
@@ -191,11 +198,12 @@ namespace origo::rhi
                                 supports(VK_PRESENT_MODE_IMMEDIATE_KHR)};
     }
 
-    std::variant<vulkan::PresentationSetup, std::monostate, RhiError>
-    vulkan::ProbePresentation(const PhysicalAdapter& gpu, VkSurfaceKHR surface,
-                              std::span<const char* const> instanceExtensions,
-                              std::vector<std::string>& reasons, bool requiresCompute)
+    std::variant<vulkan::PresentationSetup, AdapterRejection, RhiError>
+    vulkan::ProbePresentation(const PhysicalAdapter& gpu, const detail::SurfaceBackend& target,
+                              bool requiresCompute)
     {
+        const auto& window = static_cast<const vulkan::Surface&>(target);
+        const auto surface = window.surface;
         const auto& name = gpu.info.name;
         const auto extensions = QueryList<VkExtensionProperties>(
             [&](uint32_t* count, VkExtensionProperties* entries)
@@ -208,8 +216,7 @@ namespace origo::rhi
         const auto& available = std::get<std::vector<VkExtensionProperties>>(extensions);
         if (!HasExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
         {
-            reasons.emplace_back("VK_KHR_swapchain unavailable");
-            return std::monostate{};
+            return AdapterRejection{{"VK_KHR_swapchain unavailable"}};
         }
 
         uint32_t count = 0;
@@ -240,11 +247,10 @@ namespace origo::rhi
         }
         if (!graphicsPresentFamily)
         {
-            reasons.emplace_back(
-                requiresCompute
-                    ? "no queue family supports graphics, compute and presentation to this window"
-                    : "no queue family supports both graphics and presentation to this window");
-            return std::monostate{};
+            return AdapterRejection{
+                {requiresCompute
+                     ? "no queue family supports graphics, compute and presentation to this window"
+                     : "no queue family supports both graphics and presentation to this window"}};
         }
 
         auto swapchain = ProbeSwapchain(gpu.handle, surface, name);
@@ -254,11 +260,11 @@ namespace origo::rhi
             {
                 return std::move(*error);
             }
-            reasons.push_back(std::move(error->message));
-            return std::monostate{};
+            return AdapterRejection{{std::move(error->message)}};
         }
         return PresentationSetup{
-            *graphicsPresentFamily, std::get<SwapchainSupport>(swapchain),
-            GetPresentFenceExtension(gpu.handle, available, instanceExtensions)};
+            *graphicsPresentFamily,
+            GetPresentFenceExtension(gpu.handle, available, window.owner.extensions),
+            window.replacement};
     }
 }

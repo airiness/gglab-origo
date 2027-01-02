@@ -17,7 +17,10 @@
         "ORIGO_BUILD_SHADERC": "ON",
         "ORIGO_BUILD_CAPTURE_IO": "ON",
         "ORIGO_BUILD_VIEWER": "ON",
-        "ORIGO_BUILD_HUB": "ON"
+        "ORIGO_BUILD_HUB": "ON",
+        "ORIGO_BUILD_FOUNDRY": "ON",
+        "ORIGO_BUILD_FOUNDRY_WINDOW": "ON",
+        "ORIGO_APP_COMPONENTS": "app_entry"
       },
       "binaryDir": "${sourceDir}/build/${presetName}",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }

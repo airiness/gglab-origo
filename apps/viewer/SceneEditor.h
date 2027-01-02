@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
 #include <optional>
 #include <string>

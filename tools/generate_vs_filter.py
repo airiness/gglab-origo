@@ -1,4 +1,4 @@
-"""Generate the Viewer filter from its CMake-generated Visual Studio solution."""
+"""Generate an application filter from a CMake-generated Visual Studio solution."""
 
 import argparse
 import json
@@ -8,8 +8,14 @@ from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
 
 
-VIEWER_PROJECT = "origo-viewer.vcxproj"
-VIEWER_TESTS = PureWindowsPath("Tests/Viewer")
+VIEWER = PureWindowsPath("apps/viewer/origo-viewer.vcxproj")
+FOUNDRY = PureWindowsPath("apps/geometry-foundry/origo-foundry.vcxproj")
+REPLAY = FOUNDRY.with_name("origo-foundry-replay.vcxproj")
+OFFSCREEN = FOUNDRY.with_name("origo-foundry-offscreen.vcxproj")
+WORKSPACES = {
+    "viewer": ("Viewer", (VIEWER,), PureWindowsPath("Tests/Viewer")),
+    "foundry": ("Foundry", (FOUNDRY, REPLAY, OFFSCREEN), PureWindowsPath("Tests/Geometry Foundry")),
+}
 SOLUTION_FOLDER = "{2150e333-8fdc-42a3-9474-1a3956d46de8}"
 SLN_PROJECT = re.compile(
     r'^Project\("([^"]+)"\) = "[^"]+", "([^"]+)", "([^"]+)"\n(.*?)^EndProject[ \t]*$',
@@ -85,10 +91,16 @@ def read_slnx(solution):
     return projects, project_folders
 
 
-def select_projects(projects, project_folders, primary, test_folder):
-    pending = [project for project in projects if project.name.casefold() == primary]
-    if len(pending) != 1:
-        raise ValueError(f"expected one {primary}, found {len(pending)}")
+def select_projects(projects, project_folders, roots, test_folder=None):
+    # Replay and offscreen are independently buildable, not dependencies of the window.
+    pending = []
+    for root in roots:
+        matches = [p for p in projects if p.name.casefold() == root.name.casefold()]
+        if len(matches) != 1:
+            raise ValueError(f"expected one {root.name}, found {len(matches)}")
+        if matches[0] != root:
+            raise ValueError(f"expected {root}, got {matches[0]}")
+        pending.append(root)
     if test_folder is not None:
         pending.extend(
             project for project, folder in project_folders.items()
@@ -132,7 +144,7 @@ def write_filter(output, content):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("solution", type=Path, help="path to Origo.sln or Origo.slnx")
-    parser.add_argument("workspace", choices=("viewer",))
+    parser.add_argument("workspace", choices=WORKSPACES)
     args = parser.parse_args()
     solution = args.solution
     readers = {".sln": read_sln, ".slnx": read_slnx}
@@ -142,13 +154,14 @@ def main():
 
     try:
         projects, project_folders = reader(solution)
-        selected = select_projects(projects, project_folders, VIEWER_PROJECT, VIEWER_TESTS)
-        output = solution.with_suffix(".Viewer.slnf")
+        name, roots, tests = WORKSPACES[args.workspace]
+        selected = select_projects(projects, project_folders, roots, tests)
+        output = solution.with_suffix(f".{name}.slnf")
         data = {"solution": {"path": solution.name, "projects": selected}}
         write_filter(output, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         parser.exit(1, f"{solution}: {error}\n")
-    print(f"Viewer filter: {output} ({len(selected)} projects)")
+    print(f"{name} filter: {output} ({len(selected)} projects)")
 
 
 if __name__ == "__main__":

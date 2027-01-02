@@ -1,6 +1,11 @@
 #include "SceneShaders.h"
 
+#include <ViewerPrograms.h>
 #include <origo/core/BinaryFile.h>
+#include <origo/core/Fnv1a.h>
+#include <origo/core/Require.h>
+
+#include <format>
 
 #include <stdexcept>
 #include <utility>
@@ -34,29 +39,55 @@ namespace origo::viewer
     }
 
     SceneShaders SceneShaders::Load(const std::filesystem::path& directory, bool includeView,
-                                    std::optional<render::GeometryWorkInspection> inspection)
+                                    std::optional<render::GeometryWorkInspection> inspection,
+                                    bool includeMesh)
     {
-        SceneShaders result{ReadSceneShader(directory / "ClearSceneTable.orsc"),
-                            ReadSceneShader(directory / "ScatterSceneTable.orsc"),
-                            ReadSceneShader(directory / "ProbeScene.orsc")};
-        if (includeView)
+        core::Require(!includeMesh || includeView, "Mesh requires view programs");
+        const auto read = [&](const programs::Program& program)
         {
-            result.geometry = ReadSceneShader(directory / "Geometry.orsc");
-            result.clearGeometry = ReadSceneShader(directory / "ClearGeometry.orsc");
-            result.composite = ReadSceneShader(directory / "Composite.orsc");
-            if (inspection)
+            const auto path = directory / program.filename;
+            auto bytes = ReadSceneShader(path);
+            // Direct also supports explicit replacement programs for compute investigations.
+            if (includeMesh)
             {
-                result.clearCompactWork = ReadSceneShader(directory / "ClearCompactWork.orsc");
-                result.appendWork = ReadSceneShader(directory / "AppendWork.orsc");
-                result.finalizeWork = ReadSceneShader(directory / "FinalizeWork.orsc");
-                if (*inspection == render::GeometryWorkInspection::Detailed)
+                auto actual = core::kFnv1aOffsetBasis;
+                core::AppendFnv1aBytes(actual, bytes);
+                if (actual != program.checksum)
                 {
-                    result.clearFixed = ReadSceneShader(directory / "ClearFixedWork.orsc");
-                    result.buildFixed = ReadSceneShader(directory / "BuildFixedWork.orsc");
-                    result.clearChecks = ReadSceneShader(directory / "ClearWorkChecks.orsc");
-                    result.consume = ReadSceneShader(directory / "ConsumeWork.orsc");
+                    throw std::runtime_error(
+                        std::format("Mesh scene shader {}: checksum {:016x} (expected {:016x})",
+                                    path.string(), actual, program.checksum));
                 }
             }
+            return bytes;
+        };
+        SceneShaders result{read(programs::ClearSceneTable), read(programs::ScatterSceneTable),
+                            read(programs::ProbeScene)};
+        if (includeView)
+        {
+            result.geometry = read(programs::Geometry);
+            result.clearGeometry = read(programs::ClearGeometry);
+            result.composite = read(programs::Composite);
+            if (includeMesh || inspection)
+            {
+                result.clearCompactWork = read(programs::ClearCompactWork);
+                result.appendWork = read(programs::AppendWork);
+                result.finalizeWork = read(programs::FinalizeWork);
+                if (inspection == render::GeometryWorkInspection::Detailed)
+                {
+                    result.clearFixed = read(programs::ClearFixedWork);
+                    result.buildFixed = read(programs::BuildFixedWork);
+                    result.clearChecks = read(programs::ClearWorkChecks);
+                    result.consume = read(programs::ConsumeWork);
+                }
+            }
+        }
+        if (includeMesh)
+        {
+            result.mesh =
+                MeshPrograms{read(programs::ClearMeshGroups), read(programs::ExpandMeshGroups),
+                             read(programs::FinalizeMeshDraw), read(programs::MeshVisibility),
+                             read(programs::ResolveVisibility)};
         }
         return result;
     }

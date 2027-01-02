@@ -4,6 +4,10 @@
 # Mirrors the folders under ROOT as filters for the files of TARGET, and registers ROOT for
 # origo_check_source_trees(). Call it after the last target_sources() of the target.
 function(origo_source_tree target root)
+    if(origoWindowProvider)
+        # Local imports are visible only while configuring their directory.
+        origo_watch_surface_inputs("${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     cmake_path(ABSOLUTE_PATH root BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
                OUTPUT_VARIABLE rootPath)
     get_target_property(targetDir ${target} SOURCE_DIR)

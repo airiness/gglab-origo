@@ -39,6 +39,10 @@ namespace origo::rhi::vulkan
             if (IsShaderReadStages(scope.stage))
             {
                 VkPipelineStageFlags2 stages = 0;
+                if (core::HasAnyFlags(scope.stage, PipelineStage::MeshShader))
+                {
+                    stages |= VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
+                }
                 if (core::HasAnyFlags(scope.stage, PipelineStage::VertexShader))
                 {
                     stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
@@ -55,6 +59,9 @@ namespace origo::rhi::vulkan
             }
             switch (scope.stage)
             {
+            case PipelineStage::DrawIndirect:
+                return NativeScope{VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT};
             case PipelineStage::None:
                 if (scope.access == Access::None)
                 {
@@ -318,15 +325,18 @@ namespace origo::rhi::vulkan
         vkCmdDispatch(commands, groupCount[0], groupCount[1], groupCount[2]);
     }
 
-    void GraphicsCommands::Draw(const DrawArguments& arguments)
+    void GraphicsCommands::SetRasterArea(const Viewport& view, const Scissor& clip)
     {
-        const auto& view = arguments.viewport;
         const VkViewport viewport{view.x, view.y + view.height, view.width, -view.height, 0, 1};
-        const auto& clip = arguments.scissor;
         const VkRect2D scissor{{static_cast<int32_t>(clip.x), static_cast<int32_t>(clip.y)},
                                {clip.width, clip.height}};
         vkCmdSetViewport(commands, 0, 1, &viewport);
         vkCmdSetScissor(commands, 0, 1, &scissor);
+    }
+
+    void GraphicsCommands::Draw(const DrawArguments& arguments)
+    {
+        SetRasterArea(arguments.viewport, arguments.scissor);
         vkCmdDraw(commands, arguments.vertexCount, arguments.instanceCount, arguments.firstVertex,
                   arguments.firstInstance);
     }

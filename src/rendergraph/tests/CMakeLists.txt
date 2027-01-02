@@ -9,6 +9,17 @@ if(ORIGO_ENABLE_D3D12)
 endif()
 origo_source_tree(origo-graph-pass-tests .)
 
+# The mesh probe consumes an external two-cube fixture and an explicit adapter.
+add_executable(origo-graph-mesh-tests MeshIndirect.cpp)
+target_link_libraries(origo-graph-mesh-tests PRIVATE
+    origo_rhi_result_test_support origo::rendergraph origo::rhi origo::shader origo-rhi-bindless-shaders)
+origo_set_msvc_options(origo-graph-mesh-tests)
+set_property(TARGET origo-graph-mesh-tests PROPERTY FOLDER "Tests/RenderGraph")
+if(ORIGO_ENABLE_D3D12)
+    origo_deploy_agility_sdk(origo-graph-mesh-tests)
+endif()
+origo_source_tree(origo-graph-mesh-tests .)
+
 get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
 get_target_property(graphShaders origo-rhi-bindless-shaders ORIGO_SHADER_DEPLOY_DIRECTORY)
 origo_get_shader_backends(shaderBackends "${shaderProfiles}")

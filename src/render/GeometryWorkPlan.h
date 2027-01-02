@@ -59,6 +59,7 @@ namespace origo::render::detail
         uint64_t checkBytes = 0;
         uint64_t itemDataBytes = 0;
         uint64_t observationBytes = 0;
+        bool mesh = false;
 
         [[nodiscard]] bool ReturnsDetails() const
         {

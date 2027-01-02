@@ -30,6 +30,11 @@ namespace SceneAbi
     static const ORIGO_SCENE_UINT kTableGroupSize = 64;
     static const ORIGO_SCENE_UINT kGeometryClearGroupSize = 64;
     static const ORIGO_SCENE_UINT kWorkGroupSize = 64;
+    static const ORIGO_SCENE_UINT kMeshTrianglesPerGroup = 16;
+    static const ORIGO_SCENE_UINT kMeshVerticesPerGroup = 48;
+    static const ORIGO_SCENE_UINT kMeshRowWidth = 32768;
+    static const ORIGO_SCENE_UINT kVisibilityTriangleBits = 7;
+    static const ORIGO_SCENE_UINT kVisibilityBackground = 0xffffffffu;
     static const ORIGO_SCENE_UINT kRasterEnabled = 1;
     static const ORIGO_SCENE_UINT kAddressValid = 1;
     static const ORIGO_SCENE_UINT kAddressHasNormals = 2;
@@ -87,6 +92,72 @@ namespace SceneAbi
         ORIGO_SCENE_UINT sectionIndex;
         ORIGO_SCENE_UINT instanceGeneration;
         ORIGO_SCENE_UINT geometryGeneration;
+    };
+
+    ORIGO_SCENE_SHARED(MeshGroup)
+    {
+        ORIGO_SCENE_UINT workIndex;
+        ORIGO_SCENE_UINT firstTriangleOffset;
+        ORIGO_SCENE_UINT triangleCount;
+        ORIGO_SCENE_UINT reservedZero;
+    };
+
+    ORIGO_SCENE_SHARED(MeshDrawHeader)
+    {
+        ORIGO_SCENE_UINT groupCount;
+        ORIGO_SCENE_UINT errorFlags;
+        ORIGO_SCENE_UINT serialLow;
+        ORIGO_SCENE_UINT serialHigh;
+    };
+
+    ORIGO_SCENE_SHARED(ClearMeshIndices)
+    {
+        ORIGO_SCENE_UINT groups;
+        ORIGO_SCENE_UINT counter;
+        ORIGO_SCENE_UINT groupCapacity;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(ExpandMeshIndices)
+    {
+        ORIGO_SCENE_UINT geometryData;
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT groups;
+        ORIGO_SCENE_UINT counter;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT groupCapacity;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(FinalizeMeshIndices)
+    {
+        ORIGO_SCENE_UINT counts;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT counter;
+        ORIGO_SCENE_UINT header;
+        ORIGO_SCENE_UINT arguments;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT groupCapacity;
+        ORIGO_SCENE_UINT padding;
+    };
+
+    ORIGO_SCENE_SHARED(MeshDrawIndices)
+    {
+        ORIGO_SCENE_UINT geometryData;
+        ORIGO_SCENE_UINT items;
+        ORIGO_SCENE_UINT bucket;
+        ORIGO_SCENE_UINT groups;
+        ORIGO_SCENE_UINT header;
+        ORIGO_SCENE_UINT capacity;
+        ORIGO_SCENE_UINT groupCapacity;
+        ORIGO_SCENE_UINT visibility;
+    };
+
+    ORIGO_SCENE_SHARED(ResolveVisibilityIndices)
+    {
+        MeshDrawIndices draw;
+        ORIGO_SCENE_FLOAT4 clearColor;
     };
 
     ORIGO_SCENE_SHARED(WorkCounts)
@@ -294,8 +365,12 @@ namespace SceneAbi
     {
         ORIGO_SCENE_UINT color;
         ORIGO_SCENE_UINT encodeSrgb;
-        ORIGO_SCENE_UINT padding0;
-        ORIGO_SCENE_UINT padding1;
+        ORIGO_SCENE_UINT sourceWidth;
+        ORIGO_SCENE_UINT sourceHeight;
+        ORIGO_SCENE_UINT left;
+        ORIGO_SCENE_UINT top;
+        ORIGO_SCENE_UINT width;
+        ORIGO_SCENE_UINT height;
     };
 
     ORIGO_SCENE_SHARED(ScatterIndices)

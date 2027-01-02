@@ -3,10 +3,10 @@ option(ORIGO_BUILD_BINDLESS_ABI_PROBE "Check the Windows bindless ABI through th
 set(shaderAbiHeaders shaders/BindlessProbeShared.h shaders/ReverseZShared.h)
 set(rhiSources BindlessAbiProbe.cpp BindlessAbiProbe.h
                BindlessRhiProbe.cpp BindlessRhiProbe.h BindlessVersionProbe.cpp
-               PipelineCreationProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
+               PipelineCreationProbe.cpp MeshIndirectProbe.cpp PipelineBindingsProbe.cpp DrawProbe.cpp DepthAttachmentChecks.cpp
                GeneratedVerticesProbe.cpp DrawProbeSupport.h ReverseZProbe.cpp
                DualStageSamplingProbe.cpp DrawBindingReplacementProbe.cpp AttachmentBlendProbe.cpp
-               check_bindless_artifact.py)
+               check_bindless_artifact.py check_mesh_indirect.py)
 set(vulkanRhiSource VulkanBindlessRhiProbe.cpp VulkanPipelineChecks.cpp)
 set(d3d12RhiSource D3D12BindlessRhiProbe.cpp)
 if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
@@ -14,6 +14,9 @@ if(NOT ORIGO_BUILD_BINDLESS_ABI_PROBE)
     return()
 endif()
 
+if(NOT origoWin32Surface)
+    message(FATAL_ERROR "ORIGO_BUILD_BINDLESS_ABI_PROBE requires ORIGO_RHI_WINDOW=WIN32")
+endif()
 if(NOT WIN32 OR CMAKE_CROSSCOMPILING OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$"
    OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_GENERATOR_PLATFORM MATCHES "^[Aa][Rr][Mm]")
     message(FATAL_ERROR "The bindless ABI tests require the Windows x64 shader tools")

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "CourtyardShot.h"
+#include <origo/viewer/CourtyardShot.h>
 #include "ViewerWork.h"
 
 #include <filesystem>

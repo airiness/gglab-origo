@@ -37,6 +37,10 @@ namespace origo::render
         // With a light, all raster-enabled geometry must have vertex normals.
         // Without a light, draw material base colors directly.
         std::optional<SceneDirectionalLight> directionalLight{};
+        // Optional application pass before export. Draw one full-screen triangle into linear
+        // RGBA8 with no depth or pass constants. Push one uint32_t sampled texture index at
+        // byte zero for the fragment shader. Keep the pipeline alive through settlement.
+        std::optional<rhi::GraphicsPipelineHandle> colorPass{};
     };
 
     // Total heap slots, including reserved slots and the session's resident table views.
@@ -51,6 +55,7 @@ namespace origo::render
         uint64_t geometryUploads;
         // Position, index and optional normal streams only. The remaining traffic is separate.
         uint64_t geometryUploadBytes;
+        // Direct geometry only. Indirect commands are reported in SceneMeshReceipt.
         uint64_t draws;
         uint64_t triangles;
         uint64_t geometrySectionBytes;
@@ -66,12 +71,18 @@ namespace origo::render
         Srgb
     };
 
+    // Largest centered rectangle for the complete source. Neither axis may shrink.
+    [[nodiscard]] std::optional<rhi::Scissor> FitScene(rhi::Extent2D source, rhi::Extent2D target);
+
     struct SceneOutputTarget
     {
         rendergraph::TextureVersion version;
         rhi::Extent2D extent;
         rhi::TextureFormat format;
         SceneOutputEncoding encoding = SceneOutputEncoding::Linear;
+        // Omit for exact output. Supply the frozen view extent to opt into aspect-preserving
+        // upscale with opaque black bars. It must match the entire leased texture.
+        std::optional<rhi::Extent2D> fitSource{};
     };
 
     struct SceneCompositeResult

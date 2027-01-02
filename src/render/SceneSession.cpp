@@ -63,6 +63,11 @@ namespace origo::render
             return {SceneSessionErrorKind::InvalidWork, error};
         }
 
+        SceneSessionError MakeError(const GeometryWorkError& error)
+        {
+            return {SceneSessionErrorKind::InvalidWork, error};
+        }
+
         SceneSessionError MakeError(const detail::SceneStorageError& error)
         {
             const auto field = error.boundary == detail::SceneStorageBoundary::Dispatch
@@ -191,11 +196,12 @@ namespace origo::render
                 execution->timing->decision = {execution->timing->mode};
             }
         }
-        if (!request.geometryWork)
+        if (!request.geometryWork && !request.mesh)
         {
             return m_Impl->SubmitView(request, {}, execution);
         }
-        const auto inspection = request.geometryWork->inspection;
+        const auto inspection = request.geometryWork ? request.geometryWork->inspection
+                                                     : GeometryWorkInspection::Statistics;
         if (inspection != GeometryWorkInspection::Statistics &&
             inspection != GeometryWorkInspection::Detailed)
         {
@@ -263,7 +269,8 @@ namespace origo::render
                 return MakeError({SceneErrorKind::InvalidScene, "publish scene", "workCapture"});
             }
         }
-        if (!input.request.geometryWork)
+        const auto& mesh = input.request.mesh;
+        if (!input.request.geometryWork && !mesh)
         {
             return view;
         }
@@ -273,8 +280,31 @@ namespace origo::render
         {
             return MakeError({SceneErrorKind::InvalidScene, operation, "geometryWorkShaders"});
         }
+        auto request = input.request.geometryWork.value_or(GeometryWorkRequest{});
+        if (mesh)
+        {
+            if (!gpu->HasMeshPrograms() || !programs.compact)
+            {
+                return MakeError({SceneErrorKind::InvalidScene, operation, "meshShaders"});
+            }
+            if (view.desc.directionalLight)
+            {
+                return MakeError({SceneErrorKind::InvalidScene, operation, "meshDirectionalLight"});
+            }
+            const auto maps = scene.desc.materialMapCapacity;
+            if (input.request.geometryWork &&
+                (request.frustumCulling != mesh->frustumCulling ||
+                 request.capacity.value_or(maps) != mesh->experimentalCapacity.value_or(maps)))
+            {
+                return MakeError({SceneErrorKind::InvalidScene, operation, "meshGeometryWork"});
+            }
+            if (!input.request.geometryWork)
+            {
+                request.frustumCulling = mesh->frustumCulling;
+                request.capacity = mesh->experimentalCapacity;
+            }
+        }
         // The omitted z >= 0 half-space is constant only for an affine view.
-        const auto& request = *input.request.geometryWork;
         const auto& matrix = view.desc.worldToView;
         if (request.frustumCulling &&
             (matrix[0].w != 0 || matrix[1].w != 0 || matrix[2].w != 0 || matrix[3].w != 1))
@@ -292,6 +322,7 @@ namespace origo::render
             return SceneSessionError{SceneSessionErrorKind::InvalidWork, *error};
         }
         view.work.emplace(std::move(programs), std::get<detail::GeometryWorkPlan>(plan));
+        view.work->plan.mesh = mesh.has_value();
         return view;
     }
 
@@ -360,7 +391,7 @@ namespace origo::render
                     return std::move(*error);
                 }
                 view.emplace(std::get<detail::SceneGpuView>(std::move(planned)));
-                if (view->work)
+                if (requested->request.geometryWork)
                 {
                     observation.emplace(geometryWork);
                     observation->capture = requested->request.workCapture;
@@ -429,6 +460,7 @@ namespace origo::render
                     {
                         SceneViewReceipt frame{receipt, SceneColor(std::move(result.color)),
                                                result.raster, workStatus};
+                        frame.mesh = result.mesh;
                         if (observation && observation->rejectedUpgrade)
                         {
                             frame.rejectedUpgrade = observation->rejectedUpgrade;

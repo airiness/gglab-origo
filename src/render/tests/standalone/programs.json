@@ -1,0 +1,12 @@
+{
+  "namespace": "Project",
+  "programs": [
+    {
+      "name": "SwapChannels",
+      "source": "SwapChannels.slang",
+      "binding": "bindless",
+      "sharedHeaders": ["ColorInputs.h"],
+      "entryPoints": ["fullscreen", "swapChannels"]
+    }
+  ]
+}

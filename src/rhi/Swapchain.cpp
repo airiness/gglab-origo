@@ -26,14 +26,19 @@ namespace origo::rhi
         owner.CheckThread();
         // A remaining token would point at a destroyed implementation.
         ORIGO_DEV_ASSERT(!outstanding || !outstanding->held);
-        if (!drained)
+        if (needsDrain)
         {
-            // Retry the drain after a failed explicit shutdown before releasing native objects.
-            if (const auto error = Drain())
+            try
             {
-                // Test runners for both backends treat this teardown diagnostic as a failure.
-                std::fprintf(stderr, "swapchain teardown: completion unconfirmed (%s: %s)\n",
-                             error->operation.c_str(), error->message.c_str());
+                if (const auto error = Drain())
+                {
+                    std::fprintf(stderr, "swapchain teardown: completion unconfirmed (%s: %s)\n",
+                                 error->operation.c_str(), error->message.c_str());
+                }
+            }
+            catch (...)
+            {
+                std::fputs("swapchain teardown: completion unconfirmed (drain threw)\n", stderr);
             }
         }
         if (retain)
@@ -232,24 +237,27 @@ namespace origo::rhi
     }
 
     std::optional<RhiError> Swapchain::Impl::Drain()
+    try
     {
-        drained = true;
-        retain = false;
+        // Shutdown has already taken ownership. An exception must neither retry the
+        // interrupted wait nor let the destructor release unconfirmed native objects.
+        needsDrain = false;
+        retain = true;
         if (HasPendingImageUse())
         {
-            retain = true;
             return detail::UsageError("swapchain shutdown", "a pending list uses its image");
         }
         if (owner.fault && owner.fault->kind == RhiErrorKind::ExecutionUnknown)
         {
-            retain = true;
             return *owner.fault;
         }
         // After a confirmed device loss the GPU no longer uses the objects.
         const auto stop = [this](RhiError error)
         {
-            drained = false;
             retain = error.kind != RhiErrorKind::DeviceLost;
+            // Preserve the normal fallback for a reported error, including device loss.
+            // An indeterminate execution must never re-enter the wait path.
+            needsDrain = error.kind != RhiErrorKind::ExecutionUnknown;
             return error;
         };
         if (const auto submitted = queue.LastSubmitted())
@@ -269,23 +277,36 @@ namespace origo::rhi
         {
             return stop(owner.RememberFault(std::move(*error)));
         }
+        retain = false;
         return {};
+    }
+    catch (...)
+    {
+        owner.LatchFaultKind(RhiErrorKind::ExecutionUnknown);
+        retain = owner.fault->kind != RhiErrorKind::DeviceLost;
+        throw;
     }
 
     RhiError Swapchain::Impl::DescribeShutdown(RhiError error) const
     {
-        error = queue.DescribeCompletion(std::move(error));
-        if (!outstanding)
-        {
-            error.message += "; no unreturned image";
-            return error;
-        }
-        const auto& image = *outstanding;
-        error.message += std::format("; unreturned acquisition {} (generation {}, image {}, ",
-                                     image.acquisitionId, image.generation, image.imageIndex);
-        error.message += image.stage == Stage::Acquired
-                             ? std::string("acquired)")
-                             : std::format("submitted at timeline {})", image.point);
+        detail::AppendShutdownContext(
+            error,
+            [&]
+            {
+                queue.AppendCompletion(error);
+                if (!outstanding)
+                {
+                    error.message += "; no unreturned image";
+                    return;
+                }
+                const auto& image = *outstanding;
+                error.message +=
+                    std::format("; unreturned acquisition {} (generation {}, image {}, ",
+                                image.acquisitionId, image.generation, image.imageIndex);
+                error.message += image.stage == Stage::Acquired
+                                     ? std::string("acquired)")
+                                     : std::format("submitted at timeline {})", image.point);
+            });
         return error;
     }
 
@@ -380,7 +401,17 @@ namespace origo::rhi
         auto impl = std::move(m_Impl);
         if (auto error = impl->Drain())
         {
-            return impl->DescribeShutdown(std::move(*error));
+            try
+            {
+                return impl->DescribeShutdown(std::move(*error));
+            }
+            catch (...)
+            {
+                // Even transferring the report can fail. The caller must see a terminal
+                // fault before losing the only wrapper that can check presentation.
+                impl->owner.LatchFaultKind(RhiErrorKind::ExecutionUnknown);
+                throw;
+            }
         }
         if (impl->owner.fault)
         {
@@ -446,14 +477,47 @@ namespace origo::rhi
         {
             return *impl.owner.fault;
         }
-        auto result = impl.backend->Present(impl.outstanding->imageIndex, impl.queue);
+        using Result = std::variant<PresentStatus, PresentNotEnqueued, RhiError>;
+        auto disposition = detail::SubmitState::ExecutionUnknown;
+        auto result = [&]
+        {
+            try
+            {
+                return impl.backend->Present(impl.outstanding->imageIndex, impl.queue, disposition);
+            }
+            catch (...)
+            {
+                // A failed report cannot change the queue effect. A rejected image stays
+                // with the caller even if constructing the retry result also throws.
+                if (disposition == detail::SubmitState::NotEnqueued)
+                {
+                    return detail::NativePresentResult{
+                        std::in_place_type<detail::NativeNotEnqueued>};
+                }
+                image.m_Owner = nullptr;
+                if (disposition == detail::SubmitState::Enqueued)
+                {
+                    impl.outstanding.reset();
+                }
+                else
+                {
+                    impl.Lose();
+                    impl.owner.LatchFaultKind(disposition == detail::SubmitState::DeviceLost
+                                                  ? RhiErrorKind::DeviceLost
+                                                  : RhiErrorKind::ExecutionUnknown);
+                }
+                throw;
+            }
+        }();
         if (auto* error = std::get_if<RhiError>(&result))
         {
-            return impl.owner.RememberFault(std::move(*error));
+            impl.owner.LatchFault(*error);
+            return std::move(*error);
         }
         if (auto* retry = std::get_if<detail::NativeNotEnqueued>(&result))
         {
-            return PresentNotEnqueued{std::move(retry->error), std::move(image)};
+            return Result{std::in_place_type<PresentNotEnqueued>, std::move(retry->error),
+                          std::move(image)};
         }
         image.m_Owner = nullptr;
         if (auto* failed = std::get_if<detail::NativePresentError>(&result))
@@ -466,7 +530,8 @@ namespace origo::rhi
             {
                 impl.Lose();
             }
-            return impl.owner.RememberFault(std::move(failed->error));
+            impl.owner.LatchFault(failed->error);
+            return std::move(failed->error);
         }
         impl.outstanding.reset();
         return std::get<PresentStatus>(result);

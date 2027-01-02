@@ -47,11 +47,13 @@ namespace origo::app
         return {};
     }
 
-    rhi::SyncPoint WindowSubmission::Submit(
-        const rg::ExecutionPlan& plan, std::span<const rg::ImportBinding> imports,
-        std::span<const rg::PassCallback> callbacks, std::optional<devtools::ImGuiDrawPass> overlay,
-        rg::GraphRunRecord* run, rg::SynchronizationPlan* synchronization,
-        rg::ExecutionObservation* execution, rg::TimingRequest* timing)
+    rhi::SyncPoint WindowSubmission::Submit(const rg::ExecutionPlan& plan,
+                                            std::span<const rg::ImportBinding> imports,
+                                            std::span<const rg::PassCallback> callbacks,
+                                            rg::GraphRunRecord* run,
+                                            rg::SynchronizationPlan* synchronization,
+                                            rg::ExecutionObservation* execution,
+                                            rg::TimingRequest* timing)
     {
         core::Require(m_CancelImage && !m_CancelList, "No available image for output submission");
         std::vector<rg::RecordedReadback> readbacks;
@@ -67,10 +69,6 @@ namespace origo::app
 
         m_CancelImage.reset();
         m_CancelBatch.emplace(std::get<rg::ExecutionBatch>(std::move(recorded)));
-        if (overlay)
-        {
-            m_Vertices.emplace(std::move(overlay->vertices));
-        }
         if (const auto& error = m_CancelBatch->GetRecordingError())
         {
             throw std::runtime_error("record output submission: " + rhi::FormatError(*error));
@@ -87,7 +85,6 @@ namespace origo::app
             if (!m_CancelBatch->HasPendingList())
             {
                 m_CancelBatch.reset();
-                m_Vertices.reset();
             }
             throw std::runtime_error("submit output submission: " + rhi::FormatError(*error));
         }
@@ -98,7 +95,6 @@ namespace origo::app
             std::move(*m_CancelBatch).TransferRecording(*run, synchronization);
         }
         m_CancelBatch.reset();
-        m_Vertices.reset();
         return submitted.point;
     }
 
@@ -116,6 +112,9 @@ namespace origo::app
             return {};
         }
         m_Present.reset();
+        // A consumed return token must not suppress the next frame, even on error.
+        const bool returned = m_Returning;
+        m_Returning = false;
         if (const auto* error = std::get_if<rhi::RhiError>(&result))
         {
             throw std::runtime_error("present output submission: " + rhi::FormatError(*error));
@@ -129,8 +128,6 @@ namespace origo::app
         {
             m_Rebuild = Rebuild::Suboptimal;
         }
-        const bool returned = m_Returning;
-        m_Returning = false;
         return returned ? std::nullopt : std::optional{status};
     }
 
@@ -161,7 +158,6 @@ namespace origo::app
                 throw std::runtime_error(rhi::FormatError(std::get<rhi::RhiError>(result)));
             }
             m_CancelBatch.reset();
-            m_Vertices.reset();
             if (auto* returned = std::get_if<rhi::ReturnedImage>(&result))
             {
                 SettleReturn(returned->point, std::move(returned->image));

@@ -7,7 +7,7 @@
 #include "ViewerAdapters.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "ViewOptions.h"
 #if ORIGO_VIEWER_WINDOW
 #include "WindowHost.h"
@@ -31,9 +31,6 @@ namespace origo::viewer
     namespace
     {
         using Json = nlohmann::json;
-        // Adapter-selection budget for scene tables, geometry, in-flight views, composite
-        // and overlay, including reserved slots. This is headroom for the reference scenes.
-        constexpr rhi::BindlessDesc kSceneBindings{.resourceCapacity = 256, .samplerCapacity = 8};
         constexpr int kNoAdapter = 77;
 
         enum class Action
@@ -74,6 +71,10 @@ namespace origo::viewer
         {
             Options options;
             bool courtyardRequested = false;
+            bool producerRequested = false;
+            std::optional<bool> light;
+            std::optional<uint32_t> meshCapacity;
+            auto& selection = options.view.selection;
 #if ORIGO_VIEWER_WINDOW
             bool pacingRequested = false;
 #endif
@@ -182,6 +183,33 @@ namespace origo::viewer
 #endif
 #endif
 #endif
+                else if (arg == "--scene-producer")
+                {
+                    core::Require(!producerRequested && ++i < argc,
+                                  "expected one --scene-producer direct|mesh");
+                    producerRequested = true;
+                    const std::string_view value = argv[i];
+                    core::Require(value == "direct" || value == "mesh",
+                                  "expected --scene-producer direct|mesh");
+                    if (value == "mesh")
+                    {
+                        selection.mesh.emplace();
+                    }
+                }
+                else if (arg == "--directional-light")
+                {
+                    core::Require(!light && ++i < argc, "expected one --directional-light on|off");
+                    const std::string_view value = argv[i];
+                    core::Require(value == "on" || value == "off",
+                                  "expected --directional-light on|off");
+                    light = value == "on";
+                }
+                else if (arg == "--mesh-capacity")
+                {
+                    core::Require(!meshCapacity && ++i < argc,
+                                  "expected one --mesh-capacity <sections>");
+                    meshCapacity = ParseUnsigned<uint32_t>(argv[i], "invalid Mesh capacity");
+                }
                 else if (arg == "--geometry-work")
                 {
                     core::Require(!work.request && ++i < argc,
@@ -398,7 +426,8 @@ namespace origo::viewer
                 core::Require(
                     !options.action && options.view.courtyard && !options.view.shot &&
                         options.view.profile.empty() && !options.view.diagnostics &&
-                        !work.request && options.view.animationTime.value_or(0) == 0,
+                        !work.request && light.value_or(true) &&
+                        options.view.animationTime.value_or(0) == 0,
                     "display measurement requires the default courtyard without extra diagnostics");
                 options.view.animationTime = 0;
                 options.view.profile = "all";
@@ -450,6 +479,40 @@ namespace origo::viewer
             core::Require(!options.view.animationTime ||
                               (!options.action && options.view.courtyard && !options.view.shot),
                           "--animation-time requires an interactive courtyard");
+            core::Require(!(producerRequested || light) ||
+                              (options.view.courtyard && (!options.action || offscreenShot)),
+                          "scene producer and lighting require a courtyard run");
+            core::Require(!meshCapacity || selection.mesh,
+                          "--mesh-capacity requires --scene-producer mesh");
+            selection.directionalLight = options.view.courtyard && light.value_or(!selection.mesh);
+            // The Detailed archive schema includes a required directional light.
+            core::Require(options.detailedDirectory.empty() || selection.directionalLight,
+                          "--export-detailed requires a lit Direct courtyard shot");
+            if (selection.mesh)
+            {
+                core::Require(!selection.directionalLight, "Mesh requires --directional-light off");
+                core::Require(options.view.displayMeasurement.empty() &&
+                                  options.benchmark.report.empty(),
+                              "Viewer measurement reports require the Direct producer");
+#if ORIGO_VIEWER_CAPTURE
+                core::Require(!options.view.captureSubmissions,
+                              "Viewer submission evidence requires the Direct producer");
+#endif
+                selection.mesh->experimentalCapacity = meshCapacity;
+                const auto capacity = meshCapacity.value_or(kCourtyardMapCapacity);
+                core::Require(capacity <= kCourtyardMapCapacity,
+                              "Mesh capacity exceeds courtyard material map capacity");
+                core::Require(
+                    !work.request ||
+                        (work.request->capacity.value_or(kCourtyardMapCapacity) == capacity &&
+                         work.request->frustumCulling == selection.mesh->frustumCulling),
+                    "Mesh and --geometry-work must agree on capacity and culling");
+                // The two capture publications must match pixel for pixel. A partial GPU
+                // prefix need not retain the same sections on the next publication.
+                core::Require(options.action != Action::Capture || !capacity ||
+                                  capacity == kCourtyardMapCapacity,
+                              "Repeat capture requires full or zero Mesh capacity");
+            }
             const auto maps = options.view.courtyard ? kCourtyardMapCapacity : kFixtureMapCapacity;
             if (work.request && work.request->capacity > maps)
             {
@@ -518,7 +581,7 @@ namespace origo::viewer
                        "       --execution-receipts records offscreen capture or measurement "
                        "attempts\n"
                        "       --export-detailed <new-directory> saves each delivered Detailed "
-                       "observation for that offscreen shot\n"
+                       "observation for a lit Direct offscreen shot\n"
                        "       --benchmark-offscreen <warmup> <frames> 1080|1440 runs that shot "
                        "continuously without screenshots\n"
                        "       --benchmark-profile counters|scopes|both|graph|selected|all "
@@ -529,6 +592,12 @@ namespace origo::viewer
                        "<milliseconds>]\n"
                        "       --profile-offscreen off|reader|cpu|counters|profile|both runs the "
                        "offscreen scene and composite workload\n"
+                       "       --scene-producer direct|mesh selects courtyard rendering "
+                       "(default direct)\n"
+                       "       --directional-light on|off defaults to on for Direct and must "
+                       "be off for Mesh\n"
+                       "       --mesh-capacity <sections> permits experimental truncation "
+                       "(default full)\n"
                        "       --geometry-work auto|<capacity> requests scene statistics\n"
                        "       --geometry-work detailed:auto|detailed:<capacity> checks generated "
                        "work\n"
@@ -564,7 +633,9 @@ namespace origo::viewer
 #endif
             const auto* presentation = surface ? &*surface : nullptr;
             result.stage = "adapter";
-            auto candidates = Take(instance.EnumerateAdapters({presentation, kSceneBindings}));
+            const bool mesh = options.view.selection.mesh.has_value();
+            const auto bindings = ViewerBindings(mesh);
+            auto candidates = Take(instance.EnumerateAdapters({presentation, bindings}));
             if (options.action == Action::ListAdapters)
             {
                 Json results = Json::array();
@@ -577,8 +648,19 @@ namespace origo::viewer
                 std::cout << results.dump(2) << '\n';
                 return 0;
             }
-            auto selection = SelectViewerAdapters(std::move(candidates), options.adapter);
-            if (selection.attempts.empty() && !options.adapter)
+            const auto role = mesh ? "Viewer Mesh device" : "Viewer device";
+            auto selection = SelectViewerAdapters(std::move(candidates), options.adapter, mesh);
+            if (mesh)
+            {
+                for (const auto& candidate : selection.candidates)
+                {
+                    Emit({{"event", "mesh-candidate"},
+                          {"adapter", DescribeAdapter(candidate.adapter)},
+                          {"limits", DescribeMeshLimits(candidate.meshShader)},
+                          {"rejectionReasons", candidate.rejectionReasons}});
+                }
+            }
+            if (selection.attempts.empty() && !options.adapter && !mesh)
             {
                 result.error =
                     rhi::FormatError(rhi::DescribeSelectionFailure(selection, "Viewer device"));
@@ -587,23 +669,31 @@ namespace origo::viewer
             }
             result.stage = "device";
             auto device = Take(rhi::CreateOnSelectedAdapter<rhi::Device>(
-                selection, "Viewer device",
+                selection, role,
                 [&](const rhi::AdapterId& id)
                 {
                     return instance.CreateDevice(
-                        id, {.presentation = presentation, .bindless = kSceneBindings});
+                        id, {.presentation = presentation, .bindless = bindings});
                 }));
             try
             {
                 const bool vulkan = options.backend == rhi::BackendKind::Vulkan;
                 result.backend = vulkan ? "Vulkan" : "D3D12";
                 result.adapter = device.GetAdapterInfo().name;
-                const Json boot{{"event", "device"},
-                                {"backend", vulkan ? "vulkan" : "d3d12"},
-                                {"profile", vulkan ? "spirv_1_6" : "sm_6_6"},
-                                {"binding", vulkan ? "VulkanMutableV1" : "D3d12DirectV1"},
-                                {"configuration", ORIGO_VIEWER_BUILD_CONFIGURATION},
-                                {"adapter", DescribeAdapter(device.GetAdapterInfo())}};
+                Json boot{{"event", "device"},
+                          {"backend", vulkan ? "vulkan" : "d3d12"},
+                          {"profile", vulkan ? "spirv_1_6" : "sm_6_6"},
+                          {"binding", vulkan ? "VulkanMutableV1" : "D3d12DirectV1"},
+                          {"configuration", ORIGO_VIEWER_BUILD_CONFIGURATION},
+                          {"adapter", DescribeAdapter(device.GetAdapterInfo())}};
+                if (mesh)
+                {
+                    const auto actual = device.GetBindlessInfo();
+                    CheckMeshBindings(actual, vulkan ? rhi::BindlessStrategy::VulkanMutableV1
+                                                     : rhi::BindlessStrategy::D3d12DirectV1);
+                    boot["sceneProducer"] = "mesh";
+                    boot["meshEnabled"] = DescribeMeshLimits(actual->meshShader);
+                }
                 std::cout << "ORIGO_VIEWER " << boot.dump() << std::endl;
                 if (receipts)
                 {
@@ -639,7 +729,7 @@ namespace origo::viewer
 #endif
                 const auto shaders =
                     SceneShaders::Load(shaderDirectory / "SceneShaders",
-                                       options.action != Action::Offscreen, inspection);
+                                       options.action != Action::Offscreen, inspection, mesh);
                 if (options.action == Action::World)
                 {
                     RunWorldCheck(device, shaders.GetArtifacts());
@@ -655,7 +745,8 @@ namespace origo::viewer
                     try
                     {
                         CaptureCourtyard(device, shaders.GetArtifacts(), shot, options.captureImage,
-                                         options.view.work, detailed ? &*detailed : nullptr,
+                                         options.view.selection, options.view.work,
+                                         detailed ? &*detailed : nullptr,
                                          receipts ? &*receipts : nullptr);
                     }
                     catch (...)
@@ -686,8 +777,8 @@ namespace origo::viewer
                 else if (options.action == Action::Benchmark)
                 {
                     BenchmarkCourtyard(device, shaders.GetArtifacts(), *options.view.shot,
-                                       options.benchmark, options.view.work, boot,
-                                       receipts ? &*receipts : nullptr);
+                                       options.benchmark, options.view.selection, options.view.work,
+                                       boot, receipts ? &*receipts : nullptr);
                 }
                 else if (options.action == Action::Offscreen)
                 {

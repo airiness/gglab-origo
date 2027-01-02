@@ -5,6 +5,7 @@
 namespace origo::shader::wire
 {
     inline constexpr std::uint32_t kMagic = 0x4353524f; // ORSC
+    inline constexpr std::uint32_t kOriginalVersion = 1;
 
     // Header fields and directory fields are serialized individually in little-endian byte order.
     inline constexpr std::size_t kMagicOffset = 0;
@@ -29,7 +30,17 @@ namespace origo::shader::wire
     inline constexpr std::size_t kBytecodeOffset = 44;
     inline constexpr std::size_t kBytecodeSizeOffset = 52;
     inline constexpr std::size_t kEntrySize = 60;
+    inline constexpr std::size_t kMaxVerticesOffset = kEntrySize;
+    inline constexpr std::size_t kMaxPrimitivesOffset = 64;
+    inline constexpr std::size_t kPassBytesOffset = 68;
+    inline constexpr std::size_t kPushBytesOffset = 72;
+    inline constexpr std::size_t kMeshProgramEntrySize = 76;
     inline constexpr std::size_t kBytecodeAlignment = 4;
+
+    inline std::size_t EntrySize(std::uint32_t version)
+    {
+        return version == kOriginalVersion ? kEntrySize : kMeshProgramEntrySize;
+    }
 
     template <typename UInt> UInt Read(std::span<const std::byte> bytes, std::size_t offset)
     {
@@ -51,7 +62,8 @@ namespace origo::shader::wire
 
     inline std::span<const std::byte> Record(std::span<const std::byte> bytes, std::size_t index)
     {
-        return bytes.subspan(kHeaderSize + index * kEntrySize, kEntrySize);
+        const auto stride = EntrySize(Read<std::uint32_t>(bytes, kVersionOffset));
+        return bytes.subspan(kHeaderSize + index * stride, stride);
     }
 
     inline std::string_view Text(std::span<const std::byte> bytes)

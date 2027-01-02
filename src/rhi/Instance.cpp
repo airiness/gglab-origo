@@ -28,7 +28,8 @@ namespace origo::rhi
 
         bool MatchesBindlessRequest(const BindlessInfo& info, const BindlessDesc& request)
         {
-            return info.resourceCapacity == request.resourceCapacity &&
+            return info.meshShader.has_value() == request.meshShader &&
+                   info.resourceCapacity == request.resourceCapacity &&
                    info.samplerCapacity == request.samplerCapacity &&
                    (info.strategy == BindlessStrategy::VulkanMutableV1 ||
                     info.strategy == BindlessStrategy::D3d12DirectV1) &&
@@ -41,6 +42,15 @@ namespace origo::rhi
         std::variant<std::unique_ptr<detail::InstanceBackend>, RhiError>
         CreateBackend(const InstanceDesc& desc)
         {
+#if !ORIGO_RHI_HAS_PRESENTATION
+            if (desc.presentation &&
+                ((desc.backend == BackendKind::Vulkan && ORIGO_RHI_HAS_VULKAN) ||
+                 (desc.backend == BackendKind::D3D12 && ORIGO_RHI_HAS_D3D12)))
+            {
+                return RhiError{
+                    "instance creation", "presentation requires a window implementation", {}};
+            }
+#endif
             switch (desc.backend)
             {
             case BackendKind::Vulkan:
@@ -99,6 +109,12 @@ namespace origo::rhi
                                         std::unique_ptr<detail::InstanceBackend> backend)
     {
         return Instance(std::make_unique<Instance::Impl>(kind, std::move(backend)));
+    }
+
+    detail::InstanceBackend& InstanceAssembly::GetBackend(Instance& instance)
+    {
+        instance.m_Impl->CheckThread();
+        return *instance.m_Impl->backend;
     }
 
     Instance::Instance(std::unique_ptr<Impl> impl) : m_Impl(std::move(impl))

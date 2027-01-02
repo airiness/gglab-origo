@@ -7,15 +7,14 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+from capture_features import VIEWER
 from d3d12_diagnostics import D3D12_DEBUG_ENV
 from graph_receipts import verify_graphs
 from replay import collect
-import run_courtyard_capture as courtyard
 from verify_package import (CLEAR_FILES, HEIGHT, MAX_METADATA_BYTES, MAX_PAYLOAD_BYTES, NPY, WIDTH,
                             check_validation, decode, digest, inventory, load_manifest, not_reparse_point, read,
                             read_execution, require, same, verify_clear, verify_detailed,
                             verify_measurement)
-import viewer_receipts
 from vulkan_layers import layer_settings
 
 
@@ -56,8 +55,13 @@ def package(root, reference, entry=None):
     return locator, verdict, data
 
 
+# Compare the view separately from the shot and animation phase.
+VIEW_FIELDS = ("extent", "worldToView", "verticalFovRadians", "nearPlaneMeters",
+               "clearColor", "directionalLight", "light")
+
+
 def view(frame):
-    return {k: frame[k] for k in courtyard.VIEW_FIELDS if k in frame and k not in ("shot", "animationPhaseSeconds")}
+    return {k: frame[k] for k in VIEW_FIELDS if k in frame}
 
 
 def device(info):
@@ -324,6 +328,10 @@ class Side:
             self.conditions["profiled"] = result["profiled"]
 
     def viewer(self, result, text, plan):
+        require(VIEWER, "Cannot verify Viewer replay without the Viewer receipt checks")
+        import run_courtyard_capture as courtyard
+        import viewer_receipts
+
         observed = dict(run=None, submissions=[])
         records = viewer_receipts.collect(text, observed)
         require(records[-1] == dict(event="complete", status="passed"), "Viewer did not complete")

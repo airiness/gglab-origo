@@ -10,6 +10,15 @@ namespace origo::viewer
 {
     struct SceneShaders
     {
+        struct MeshPrograms
+        {
+            std::vector<std::byte> clearGroups;
+            std::vector<std::byte> expandGroups;
+            std::vector<std::byte> finalizeDraw;
+            std::vector<std::byte> visibility;
+            std::vector<std::byte> resolve;
+        };
+
         std::vector<std::byte> clear;
         std::vector<std::byte> scatter;
         std::vector<std::byte> probe;
@@ -23,9 +32,11 @@ namespace origo::viewer
         std::vector<std::byte> buildFixed{};
         std::vector<std::byte> clearChecks{};
         std::vector<std::byte> consume{};
+        std::optional<MeshPrograms> mesh{};
 
         static SceneShaders Load(const std::filesystem::path& directory, bool includeView = false,
-                                 std::optional<render::GeometryWorkInspection> inspection = {});
+                                 std::optional<render::GeometryWorkInspection> inspection = {},
+                                 bool includeMesh = false);
         [[nodiscard]] render::SceneShaderArtifacts GetArtifacts() const
         {
             render::SceneShaderArtifacts result{clear,    scatter,   probe,
@@ -37,6 +48,11 @@ namespace origo::viewer
                 {
                     result.work->detailed.emplace(clearFixed, buildFixed, clearChecks, consume);
                 }
+            }
+            if (mesh)
+            {
+                result.mesh.emplace(mesh->clearGroups, mesh->expandGroups, mesh->finalizeDraw,
+                                    mesh->visibility, mesh->resolve);
             }
             return result;
         }

@@ -16,7 +16,8 @@ namespace origo::rhi
     {
         Vertex,
         Fragment,
-        Compute
+        Compute,
+        Mesh
     };
 
     enum class ShaderProfile
@@ -62,6 +63,22 @@ namespace origo::rhi
         ColorBlendMode colorBlend = ColorBlendMode::Opaque;
     };
 
+    // Supply the local size and declared output bounds from the selected mesh entry.
+    // RHI checks the supplied metadata against device limits. It does not reflect bytecode
+    // or infer output storage and shared memory use from the output counts.
+    struct MeshPipelineDesc
+    {
+        PipelineShader mesh;
+        PipelineShader fragment;
+        std::array<uint32_t, 3> threadGroupSize{};
+        uint32_t maxOutputVertices = 0;
+        uint32_t maxOutputPrimitives = 0;
+        TextureFormat colorFormat = TextureFormat::Rgba8Unorm;
+        CullMode cullMode = CullMode::None;
+        std::optional<TextureFormat> depthFormat;
+        ColorBlendMode colorBlend = ColorBlendMode::Opaque;
+    };
+
     struct ComputePipelineDesc
     {
         PipelineShader compute;
@@ -86,5 +103,6 @@ namespace origo::rhi
     };
 
     using OwnedGraphicsPipeline = OwnedPipeline<GraphicsPipelineHandle>;
+    using OwnedMeshPipeline = OwnedPipeline<MeshPipelineHandle>;
     using OwnedComputePipeline = OwnedPipeline<ComputePipelineHandle>;
 }

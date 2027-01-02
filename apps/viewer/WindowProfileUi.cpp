@@ -62,12 +62,15 @@ namespace origo::viewer
         ImGui::SameLine();
         const bool showHistory =
             m_ShowMeasure && m_Profiler.Display() == devtools::ProfilerDisplay::Expanded;
+        // The measurement export schema only represents direct geometry counts.
+        ImGui::BeginDisabled(m_Mesh);
         if (ImGui::Button(showHistory ? "History" : "Measure"))
         {
             m_ShowMeasure = !showHistory;
             m_OpenMeasure = m_ShowMeasure;
         }
         ReportControl(m_Diagnostics, showHistory ? "History" : "Measure");
+        ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextDisabled("v%llu  | Work %s", m_Profile ? m_Profile->Version() : 0,
                             workEnabled ? "on" : "off");

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -50,7 +51,103 @@ def verify_geometry(frame, first):
     require(actual == expected, f"unexpected geometry storage traffic {actual}")
 
 
+# The Viewer wire version is independent of GraphRunRecord's in-memory schema.
+COMMAND_SCHEMA_VERSION = 1
+COMMAND_PAYLOAD = {"dispatch": "groups", "draw": "draw", "mesh-indirect": "meshDraw"}
+ACCESS_READ = 0  # rendergraph::AccessMode::Read
+INDIRECT_ARGUMENT = 10  # rendergraph::Usage::IndirectArgument
+INDIRECT_BYTES = 3 * 4  # One MeshIndirectRecord of three uint32s.
+
+
+def uint(value, bits=32):
+    return type(value) is int and 0 <= value < 1 << bits
+
+
+def verify_mesh_draw(draw, command, passes):
+    require(isinstance(draw, dict) and set(draw) == {
+        "argumentAccess", "offsetBytes", "sizeBytes", "viewport", "scissor"
+    }, "invalid mesh draw payload")
+    index = draw["argumentAccess"]
+    accesses = passes[command["pass"]]["accesses"]
+    require(uint(index, 64) and index in command["accesses"] and index < len(accesses),
+            "invalid mesh argument access")
+    usage, mode = accesses[index].get("usage"), accesses[index].get("mode")
+    require(uint(usage) and usage == INDIRECT_ARGUMENT and uint(mode) and mode == ACCESS_READ,
+            "invalid mesh argument access")
+    offset, size = draw["offsetBytes"], draw["sizeBytes"]
+    require(uint(offset, 64) and offset % 4 == 0 and uint(size, 64)
+            and size == INDIRECT_BYTES and offset + size < 1 << 64, "invalid mesh argument range")
+    for field in ("viewport", "scissor"):
+        rect = draw[field]
+        require(isinstance(rect, dict) and set(rect) == {"x", "y", "width", "height"},
+                f"invalid mesh {field}")
+        if field == "viewport":
+            require(all(type(x) in (float, int) and 0 <= x <= 2**32 - 1 and math.isfinite(x)
+                        for x in rect.values()), "invalid mesh viewport")
+        else:
+            require(all(uint(x) for x in rect.values()), "invalid mesh scissor")
+        require(rect["width"] > 0 and rect["height"] > 0, f"empty mesh {field}")
+
+
+def read_commands(graph):
+    """Read tagged Viewer commands or normalize an untagged v5 dispatch/draw archive."""
+    require(type(graph.get("runSchemaVersion")) is int and graph["runSchemaVersion"] == 5,
+            "unsupported graph run schema")
+    legacy = "commandSchemaVersion" not in graph
+    if not legacy:
+        require(type(graph["commandSchemaVersion"]) is int and graph["commandSchemaVersion"] == COMMAND_SCHEMA_VERSION,
+                "unsupported Viewer command schema")
+    require(isinstance(graph.get("commands"), list), "invalid graph command list")
+    # Check the wire type before Python aliases False, 0.0 and 0 as dictionary keys.
+    require(all(uint(p.get("index"), 64) for p in graph["passes"]), "invalid command pass index")
+    passes = {p["index"]: p for p in graph["passes"]}
+    require(len(passes) == len(graph["passes"]), "duplicate command pass")
+    result = []
+    for command in graph["commands"]:
+        require(isinstance(command, dict), "invalid graph command")
+        if legacy:
+            require("kind" not in command and ("groups" in command) != ("draw" in command),
+                    "ambiguous legacy command")
+            kind = "dispatch" if "groups" in command else "draw"
+        else:
+            kind = command.get("kind")
+            require(isinstance(kind, str) and kind in COMMAND_PAYLOAD, "unsupported command kind")
+        payload = COMMAND_PAYLOAD[kind]
+        fields = {"name", "pass", "accesses", payload}
+        if not legacy:
+            fields.add("kind")
+        require(set(command) - {"inputs"} == fields and isinstance(command["name"], str),
+                f"wrong {kind} payload")
+        index = command["pass"]
+        require(uint(index, 64) and index in passes and isinstance(command["accesses"], list)
+                and all(uint(i, 64) and i < len(passes[index]["accesses"]) for i in command["accesses"]),
+                "invalid command pass or accesses")
+        value = command[payload]
+        if kind == "dispatch":
+            require(isinstance(value, list) and len(value) == 3 and all(uint(x) for x in value),
+                    "invalid dispatch groups")
+        elif kind == "draw":
+            require(isinstance(value, dict)
+                    and set(value) == {"firstVertex", "vertexCount", "firstInstance", "instanceCount"}
+                    and all(uint(x) for x in value.values()), "invalid draw arguments")
+        else:
+            verify_mesh_draw(value, command, passes)
+        result.append(dict(command, kind=kind))
+    return result
+
+
+def read_direct_commands(graph):
+    commands = read_commands(graph)
+    require(all(c["kind"] in ("draw", "dispatch") for c in commands),
+            "unexpected command in direct courtyard evidence")
+    return commands
+
+
 def verify_graphs(scene, output, scene_point, output_point, revision, target):
+    # verify_courtyard_work checks the scene commands against the selected recipe.
+    commands = read_direct_commands(output)
+    require(len(commands) == 1 and commands[0]["kind"] == "draw",
+            "expected one composite draw")
     require(scene["point"] == scene_point < output_point == output["point"]
             and "Geometry Pass" in [entry["name"] for entry in scene["passes"]]
             and [entry["name"] for entry in output["passes"]] == ["Composite scene color"],
@@ -63,9 +160,8 @@ def verify_graphs(scene, output, scene_point, output_point, revision, target):
 
 
 def verify_command_inputs(graph, inspection, capacity):
-    require(graph.get("shaderInputs") == "available" and graph.get("runSchemaVersion") == 5,
-            "missing recorded shader inputs")
-    commands = graph["commands"]
+    require(graph.get("shaderInputs") == "available", "missing recorded shader inputs")
+    commands = read_direct_commands(graph)
     draws = [c for c in commands if c["name"] == "Draw geometry section"]
     require(len(draws) == len(FIXED), "missing geometry draws")
 
@@ -148,7 +244,7 @@ def verify_work_graph(graph, status, inspection, capacity):
             and set(readbacks.values()) == {name.capitalize() + " readback" for name in copies}
             and {e["resource"] for e in graph["exports"] if e["resource"] in readbacks} == set(readbacks),
             f"{status}: wrong work readbacks or exports: {readbacks}")
-    # Copy passes have resolved accesses, not RecordedCommands (draws and dispatches only).
+    # Copy passes have resolved accesses and no recorded shader commands.
     for entry in graph["passes"]:
         if entry["name"] in passes.values() and entry["name"].startswith("Copy "):
             name = entry["name"][5:].capitalize()
@@ -192,11 +288,19 @@ def expect_budget_full(args):
 
 
 def verify_courtyard_work(records, args, shot):
+    # This recipe proves a lit Direct frame. Even a static Mesh clear can have zero
+    # indirect commands, so the graph's command kinds alone cannot identify it.
+    for item in records:
+        if item["event"] in ("device", "courtyard-capture", "window-publication"):
+            require(item.get("sceneProducer", "direct") == "direct" and "mesh" not in item,
+                    "expected the Direct courtyard producer")
     work = verify_work(records, args.geometry_work)
     frames = [r for r in records if r["event"] in ("courtyard-capture", "window-publication")]
     inspection, capacity = work_request(args.geometry_work, len(FIXED)) if args.geometry_work else (None, 0)
     for frame in frames:
         verify_view(frame, shot)
+        require(frame.get("directionalLight") is True and "light" in frame,
+                "expected a lit Direct courtyard frame")
         status = frame["geometryWorkStatus"]
         require((status != "None") == bool(inspection), "work request silently disabled")
         if status == "BudgetFull":
@@ -307,7 +411,7 @@ def offscreen(cmd, env, cwd, out, shot, args):
                      validation=validation_evidence(text, args.backend, args.strict_validation))
 
 
-def verify_offscreen_records(records, shot, args):
+def verify_offscreen_delivery(records, shot, args):
     device, = [record for record in records if record["event"] == "device"]
     initial, repeat = [record for record in records if record["event"] == "courtyard-capture"]
     work = verify_courtyard_work(records, args, shot)
@@ -331,8 +435,22 @@ def verify_offscreen_records(records, shot, args):
     return device, [initial, repeat], work
 
 
+def comparison_frame(frame):
+    """Give Compare one command representation without rewriting either source graph."""
+    def tagged(graph):
+        return dict(graph, commandSchemaVersion=COMMAND_SCHEMA_VERSION,
+                    commands=read_direct_commands(graph))
+
+    return dict(frame, sceneGraph=tagged(frame["sceneGraph"]), outputGraph=tagged(frame["outputGraph"]))
+
+
+def verify_offscreen_records(records, shot, args):
+    device, frames, work = verify_offscreen_delivery(records, shot, args)
+    return device, [comparison_frame(frame) for frame in frames], work
+
+
 def verify_offscreen(records, image, shot, args):
-    device, frames, work = verify_offscreen_records(records, shot, args)
+    device, frames, work = verify_offscreen_delivery(records, shot, args)
     rgb = read_ppm(image)
     verify_image(rgb)
     return rgb, {"device": device, "frames": frames, **work_evidence(work)}

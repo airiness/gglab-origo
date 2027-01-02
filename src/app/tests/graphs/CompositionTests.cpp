@@ -307,13 +307,13 @@ int main(int argc, char** argv)
         if (argc == 4 && std::string_view(argv[3]) == "--contracts")
         {
             Contracts(shader, imgui);
-#if ORIGO_PLATFORM(WINDOWS)
+#if ORIGO_RHI_HAS_WIN32_SURFACE
             CheckWindowSettlement(shader, imgui);
 #endif
             return 0;
         }
         const auto options = Parse(std::span(argv + 3, static_cast<size_t>(argc - 3)));
-#if ORIGO_PLATFORM(WINDOWS)
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         if (options.window)
         {
             return RunWindow(options, shader, imgui);

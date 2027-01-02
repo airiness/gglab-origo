@@ -4,7 +4,7 @@
 
 #include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
-#include <origo/rhi/Surface.h>
+#include <origo/rhi/win32/Surface.h>
 #include <origo/rhi/Swapchain.h>
 
 #if ORIGO_RHI_HAS_D3D12
@@ -223,7 +223,7 @@ namespace
             return false;
         }
         auto& other = std::get<rhi::Instance>(createdInstance);
-        auto createdSurface = rhi::Surface::Create(other, window);
+        auto createdSurface = rhi::win32::CreateSurface(other, window);
         if (const auto* error = std::get_if<rhi::RhiError>(&createdSurface))
         {
             PrintWindowError(*error);
@@ -384,7 +384,7 @@ namespace
             return PrintWindowError(*error);
         }
         auto& instance = std::get<rhi::Instance>(created);
-        auto target = rhi::Surface::Create(instance, {window.handle, module});
+        auto target = rhi::win32::CreateSurface(instance, {window.handle, module});
         if (const auto* error = std::get_if<rhi::RhiError>(&target))
         {
             return PrintWindowError(*error);

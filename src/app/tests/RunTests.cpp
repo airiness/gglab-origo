@@ -1,5 +1,7 @@
+#include <origo/app/ExecutionRun.h>
+#include <origo/app/Run.h>
+
 #include <origo/core/Require.h>
-#include <origo/viewer/Run.h>
 
 #include <iostream>
 
@@ -7,22 +9,14 @@ int main()
 try
 {
     using namespace origo;
-    using app::RunMode;
-    constexpr const char* help[] = {"app", "--help"};
-    constexpr const char* list[] = {"app", "--list-adapters"};
-    constexpr const char* offscreen[] = {"app", "--offscreen-check"};
-    constexpr const char* invalid[] = {"app", "--unknown"};
-    for (const auto* args : {help, list, offscreen, invalid})
-    {
-        const auto rejected = viewer::Run(2, args, RunMode::WindowOnly);
-        core::Require(rejected.exitCode == 1 && !rejected.threadQuit && !rejected.cleanupFailed &&
-                          rejected.stage == "arguments" && !rejected.error.empty(),
-                      "Viewer did not reject a non-window request at the entry point");
-
-        const auto result = viewer::Run(2, help, RunMode::CommandLine);
-        core::Require(result.exitCode == 0 && !result.threadQuit && !result.cleanupFailed,
-                      "Command-line help did not return normally after rejection");
-    }
+    const auto first = app::NewExecutionRun();
+    const app::RunResult result;
+    core::Require(result.exitCode != 0 && !result.threadQuit && !result.cleanupFailed &&
+                      !result.cancelled && result.stage == "arguments" && result.error.empty(),
+                  "A new run must start with an unsuccessful argument result");
+    const auto second = app::NewExecutionRun();
+    core::Require(first && second && first != second,
+                  "Execution identities must be nonzero and distinct");
     return 0;
 }
 catch (const std::exception& error)

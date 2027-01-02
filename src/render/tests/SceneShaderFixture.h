@@ -3,6 +3,9 @@
 #include <origo/core/BinaryFile.h>
 #include <origo/render/SceneShaderArtifacts.h>
 
+#include <origo/rhi/Device.h>
+
+#include <array>
 #include <deque>
 #include <filesystem>
 #include <stdexcept>
@@ -11,6 +14,24 @@
 
 namespace origo::render::test
 {
+    inline rhi::OwnedGraphicsPipeline MakeColorPipeline(rhi::Device& device)
+    {
+        // The scripted backend validates recording and settlement, not shader bytecode.
+        constexpr std::array<std::byte, sizeof(uint32_t)> code{};
+        const auto stage = [&](rhi::ShaderStage type)
+        {
+            return rhi::PipelineShader{type,
+                                       rhi::ShaderProfile::VulkanSpirv16,
+                                       rhi::BindlessStrategy::VulkanMutableV1,
+                                       "main",
+                                       code,
+                                       0,
+                                       sizeof(uint32_t)};
+        };
+        return std::get<rhi::OwnedGraphicsPipeline>(device.CreateGraphicsPipeline(
+            {stage(rhi::ShaderStage::Vertex), stage(rhi::ShaderStage::Fragment)}));
+    }
+
     // The fixture owns the container bytes across copies and mutations of the borrowed sets.
     class SceneShaderFixture
     {
@@ -38,6 +59,15 @@ namespace origo::render::test
         {
             shaders.work = CompactWorkShaders{Load("ClearCompactWork.orsc"),
                                               Load("AppendWork.orsc"), Load("FinalizeWork.orsc")};
+            return shaders;
+        }
+
+        SceneShaderArtifacts Mesh(SceneShaderArtifacts shaders)
+        {
+            shaders.mesh =
+                SceneMeshShaders{Load("ClearMeshGroups.orsc"), Load("ExpandMeshGroups.orsc"),
+                                 Load("FinalizeMeshDraw.orsc"), Load("MeshVisibility.orsc"),
+                                 Load("ResolveVisibility.orsc")};
             return shaders;
         }
 

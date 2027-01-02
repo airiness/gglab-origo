@@ -59,6 +59,7 @@ namespace
     void CheckPresent()
     {
         constexpr const char* operation = "vkQueuePresentKHR";
+        auto disposition = detail::SubmitState::ExecutionUnknown;
         constexpr const char* context = "swapchain present";
         struct StatusCase
         {
@@ -74,7 +75,7 @@ namespace
         for (const auto& test : statuses)
         {
             origo::core::Require(
-                Take(vulkan::ClassifyPresent(test.result)) == test.status &&
+                Take(vulkan::ClassifyPresent(test.result, disposition)) == test.status &&
                     vulkan::IsPresentEnqueued(test.result),
                 std::format("unexpected present status or queue effect for VkResult {}",
                             static_cast<int32_t>(test.result)));
@@ -82,9 +83,11 @@ namespace
 
         for (const auto result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY})
         {
-            const auto rejected = Take<detail::NativeNotEnqueued>(vulkan::ClassifyPresent(result));
+            const auto rejected =
+                Take<detail::NativeNotEnqueued>(vulkan::ClassifyPresent(result, disposition));
             CheckDiagnostic(rejected.error, operation, context, result, RhiErrorKind::Backend);
-            origo::core::Require(!vulkan::IsPresentEnqueued(result),
+            origo::core::Require(!vulkan::IsPresentEnqueued(result) &&
+                                     disposition == detail::SubmitState::NotEnqueued,
                                  "a rejected present queued a semaphore wait");
         }
 
@@ -103,7 +106,7 @@ namespace
         for (const auto& test : errors)
         {
             const auto failed =
-                Take<detail::NativePresentError>(vulkan::ClassifyPresent(test.result));
+                Take<detail::NativePresentError>(vulkan::ClassifyPresent(test.result, disposition));
             CheckDiagnostic(failed.error, operation, context, test.result, test.kind);
             origo::core::Require(
                 failed.returned == test.returned &&

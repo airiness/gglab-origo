@@ -1,7 +1,7 @@
 #include "../OffscreenProfile.h"
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
-#include "../ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 
 #include <origo/core/Require.h>
 #include <origo/rhi/Instance.h>

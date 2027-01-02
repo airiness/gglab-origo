@@ -54,7 +54,8 @@ namespace origo::rhi::d3d12
     }
 
     std::optional<RhiError> CheckBindless(ID3D12Device& device, const BindlessDesc& request,
-                                          std::vector<std::string>& reasons)
+                                          std::vector<std::string>& reasons,
+                                          std::optional<MeshShaderLimits>* meshLimits)
     {
         D3D12_FEATURE_DATA_SHADER_MODEL shader{D3D_SHADER_MODEL_6_6};
         D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
@@ -79,6 +80,23 @@ namespace origo::rhi::d3d12
                                       "bindless RGBA8 sampling"))
         {
             return error;
+        }
+        if (request.meshShader)
+        {
+            D3D12_FEATURE_DATA_D3D12_OPTIONS7 mesh{};
+            if (auto error =
+                    CheckFeature(device, D3D12_FEATURE_D3D12_OPTIONS7, mesh, "mesh shader tier"))
+            {
+                return error;
+            }
+            if (mesh.MeshShaderTier < D3D12_MESH_SHADER_TIER_1)
+            {
+                reasons.emplace_back("Mesh Shader Tier 1 required, unsupported");
+            }
+            else if (meshLimits)
+            {
+                *meshLimits = kMeshLimits;
+            }
         }
         if (shader.HighestShaderModel < D3D_SHADER_MODEL_6_6)
         {
@@ -119,6 +137,10 @@ namespace origo::rhi::d3d12
                  owner.MaxBufferSize(),           D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
                  abi::kMaxPassConstantBytes}
     {
+        if (request.meshShader)
+        {
+            m_Info.meshShader = kMeshLimits;
+        }
     }
 
     Bindless::~Bindless()

@@ -311,6 +311,14 @@ namespace origo::rhi::fake
                 gpu.draws.push_back(arguments);
             }
 
+            void DrawMeshIndirect(detail::PipelineBackend&, detail::BufferBackend& buffer,
+                                  const DrawMeshIndirectArguments& arguments) override
+            {
+                Expect(State::Recording, "drew mesh outside recording");
+                Use(static_cast<Buffer&>(buffer).resource.GetId());
+                gpu.meshDraws.push_back(arguments);
+            }
+
             void Copy(detail::BufferBackend& source, detail::BufferBackend& destination,
                       BufferCopyRegion region) override
             {
@@ -482,6 +490,10 @@ namespace origo::rhi::fake
                                  512,
                                  128 * 1024}
             {
+                if (request.meshShader)
+                {
+                    info.meshShader = gpu.meshShader;
+                }
                 ++gpu.live.bindless;
             }
 
@@ -500,7 +512,7 @@ namespace origo::rhi::fake
             }
 
             BindlessInfo GetInfo() const override { return info; }
-            detail::PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) override
+            detail::PipelineResult CreatePipeline(const detail::RasterPipelineDesc& desc) override
             {
                 return AllocatePipeline(desc.colorBlend);
             }
@@ -778,7 +790,8 @@ namespace origo::rhi::fake
             }
 
             std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
-                                                          const char* context) override
+                                                          const char* context,
+                                                          RhiErrorKind& failureKind) override
             {
                 const auto operation = ClassifyWait(context);
                 if (!operation)
@@ -791,6 +804,11 @@ namespace origo::rhi::fake
                 {
                     if (std::holds_alternative<RhiError>(*planned))
                     {
+                        failureKind = std::get<RhiError>(*planned).kind;
+                        if (gpu.waitDiagnostic)
+                        {
+                            gpu.waitDiagnostic();
+                        }
                         return TakeError(std::move(*planned));
                     }
                     return std::get<CompletionStatus>(*planned);
@@ -1003,9 +1021,8 @@ namespace origo::rhi::fake
                 };
             }
 
-            std::variant<PresentStatus, detail::NativeNotEnqueued, detail::NativePresentError,
-                         RhiError>
-            Present(uint32_t index, detail::QueueProgress&) override
+            detail::NativePresentResult Present(uint32_t index, detail::QueueProgress&,
+                                                detail::SubmitState& disposition) override
             {
                 ++m_Gpu.presentAttempts;
                 const auto point = m_Submission.point;
@@ -1019,6 +1036,11 @@ namespace origo::rhi::fake
                 {
                     if (auto* rejected = std::get_if<detail::NativeNotEnqueued>(&*planned))
                     {
+                        disposition = detail::SubmitState::NotEnqueued;
+                        if (m_Gpu.presentDiagnostic)
+                        {
+                            m_Gpu.presentDiagnostic();
+                        }
                         return std::move(*rejected);
                     }
                     if (const auto* status = std::get_if<PresentStatus>(&*planned))
@@ -1032,7 +1054,12 @@ namespace origo::rhi::fake
                         // image that was not returned stays acquired.
                         if (failed->returned)
                         {
+                            disposition = detail::SubmitState::Enqueued;
                             QueuePresent(point);
+                        }
+                        if (m_Gpu.presentDiagnostic)
+                        {
+                            m_Gpu.presentDiagnostic();
                         }
                         return std::move(*failed);
                     }
@@ -1077,6 +1104,10 @@ namespace origo::rhi::fake
             {
                 if (auto planned = m_Gpu.Record(Operation::DrainPresentation))
                 {
+                    if (m_Gpu.drainDiagnostic)
+                    {
+                        std::exchange(m_Gpu.drainDiagnostic, nullptr)();
+                    }
                     return TakeError(std::move(*planned));
                 }
                 if (!m_Gpu.lost && progress.LastCompleted() < m_LastPresented)
@@ -1224,6 +1255,10 @@ namespace origo::rhi::fake
             {
                 static_cast<void>(gpu.Record(Operation::CheckBindless));
                 std::vector<std::string> reasons;
+                if (request.meshShader && !gpu.meshShader)
+                {
+                    reasons.emplace_back("mesh shaders unavailable");
+                }
                 if (!gpu.supportsBindless)
                 {
                     reasons.emplace_back("bindless feature is unavailable");
@@ -1242,7 +1277,11 @@ namespace origo::rhi::fake
             std::variant<std::vector<AdapterCandidate>, RhiError>
             EnumerateBindless(const detail::SurfaceBackend*, const BindlessDesc& request) override
             {
-                return std::vector{AdapterCandidate{{}, DescribeAdapter(), CheckBindless(request)}};
+                return std::vector{
+                    AdapterCandidate{{},
+                                     DescribeAdapter(),
+                                     CheckBindless(request),
+                                     request.meshShader ? gpu.meshShader : std::nullopt}};
             }
 
             std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
@@ -1284,11 +1323,18 @@ namespace origo::rhi::fake
                 return result;
             }
 
-            std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-            CreateSurface(Win32WindowHandle) override
+            std::unique_ptr<detail::SurfaceBackend> MakeSurface()
             {
                 return std::make_unique<Surface>(gpu, retainNative);
             }
+
+#if ORIGO_RHI_HAS_PRESENTATION
+            std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
+            CreateSurface(const detail::WindowBorrow&) override
+            {
+                return MakeSurface();
+            }
+#endif
 
             void RetainNativeUntilExit() override { retainNative = true; }
 
@@ -1363,5 +1409,11 @@ namespace origo::rhi::fake
     rhi::Instance CreateInstance(Gpu& gpu)
     {
         return InstanceAssembly::Assemble(BackendKind::Vulkan, std::make_unique<Instance>(gpu));
+    }
+
+    rhi::Surface CreateSurface(rhi::Instance& instance)
+    {
+        auto& backend = static_cast<Instance&>(InstanceAssembly::GetBackend(instance));
+        return InstanceAssembly::AssembleSurface(instance, backend.MakeSurface());
     }
 }

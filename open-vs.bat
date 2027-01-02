@@ -31,14 +31,16 @@ echo Origo Development Workspace
 echo.
 echo 1. All
 echo 2. Viewer
+echo 3. Geometry Foundry
 echo.
-call :readMenuChoice 12 "Select a workspace [1-2, Enter for All]"
-if errorlevel 3 exit /b 1
+call :readMenuChoice 123 "Select a workspace [1-3, Enter for All]"
+if errorlevel 4 exit /b 1
 if not errorlevel 1 exit /b 0
 if errorlevel 2 set "workspace=viewer"
+if errorlevel 3 set "workspace=foundry"
 
 :selectStudio
-if not "%workspace%"=="all" if not "%workspace%"=="viewer" goto usage
+if not "%workspace%"=="all" if not "%workspace%"=="viewer" if not "%workspace%"=="foundry" goto usage
 if defined requestedPreset (
     if not "%requestedPreset%"=="windows-vs2026-x64" if not "%requestedPreset%"=="windows-x64" goto usage
 )
@@ -81,12 +83,18 @@ set "solutionName=Origo.sln"
 echo Using CMake preset %preset%
 set "cmake=%vsDir%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 set "buildDir=%~dp0build\%preset%"
-set "viewerOptions="
+set "workspaceOptions="
 if "%workspace%"=="viewer" (
     set "buildDir=%~dp0build\%preset%-viewer"
-    set "viewerOptions=-DORIGO_BUILD_VIEWER=ON -DORIGO_BUILD_HUB=OFF"
+    set "workspaceOptions=-DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_FOUNDRY=OFF -DORIGO_BUILD_FOUNDRY_WINDOW=OFF -DORIGO_APP_COMPONENTS="
+    set "filter=Viewer"
 )
-"%cmake%" --preset "%preset%" -S "%~dp0." -B "%buildDir%" %viewerOptions%
+if "%workspace%"=="foundry" (
+    set "buildDir=%~dp0build\%preset%-foundry"
+    set "workspaceOptions=-DORIGO_BUILD_HUB=OFF -DORIGO_BUILD_VIEWER=OFF -DORIGO_APP_COMPONENTS=app_entry;graph_capture -DORIGO_BUILD_CAPTURE=ON"
+    set "filter=Foundry"
+)
+"%cmake%" --preset "%preset%" -S "%~dp0." -B "%buildDir%" %workspaceOptions%
 if errorlevel 1 goto failed
 set "solution=%buildDir%\%solutionName%"
 if not exist "%solution%" (
@@ -104,9 +112,9 @@ if errorlevel 1 (
     echo Install Python 3.8 or newer to generate the solution filter. 1>&2
     goto failed
 )
-%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" viewer
+%pythonCommand% "%~dp0tools\generate_vs_filter.py" "%solution%" "%workspace%"
 if errorlevel 1 goto failed
-set "openPath=%buildDir%\Origo.Viewer.slnf"
+set "openPath=%buildDir%\Origo.%filter%.slnf"
 
 :open
 echo Opening "%openPath%"
@@ -146,7 +154,7 @@ popd
 exit /b 0
 
 :usage
-echo Usage: open-vs.bat [all ^| viewer] [--preset ^<preset^>] 1>&2
+echo Usage: open-vs.bat [all ^| viewer ^| foundry] [--preset ^<preset^>] 1>&2
 echo        open-vs.bat ^<preset^> 1>&2
 echo Use all for module projects and tests. 1>&2
 echo Presets: windows-vs2026-x64, windows-x64 1>&2

@@ -147,6 +147,10 @@ namespace origo::rhi::vulkan
         {
             info.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         }
+        if (core::HasAnyFlags(desc.usage, BufferUsage::IndirectArgument))
+        {
+            info.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        }
         if (core::HasAnyFlags(desc.usage, BufferUsage::ConstantBuffer))
         {
             info.usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;

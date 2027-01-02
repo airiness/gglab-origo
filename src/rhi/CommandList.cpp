@@ -36,8 +36,62 @@ namespace origo::rhi
                    (store == AttachmentStoreOp::Store || store == AttachmentStoreOp::Discard);
         }
 
-        bool IsAccessScope(AccessScope scope)
+        template <typename QueueState>
+        std::optional<RhiError>
+        PrepareDraw(QueueState& queue, detail::GraphicsPipelineSlot& pipeline,
+                    const BindingArguments& bindings, const Viewport& viewport,
+                    const Scissor& scissor, const char* operation, detail::BindingBatch& batch)
         {
+            auto& owner = queue.owner;
+            const auto& target = queue.GetColorAttachment();
+            const auto colorSubresource = queue.GetColorSubresource();
+            const auto extent = GetMipExtent(target.desc, colorSubresource.mip);
+            if (pipeline.colorFormat != target.desc.format)
+            {
+                return detail::UsageError(operation,
+                                          "pipeline format differs from the active attachment");
+            }
+            if (pipeline.colorBlend == ColorBlendMode::Alpha &&
+                queue.GetColorLoad() == AttachmentLoadOp::Discard)
+            {
+                return detail::UsageError(
+                    operation, "alpha blending requires a cleared or loaded color attachment");
+            }
+            const auto* depth = queue.GetDepthAttachment();
+            const auto depthFormat = depth ? std::optional{depth->desc.format} : std::nullopt;
+            if (pipeline.depthFormat != depthFormat)
+            {
+                return detail::UsageError(
+                    operation, "pipeline depth format differs from the active attachment");
+            }
+            if (!FitsViewportAxis(viewport.x, viewport.width, extent.width) ||
+                !FitsViewportAxis(viewport.y, viewport.height, extent.height))
+            {
+                return detail::UsageError(operation, "viewport is outside the active attachment");
+            }
+            if (!FitsScissorAxis(scissor.x, scissor.width, extent.width) ||
+                !FitsScissorAxis(scissor.y, scissor.height, extent.height))
+            {
+                return detail::UsageError(operation, "scissor is outside the active attachment");
+            }
+            if (auto error = detail::BindingAccess::Prepare(
+                    owner.resources, *owner.descriptors, bindings, pipeline.bindings, operation,
+                    batch, &target, depth, colorSubresource, queue.GetDepthSubresource()))
+            {
+                return error;
+            }
+            batch.uses.push_back(&pipeline);
+            return {};
+        }
+
+        bool IsAccessScope(AccessScope scope,
+                           const std::optional<detail::DeviceDescriptors>& descriptors)
+        {
+            if (core::HasAnyFlags(scope.stage, PipelineStage::MeshShader) &&
+                (!descriptors || !descriptors->GetInfo().meshShader))
+            {
+                return false;
+            }
             if (IsShaderReadStages(scope.stage) &&
                 (scope.access == Access::ShaderRead || scope.access == Access::ConstantRead))
             {
@@ -58,6 +112,9 @@ namespace origo::rhi
                 return scope.access == Access::CopyRead || scope.access == Access::CopyWrite;
             case PipelineStage::Host:
                 return scope.access == Access::HostRead;
+            case PipelineStage::DrawIndirect:
+                return scope.access == Access::IndirectArgumentRead;
+            case PipelineStage::MeshShader:
             case PipelineStage::VertexShader:
             case PipelineStage::FragmentShader:
             case PipelineStage::ComputeShader:
@@ -143,6 +200,7 @@ namespace origo::rhi
                 return layout == ImageLayout::ShaderReadOnly &&
                        core::HasAnyFlags(usage, TextureUsage::Sampled);
             case Access::HostRead:
+            case Access::IndirectArgumentRead:
             case Access::ShaderReadWrite:
             case Access::ConstantRead:
             case Access::DepthAttachmentReadWrite:
@@ -167,6 +225,8 @@ namespace origo::rhi
                 return core::HasAnyFlags(desc.usage, BufferUsage::ShaderRead);
             case Access::ShaderReadWrite:
                 return core::HasAnyFlags(desc.usage, BufferUsage::ShaderReadWrite);
+            case Access::IndirectArgumentRead:
+                return core::HasAnyFlags(desc.usage, BufferUsage::IndirectArgument);
             case Access::ConstantRead:
                 return core::HasAnyFlags(desc.usage, BufferUsage::ConstantBuffer);
             case Access::ColorAttachmentWrite:
@@ -280,53 +340,69 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "graphics pipeline is not live on this device");
         }
-        const auto& target = queue.GetColorAttachment();
-        const auto colorSubresource = queue.GetColorSubresource();
-        const auto extent = GetMipExtent(target.desc, colorSubresource.mip);
-        if (pipeline->colorFormat != target.desc.format)
-        {
-            return detail::UsageError(operation,
-                                      "pipeline format differs from the active attachment");
-        }
-        if (pipeline->colorBlend == ColorBlendMode::Alpha &&
-            queue.GetColorLoad() == AttachmentLoadOp::Discard)
-        {
-            return detail::UsageError(
-                operation, "alpha blending requires a cleared or loaded color attachment");
-        }
-        const auto* depth = queue.GetDepthAttachment();
-        const auto depthFormat = depth ? std::optional{depth->desc.format} : std::nullopt;
-        if (pipeline->depthFormat != depthFormat)
-        {
-            return detail::UsageError(operation,
-                                      "pipeline depth format differs from the active attachment");
-        }
         if (!IsDrawRange(arguments.firstVertex, arguments.vertexCount) ||
             !IsDrawRange(arguments.firstInstance, arguments.instanceCount))
         {
             return detail::UsageError(operation, "vertex or instance range is invalid");
         }
-        const auto& viewport = arguments.viewport;
-        if (!FitsViewportAxis(viewport.x, viewport.width, extent.width) ||
-            !FitsViewportAxis(viewport.y, viewport.height, extent.height))
-        {
-            return detail::UsageError(operation, "viewport is outside the active attachment");
-        }
-        const auto& scissor = arguments.scissor;
-        if (!FitsScissorAxis(scissor.x, scissor.width, extent.width) ||
-            !FitsScissorAxis(scissor.y, scissor.height, extent.height))
-        {
-            return detail::UsageError(operation, "scissor is outside the active attachment");
-        }
         detail::BindingBatch batch;
-        if (auto error = detail::BindingAccess::Prepare(
-                owner.resources, *owner.descriptors, bindings, pipeline->bindings, operation, batch,
-                &target, depth, colorSubresource, queue.GetDepthSubresource()))
+        if (auto error = PrepareDraw(queue, *pipeline, bindings, arguments.viewport,
+                                     arguments.scissor, operation, batch))
         {
             return error;
         }
-        batch.uses.push_back(pipeline);
         queue.RecordDraw(*pipeline, batch, arguments);
+        return {};
+    }
+
+    std::optional<RhiError>
+    CommandList::DrawMeshIndirect(MeshPipelineHandle handle, const BindingArguments& bindings,
+                                  const DrawMeshIndirectArguments& arguments)
+    {
+        constexpr auto operation = "draw mesh indirect";
+        if (auto error = CheckRecording(operation, true))
+        {
+            return error;
+        }
+        auto& queue = *m_Queue->m_Impl;
+        auto& owner = queue.owner;
+        if (!owner.descriptors || !owner.descriptors->GetInfo().meshShader)
+        {
+            return detail::UsageError(operation, "mesh shaders are not enabled");
+        }
+        auto* pipeline = owner.resources.meshPipelines.Find(handle);
+        if (!pipeline)
+        {
+            return detail::UsageError(operation, "mesh pipeline is not live on this device");
+        }
+        auto* buffer = owner.resources.buffers.Find(arguments.buffer);
+        if (!buffer || !core::HasAnyFlags(buffer->desc.usage, BufferUsage::IndirectArgument))
+        {
+            return detail::UsageError(operation,
+                                      "expected a live indirect argument buffer on this device");
+        }
+        if (arguments.offsetBytes % sizeof(uint32_t))
+        {
+            return detail::UsageError(operation, "argument offset must be a multiple of 4 bytes");
+        }
+        if (!core::ContainsByteRange(buffer->desc.sizeBytes, arguments.offsetBytes,
+                                     sizeof(MeshIndirectRecord)))
+        {
+            return detail::UsageError(operation, "12-byte argument record exceeds the buffer");
+        }
+        detail::BindingBatch batch;
+        if (auto error = PrepareDraw(queue, *pipeline, bindings, arguments.viewport,
+                                     arguments.scissor, operation, batch))
+        {
+            return error;
+        }
+        if (std::find(batch.uses.begin(), batch.uses.end(), buffer) != batch.uses.end())
+        {
+            return detail::UsageError(
+                operation, "indirect buffer cannot also be a shader binding of this draw");
+        }
+        batch.uses.push_back(buffer);
+        queue.RecordDrawMeshIndirect(*pipeline, *buffer, batch, arguments);
         return {};
     }
 
@@ -401,8 +477,9 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "texture handle or acquisition is invalid");
         }
-        if (transition.after == ImageLayout::Undefined || !IsAccessScope(transition.source) ||
-            !IsAccessScope(transition.destination) ||
+        if (transition.after == ImageLayout::Undefined ||
+            !IsAccessScope(transition.source, queue.owner.descriptors) ||
+            !IsAccessScope(transition.destination, queue.owner.descriptors) ||
             (!queue.owner.descriptors && (IsShaderReadStages(transition.source.stage) ||
                                           IsShaderReadStages(transition.destination.stage))) ||
             !IsTextureScope(texture->desc.usage, transition.before, transition.source) ||
@@ -459,7 +536,8 @@ namespace origo::rhi
         {
             return detail::UsageError(operation, "buffer is mapped");
         }
-        if (!IsAccessScope(source) || !IsAccessScope(destination) ||
+        if (!IsAccessScope(source, queue.owner.descriptors) ||
+            !IsAccessScope(destination, queue.owner.descriptors) ||
             source.stage == PipelineStage::DepthTests ||
             destination.stage == PipelineStage::DepthTests ||
             (!queue.owner.descriptors &&

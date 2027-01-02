@@ -8,10 +8,9 @@ namespace origo::rhi::test
     struct TestDevice::Impl
     {
         explicit Impl(std::optional<BindlessDesc> bindless, bool presentation,
-                      uint64_t maxStorageRangeBytes)
-            : gpu{.maxStorageRangeBytes = maxStorageRangeBytes},
-              surface(presentation ? std::optional{tests::Take(Surface::Create(instance, {}))}
-                                   : std::nullopt),
+                      uint64_t maxStorageRangeBytes, std::optional<MeshShaderLimits> meshShader)
+            : gpu{.meshShader = meshShader, .maxStorageRangeBytes = maxStorageRangeBytes},
+              surface(presentation ? std::optional{fake::CreateSurface(instance)} : std::nullopt),
               device(tests::CreateDevice(instance, surface ? &*surface : nullptr, bindless))
         {
         }
@@ -22,8 +21,9 @@ namespace origo::rhi::test
     };
 
     TestDevice::TestDevice(std::optional<BindlessDesc> bindless, bool presentation,
-                           uint64_t maxStorageRangeBytes)
-        : m_Impl(std::make_unique<Impl>(bindless, presentation, maxStorageRangeBytes))
+                           uint64_t maxStorageRangeBytes,
+                           std::optional<MeshShaderLimits> meshShader)
+        : m_Impl(std::make_unique<Impl>(bindless, presentation, maxStorageRangeBytes, meshShader))
     {
     }
     TestDevice::~TestDevice() = default;
@@ -146,6 +146,11 @@ namespace origo::rhi::test
     const std::vector<DrawArguments>& TestDevice::GetRecordedDraws() const
     {
         return m_Impl->gpu.draws;
+    }
+
+    std::span<const DrawMeshIndirectArguments> TestDevice::GetRecordedMeshDraws() const
+    {
+        return m_Impl->gpu.meshDraws;
     }
 
     void TestDevice::FailNextBegin(size_t skip)

@@ -12,10 +12,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = tuple(Path(path) for path in (
     "src/devtools/capture",
-    "src/app", "src/core", "src/devtools", "src/math", "src/platform", "src/profiling",
+    "src/app", "src/core", "src/devtools", "src/geometry", "src/math", "src/platform", "src/profiling",
     "src/render", "src/rendergraph", "src/rhi", "src/shader",
     "tools/shaderc",
-    "apps/hub", "apps/viewer",
+    "apps/geometry-foundry", "apps/hub", "apps/viewer",
 ))
 SHARED_TEST_ROOTS = (
     Path("src/render/tests/support/include/origo/render/test"),
@@ -34,6 +34,16 @@ PRODUCTION_DEPENDENCIES = {
     "core": set(),
     "capture": {"core"},
     "math": {"core"},
+    "geometry": {"math"},
+    "viewer_shared": {"core", "geometry", "render"},
+    "foundry_window": {"core", "math", "geometry", "foundry_simulation", "app_entry",
+                       "app_window", "app_pacing", "window_submission", "app", "imgui",
+                       "render", "rhi", "rendergraph", "platform", "foundry_archive"},
+    "foundry_archive": {"core", "render", "rhi", "graph_capture", "capture"},
+    "foundry_simulation": {"core", "math"},
+    "foundry_offscreen": {"core", "geometry", "foundry_simulation", "app_entry", "render",
+                          "rhi", "shader", "graph_capture", "capture", "foundry_archive"},
+    "geometry-foundry": {"core", "math", "geometry", "foundry_simulation"},
     "platform": {"core"},
     "shader": {"core"},
     "profiling_api": {"core"},
@@ -43,6 +53,11 @@ PRODUCTION_DEPENDENCIES = {
     "render": {"core", "math", "shader", "rhi", "rendergraph", "profiling_api"},
     "profile_inspection": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "app_pacing": set(),
+    "imgui": {"imgui"},
+    "imgui_input": {"platform", "imgui"},
+    "app_window": {"platform", "rhi", "app_pacing"},
+    "app_entry": {"core"},
+    "window_submission": {"core", "rendergraph", "rhi"},
     "graph_profile": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "profile_projection": {"capture", "profiling"},
     "graph_capture": {"capture", "rendergraph", "rhi"},
@@ -55,11 +70,33 @@ PRODUCTION_DEPENDENCIES = {
 def layer(module, path):
     if path in WRITER_HEADERS:
         return "profiling_api"
+    if module.name == "viewer" and module / "shared" in path.parents:
+        return "viewer_shared"
+    if module.name == "devtools" and path.stem == "ImGuiInput":
+        return "imgui"
     if module.name == "devtools" and path.stem == "ProfileInspection":
         return "profile_inspection"
+    if module.name == "geometry-foundry" and (
+            path.parent == module / "window" or path == module / "include/origo/geometry-foundry/Run.h"):
+        return "foundry_window"
+    if module.name == "geometry-foundry" and path in (module / "Archive.h", module / "Archive.cpp"):
+        return "foundry_archive"
+    if module.name == "geometry-foundry" and path.stem in {"World", "Replay"}:
+        return "foundry_simulation"
+    if module.name == "geometry-foundry" and path.parent == module and path.stem in {
+            "Offscreen", "Output", "SceneAdapter", "Submission", "Win32Offscreen"}:
+        return "foundry_offscreen"
     if module.name == "app":
+        if path.stem in {"Run", "ExecutionRun"}:
+            return "app_entry"
+        if path.stem == "ImGuiInput":
+            return "imgui_input"
         if path.stem == "FramePacer":
             return "app_pacing"
+        if path.stem == "Window":
+            return "app_window"
+        if path.stem == "WindowSubmission":
+            return "window_submission"
         if path.stem == "GraphProfile":
             return "graph_profile"
         if path.stem == "ProfileProjection":
@@ -110,10 +147,16 @@ def check_includes(root, files):
     shared_test_files = {path for path in test_files
                          if any(directory in path.parents for directory in SHARED_TEST_ROOTS)}
     public_files = set()
+    platform_headers = set()
     public_names = {}
     private_names = defaultdict(list)
     for path, module in files.items():
         relative = path.relative_to(module)
+        if module.name == "viewer" and relative.parts[0] == "shared":
+            relative = relative.relative_to("shared")
+        if module == Path("src/rhi") and relative.parts[:5] == ("win32", "include", "origo", "rhi", "win32"):
+            platform_headers.add(path)
+            relative = relative.relative_to("win32")
         if relative.parts[:3] == ("include", "origo", module.name):
             public_files.add(path)
             public_names[relative.relative_to("include").as_posix().casefold()] = path
@@ -153,11 +196,16 @@ def check_includes(root, files):
             for target in candidates:
                 if target in test_files and source not in test_files:
                     visibility = "test-only"
+                elif target in platform_headers and source in public_files and source not in platform_headers:
+                    visibility = "platform-specific"
                 elif source in render and target in session:
                     visibility = "render-session"
                 elif ((files[target] != module or source in public_files) and target not in public_files
                       and target not in shared_test_files):
                     visibility = "private"
+                elif (target == Path("apps/geometry-foundry/include/origo/geometry-foundry/Run.h")
+                      and module != files[target] and source != Path("apps/hub/Launch.cpp")):
+                    visibility = f"forbidden dependency {owner} -> foundry_window"
                 elif (allowed is not None and (dependency := layer(files[target], target)) != owner
                       and dependency not in allowed):
                     visibility = f"forbidden dependency {owner} -> {dependency}"

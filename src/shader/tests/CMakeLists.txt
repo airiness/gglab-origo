@@ -6,7 +6,7 @@ if(NOT TARGET origo-write-buffer-shaders)
 endif()
 
 add_executable(origo-shader-toolchain-tests ToolchainTests.cpp
-    verify_shared_layout.py verify_spirv_debug_info.py verify_incremental_recovery.py)
+    verify_shared_layout.py verify_spirv_debug_info.py verify_incremental_recovery.py verify_mesh.py)
 target_link_libraries(origo-shader-toolchain-tests PRIVATE origo::core origo::shader
     origo-write-buffer-shaders origo-triangle-shaders)
 get_property(shaderProfiles TARGET origo_shader PROPERTY ORIGO_SHADER_PROFILES)
@@ -48,6 +48,14 @@ add_test(NAME origo-shader-shared-layout
         ${layoutProfiles}
 )
 set_tests_properties(origo-shader-shared-layout PROPERTIES LABELS extended)
+add_test(NAME origo-shader-mesh
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_mesh.py"
+        --shaderc "${shaderc}" --source "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        --shader-include "${PROJECT_SOURCE_DIR}/src/shader/include"
+        --configuration "$<CONFIG>" --scratch "${CMAKE_CURRENT_BINARY_DIR}"
+        ${layoutProfiles}
+)
+set_tests_properties(origo-shader-mesh PROPERTIES LABELS extended)
 add_test(NAME origo-shader-toolchain COMMAND origo-shader-toolchain-tests
     "${deployDirectory}/ToolchainSample/WriteBuffer.orsc"
     "${deployDirectory}/ToolchainSample/DrawTriangle.orsc")

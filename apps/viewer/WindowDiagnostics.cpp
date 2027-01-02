@@ -1,7 +1,7 @@
 #include "WindowDiagnostics.h"
 #include "ViewerDiagnostics.h"
 #include "ViewerError.h"
-#include "ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "WindowConditions.h"
 #include "WindowOutput.h"
 
@@ -110,11 +110,10 @@ namespace origo::viewer
                     {"geometryClearDispatches", raster.geometryClearDispatches},
                     {"animationPhaseSeconds", phase ? Json(*phase) : Json(nullptr)},
                     {"animationPlaying", animationPlaying},
-                    {"rasterDraws", raster.draws},
-                    {"triangles", raster.triangles},
                     {"graph", graph && *graph},
                     {"hostRead", hostRead},
                     {"probeStatus", static_cast<int>(receipt.probeStatus)}};
+        record.update(DescribeDrawing(raster.draws, raster.triangles, frame.mesh, "rasterDraws"));
         record.update(DescribeView(view));
         if (shot)
         {
@@ -191,6 +190,7 @@ namespace origo::viewer
                 return !barrier.barrier.beforePass && barrier.barrier.texture &&
                        barrier.barrier.texture->after == rhi::ImageLayout::Present;
             });
+        const auto image = render::FitScene(output.sceneExtent, output.target.extent).value();
         Json record{{"event", "window-output"},
                     {"scene", output.scene},
                     {"sceneRevision", output.revision},
@@ -200,6 +200,9 @@ namespace origo::viewer
                     {"outputSubmissionPoint", output.point.GetValue()},
                     {"generation", output.target.generation},
                     {"extent", {output.target.extent.width, output.target.extent.height}},
+                    {"sceneExtent", {output.sceneExtent.width, output.sceneExtent.height}},
+                    {"image", {image.x, image.y, image.width, image.height}},
+                    {"targetFormat", output.target.format},
                     {"draws", output.drawCount},
                     {"graph", output.graph.has_value()},
                     {"passes", passes},
@@ -208,7 +211,6 @@ namespace origo::viewer
         if (includeGraph && output.graph)
         {
             record["graphSnapshot"] = DescribeGraph(*output.graph, output.run);
-            record["targetFormat"] = output.target.format;
         }
         Emit(record);
     }

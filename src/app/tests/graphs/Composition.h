@@ -1,6 +1,5 @@
 #pragma once
 #include "GraphChecks.h"
-#include <origo/core/Platform.h>
 #include <origo/devtools/ImGuiRenderer.h>
 #include <imgui.h>
 
@@ -24,7 +23,7 @@ namespace origo::checks
         void Retain(rhi::Device& device, Snapshot snap, rg::ExecutionBatch& batch, Source source,
                     rhi::SyncPoint point, size_t draws);
     };
-#if ORIGO_PLATFORM(WINDOWS)
+#if ORIGO_RHI_HAS_WIN32_SURFACE
     void CheckWindowSettlement(std::span<const std::byte> shader, std::span<const std::byte> imgui);
     int RunWindow(const Options& options, std::span<const std::byte> shader,
                   std::span<const std::byte> imgui);

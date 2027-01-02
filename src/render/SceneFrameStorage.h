@@ -33,7 +33,15 @@ namespace origo::render::detail
         Draw(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
              rhi::GraphicsPipelineHandle pipeline, const rhi::DrawArguments& arguments,
              std::span<const std::byte> push, std::span<const rendergraph::ViewBinding> pushViews,
-             const rendergraph::ShaderInputLayout& layout) const;
+             const rendergraph::ShaderInputLayout& layout,
+             std::string_view name = "Draw geometry section") const;
+        [[nodiscard]] std::optional<rhi::RhiError>
+        DrawMeshIndirect(rendergraph::GraphicsContext& context, rendergraph::AccessToken color,
+                         rhi::MeshPipelineHandle pipeline, rendergraph::AccessToken arguments,
+                         rhi::Viewport viewport, rhi::Scissor scissor,
+                         std::span<const std::byte> push,
+                         std::span<const rendergraph::ViewBinding> pushViews,
+                         const rendergraph::ShaderInputLayout& layout) const;
 
     private:
         friend class SceneRootBinding;

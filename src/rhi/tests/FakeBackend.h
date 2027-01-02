@@ -178,6 +178,7 @@ namespace origo::rhi::fake
         std::vector<std::array<uint32_t, 3>> dispatches;
         std::vector<DispatchBinding> dispatchBindings;
         std::vector<DrawArguments> draws;
+        std::vector<DrawMeshIndirectArguments> meshDraws;
         detail::ComputeLimits computeLimits{{1024, 1024, 64}, 1024, {65535, 65535, 65535}};
         LiveObjects live;
         TimestampCapabilities clock{TimestampStage::AllCommands, 36, 2.0};
@@ -207,7 +208,11 @@ namespace origo::rhi::fake
         bool retainDevice = false;
         // Called after a native disposition is known, before the shared queue sees the result.
         void (*afterSubmit)() = nullptr;
+        void (*presentDiagnostic)() = nullptr;
+        void (*drainDiagnostic)() = nullptr;
+        void (*waitDiagnostic)() = nullptr;
         bool supportsBindless = true;
+        std::optional<MeshShaderLimits> meshShader;
         BindlessDesc bindlessLimits;
         uint64_t maxStorageRangeBytes = 64 * 1024;
         uint64_t maxBufferSize = uint64_t{1} << 28;
@@ -244,4 +249,5 @@ namespace origo::rhi::fake
     // An instance whose single adapter is the GPU. The instance reports the Vulkan backend kind,
     // which only labels it.
     [[nodiscard]] rhi::Instance CreateInstance(Gpu& gpu);
+    [[nodiscard]] rhi::Surface CreateSurface(rhi::Instance& instance);
 }

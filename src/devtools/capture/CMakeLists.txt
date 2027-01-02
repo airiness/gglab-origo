@@ -82,7 +82,7 @@ origo_source_tree(origo_capture_io .)
 origo_verify_interface_headers(origo_capture_io)
 set_property(TARGET origo_capture_io PROPERTY FOLDER "Engine/DevTools")
 
-add_executable(origo-capture Main.cpp recipes/courtyard-replay.json recipes/reverse.json
+add_executable(origo-capture Main.cpp recipes/reverse.json
     recipes/overview.json recipes/quadrants-clear.json)
 target_link_libraries(origo-capture PRIVATE origo::capture_io)
 origo_set_msvc_options(origo-capture)
@@ -95,13 +95,35 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     set(tools "${PROJECT_SOURCE_DIR}/tools")
     set(readerSources "${tools}/capture/build_reader.py" "${tools}/capture/verify_package.py"
         "${tools}/capture/verify_snapshot.py"
-        "${PROJECT_SOURCE_DIR}/apps/viewer/tests/run_measurement.py"
-        "${PROJECT_SOURCE_DIR}/apps/viewer/tests/work_reference.py"
-        "${PROJECT_SOURCE_DIR}/apps/viewer/tests/courtyard_reference.py"
+        "${tools}/capture/measurement.py" "${tools}/capture/work_reference.py"
         "${tools}/d3d12_diagnostics.py" "${tools}/rhi_diagnostics.py" "${tools}/vulkan_layers.py")
+    set(ORIGO_CAPTURE_VIEWER_TESTS "" CACHE PATH "Trusted Viewer checks for offline Capture tools")
+    set(viewerOptions)
+    set(viewerSources)
+    set(viewerRecipe)
+    set(viewerChecks "${ORIGO_CAPTURE_VIEWER_TESTS}")
+    if(TARGET origo-viewer)
+        get_target_property(viewerChecks origo-viewer ORIGO_VIEWER_CHECKS)
+        if(ORIGO_CAPTURE_VIEWER_TESTS AND NOT ORIGO_CAPTURE_VIEWER_TESTS STREQUAL viewerChecks)
+            message(FATAL_ERROR "ORIGO_CAPTURE_VIEWER_TESTS conflicts with the selected Viewer at ${viewerChecks}")
+        endif()
+    endif()
+    if(NOT viewerChecks STREQUAL "")
+        if(NOT EXISTS "${viewerChecks}/courtyard_reference.py")
+            message(FATAL_ERROR "Missing Viewer courtyard checks at ${viewerChecks}")
+        endif()
+        set(viewerRecipe "${viewerChecks}/recipes/courtyard-replay.json")
+        list(APPEND viewerOptions --viewer-tests "${viewerChecks}")
+        list(APPEND readerSources "${viewerChecks}/courtyard_reference.py")
+        list(APPEND viewerSources "${viewerChecks}/viewer_receipts.py"
+            "${viewerChecks}/viewer_test_support.py" "${viewerChecks}/run_courtyard_capture.py")
+    endif()
+    # A reconfigure can remove rules without touching any remaining source.
+    set(readerSettings "${CMAKE_CURRENT_BINARY_DIR}/reader-settings.txt")
+    file(CONFIGURE OUTPUT "${readerSettings}" CONTENT "${viewerOptions}\n")
     add_custom_command(OUTPUT "${reader}"
-        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${reader}"
-        DEPENDS ${readerSources} VERBATIM)
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${reader}" ${viewerOptions}
+        DEPENDS "${readerSettings}" ${readerSources} VERBATIM)
     add_custom_target(origo-capture-reader DEPENDS "${reader}" SOURCES ${readerSources})
     origo_source_tree(origo-capture-reader "${tools}/capture")
     set_property(TARGET origo-capture-reader PROPERTY FOLDER "Tools")
@@ -112,8 +134,8 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
     set(adapterSources ${readerSources} "${tools}/capture/live.py"
         "${tools}/capture/mcp_tools.py" "${tools}/capture/mcp_adapter.py")
     add_custom_command(OUTPUT "${adapter}"
-        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${adapter}" --mcp
-        DEPENDS ${adapterSources} VERBATIM)
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${adapter}" --mcp ${viewerOptions}
+        DEPENDS "${readerSettings}" ${adapterSources} VERBATIM)
     add_custom_target(origo-capture-mcp DEPENDS "${adapter}" SOURCES ${adapterSources}
         "${tools}/capture/tests/check_mcp.py")
     origo_source_tree(origo-capture-mcp "${tools}/capture")
@@ -121,14 +143,12 @@ if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_CROSSCOMPILING)
 
     set(comparator "$<TARGET_FILE_DIR:origo-capture>/capture-compare.pyz")
     add_custom_target(origo-capture-compare ALL
-        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${comparator}" --compare
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${tools}/capture/build_reader.py" "${comparator}" --compare ${viewerOptions}
         SOURCES ${readerSources} "${tools}/capture/compare.py"
             "${tools}/capture/comparison_sources.py" "${tools}/capture/comparison_rules.py"
-            "${tools}/capture/viewer_receipts.py" "${tools}/capture/graph_receipts.py"
+            ${viewerSources} "${tools}/capture/graph_receipts.py"
             "${tools}/capture/replay.py" "${PROJECT_SOURCE_DIR}/src/rhi/tests/readback.py"
             "${PROJECT_SOURCE_DIR}/src/rhi/tests/offscreen_recipe.py"
-            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer_test_support.py"
-            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/run_courtyard_capture.py"
             "${tools}/capture/tests/check_compare.py"
         VERBATIM)
     add_dependencies(origo-capture-compare origo-capture)
@@ -187,16 +207,15 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         origo_exclude_sources(tests/SnapshotTests.cpp tests/ObservationCosts.cpp)
     endif()
     add_executable(origo-capture-tests tests/PackageTests.cpp tests/check_packages.py tests/check_clear.py
-        tests/check_measurement.py tests/check_handoff.py tests/check_detailed.py tests/check_detailed_gpu.py
-        tests/check_relocation.py tests/check_replay.py)
+        tests/check_measurement.py tests/check_handoff.py tests/check_work.py
+        tests/check_relocation.py tests/check_replay.py tests/viewer-window-fifo-v3.json)
     target_link_libraries(origo-capture-tests PRIVATE origo::capture_io)
     origo_set_msvc_options(origo-capture-tests)
-    origo_source_tree(origo-capture-tests .)
     set_property(TARGET origo-capture-tests PROPERTY FOLDER "Tests/DevTools")
     add_dependencies(origo-capture-tests origo-capture-compare)
     add_test(NAME origo-capture-replay-recipes
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_replay.py"
-            "$<TARGET_FILE:origo-capture>")
+            "$<TARGET_FILE:origo-capture>" ${viewerRecipe})
     set_tests_properties(origo-capture-replay-recipes PROPERTIES LABELS "core;capture" TIMEOUT 60)
     add_test(NAME origo-capture-packages
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_packages.py"
@@ -205,16 +224,27 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME origo-capture-measurement
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_measurement.py"
             "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}"
-            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer-window-fifo-v3.json")
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer-window-fifo-v3.json")
     set_tests_properties(origo-capture-measurement PROPERTIES LABELS "core;capture" TIMEOUT 90)
-    add_test(NAME origo-capture-detailed
-        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_detailed.py"
-            "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}")
-    set_tests_properties(origo-capture-detailed PROPERTIES LABELS "core;capture" TIMEOUT 90)
+    add_test(NAME origo-capture-work
+        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_work.py" "${reader}")
+    set_tests_properties(origo-capture-work PROPERTIES LABELS "core;capture" TIMEOUT 30)
+    if(viewerOptions)
+        target_sources(origo-capture-tests PRIVATE "${viewerRecipe}" "${viewerChecks}/check_detailed.py"
+            "${viewerChecks}/check_detailed_gpu.py" "${viewerChecks}/check_courtyard_comparison.py")
+        add_test(NAME origo-capture-detailed
+            COMMAND "${Python3_EXECUTABLE}" -B -I -S "${viewerChecks}/check_detailed.py"
+                "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}")
+        add_test(NAME origo-capture-compare-courtyard
+            COMMAND "${Python3_EXECUTABLE}" -B -I -S "${viewerChecks}/check_courtyard_comparison.py" "${comparator}")
+        set_tests_properties(origo-capture-detailed origo-capture-compare-courtyard
+            PROPERTIES LABELS "core;capture;viewer" TIMEOUT 90)
+    endif()
+    origo_source_tree(origo-capture-tests .)
     add_test(NAME origo-capture-relocation
         COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_relocation.py"
             "$<TARGET_FILE:origo-capture>" "$<TARGET_FILE:origo-capture-tests>" "${reader}"
-            "${PROJECT_SOURCE_DIR}/apps/viewer/tests/viewer-window-fifo-v3.json")
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer-window-fifo-v3.json" ${viewerOptions})
     set_tests_properties(origo-capture-relocation PROPERTIES LABELS "core;capture" TIMEOUT 90)
     if(TARGET origo-measurement-reports)
         add_test(NAME origo-capture-handoff
@@ -240,7 +270,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
                 endif()
                 if(TARGET origo-viewer)
                     add_test(NAME origo-capture-detailed-${api}
-                        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_detailed_gpu.py"
+                        COMMAND "${Python3_EXECUTABLE}" -B -I -S "${viewerChecks}/check_detailed_gpu.py"
                             --tool "$<TARGET_FILE:origo-capture>" --reader "${reader}"
                             --viewer "$<TARGET_FILE:origo-viewer>" --backend ${api} --ctest ${validation})
                     set_tests_properties(origo-capture-detailed-${api} PROPERTIES

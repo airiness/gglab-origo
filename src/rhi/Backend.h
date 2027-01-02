@@ -85,6 +85,8 @@ namespace origo::rhi::detail
         float clearDepth;
     };
 
+    struct PipelineBackend;
+
     struct CommandStorage
     {
         virtual ~CommandStorage() = default;
@@ -103,6 +105,8 @@ namespace origo::rhi::detail
         virtual void EndRendering() = 0;
         virtual void Dispatch(std::array<uint32_t, 3> groupCount) = 0;
         virtual void Draw(const DrawArguments& arguments) = 0;
+        virtual void DrawMeshIndirect(PipelineBackend& pipeline, BufferBackend& buffer,
+                                      const DrawMeshIndirectArguments& arguments) = 0;
         virtual void Copy(BufferBackend& source, BufferBackend& destination,
                           BufferCopyRegion region) = 0;
         virtual void Copy(BufferBackend& buffer, TextureBackend& texture, const TextureDesc& desc,
@@ -156,6 +160,17 @@ namespace origo::rhi::detail
         std::array<uint32_t, 3> groupCount;
     };
 
+    // Vertex and mesh pipelines share the fragment, attachment and fixed-function state.
+    struct RasterPipelineDesc
+    {
+        const PipelineShader& geometry;
+        const PipelineShader& fragment;
+        TextureFormat colorFormat;
+        CullMode cullMode;
+        std::optional<TextureFormat> depthFormat;
+        ColorBlendMode colorBlend;
+    };
+
     struct BindlessBackend
     {
         using WriteResult = std::variant<std::unique_ptr<DescriptorBackend>, RhiError>;
@@ -163,7 +178,7 @@ namespace origo::rhi::detail
         virtual ~BindlessBackend() = default;
         virtual BindlessInfo GetInfo() const = 0;
         virtual PipelineResult CreatePipeline(const ComputePipelineDesc& desc) = 0;
-        virtual PipelineResult CreatePipeline(const GraphicsPipelineDesc& desc) = 0;
+        virtual PipelineResult CreatePipeline(const RasterPipelineDesc& desc) = 0;
         // A successful slot write can carry a native view or sampler that must outlive its use.
         virtual WriteResult WriteTexture(uint32_t index, TextureBackend& texture, uint32_t mip) = 0;
         virtual WriteResult WriteBuffer(uint32_t index, DescriptorKind kind, BufferBackend& buffer,
@@ -218,8 +233,10 @@ namespace origo::rhi::detail
         virtual uint64_t MaxSignalValue() const { return UINT64_MAX; }
         virtual std::variant<std::unique_ptr<CommandStorage>, RhiError> CreateStorage() = 0;
         virtual std::variant<uint64_t, RhiError> Query() = 0;
+        // Preserve a confirmed loss even when the wait report cannot be constructed.
         virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value, uint64_t timeoutNs,
-                                                              const char* context) = 0;
+                                                              const char* context,
+                                                              RhiErrorKind& failureKind) = 0;
         virtual RhiError DescribeTimeout(const char* context) const = 0;
         virtual void Submit(CommandStorage& commands, uint64_t value, const SubmissionSync* sync,
                             const char* context, NativeSubmission& submission) = 0;
@@ -233,6 +250,8 @@ namespace origo::rhi::detail
         virtual std::optional<RhiError> Poll() = 0;
         virtual std::variant<CompletionStatus, RhiError> Wait(uint64_t value,
                                                               uint64_t timeoutNs) = 0;
+        // A native loss remains conclusive even if constructing its diagnostic throws.
+        virtual void ConfirmDeviceLoss() noexcept = 0;
         // Drop closed storage after completion so it cannot reference retired back buffers.
         virtual void ReleaseCompletedStorage() = 0;
 
@@ -256,6 +275,9 @@ namespace origo::rhi::detail
         RhiError error;
         bool returned;
     };
+
+    using NativePresentResult =
+        std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>;
 
     using RecordReturnCommands = void (*)(CommandStorage& commands, TextureBackend& texture,
                                           const TextureDesc& desc);
@@ -282,8 +304,10 @@ namespace origo::rhi::detail
         // Null releases the acquisition without a submission. Otherwise the recorder writes
         // commands that leave the image presentable in the open batch supplied by the queue.
         virtual RecordReturnCommands GetReturnRecorder() const = 0;
-        virtual std::variant<PresentStatus, NativeNotEnqueued, NativePresentError, RhiError>
-        Present(uint32_t index, QueueProgress& progress) = 0;
+        // Record the queue effect before formatting an error. Enqueued includes a
+        // returned image even when it will not be displayed.
+        virtual NativePresentResult Present(uint32_t index, QueueProgress& progress,
+                                            SubmitState& disposition) = 0;
         virtual std::variant<RebuildStatus, RhiError> Rebuild(Extent2D extent,
                                                               QueueProgress& progress) = 0;
         virtual std::optional<RhiError> DrainPresentation(QueueProgress& progress) = 0;
@@ -322,8 +346,16 @@ namespace origo::rhi::detail
         CreateTexture(const TextureDesc& desc) = 0;
         virtual std::variant<std::unique_ptr<BufferBackend>, RhiError>
         CreateBuffer(const BufferDesc& desc) = 0;
+#if ORIGO_RHI_HAS_PRESENTATION
         virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
         CreateSwapchain(SurfaceBackend& surface, const SwapchainDesc& desc) = 0;
+#else
+        virtual std::variant<std::unique_ptr<SwapchainBackend>, RhiError>
+        CreateSwapchain(SurfaceBackend&, const SwapchainDesc&)
+        {
+            return UsageError("create swapchain", "presentation is unavailable in this build");
+        }
+#endif
         virtual void RetainNativeUntilExit() = 0;
     };
 
@@ -333,6 +365,10 @@ namespace origo::rhi::detail
         AdapterInfo info;
         std::unique_ptr<BindlessBackend> bindless;
     };
+
+#if ORIGO_RHI_HAS_PRESENTATION
+    struct WindowBorrow;
+#endif
 
     struct InstanceBackend
     {
@@ -349,8 +385,10 @@ namespace origo::rhi::detail
         virtual std::variant<CreatedDevice, AdapterRejection, RhiError>
         CreateBindlessDevice(uint32_t index, const SurfaceBackend* surface,
                              const BindlessDesc& request);
+#if ORIGO_RHI_HAS_PRESENTATION
         virtual std::variant<std::unique_ptr<SurfaceBackend>, RhiError>
-        CreateSurface(Win32WindowHandle window) = 0;
+        CreateSurface(const WindowBorrow& window) = 0;
+#endif
         virtual void RetainNativeUntilExit() = 0;
     };
 
@@ -369,5 +407,8 @@ namespace origo::rhi
     {
         [[nodiscard]] static Instance Assemble(BackendKind kind,
                                                std::unique_ptr<detail::InstanceBackend> backend);
+        [[nodiscard]] static detail::InstanceBackend& GetBackend(Instance& instance);
+        [[nodiscard]] static Surface
+        AssembleSurface(Instance& instance, std::unique_ptr<detail::SurfaceBackend> backend);
     };
 }

@@ -1,3 +1,27 @@
+# Exercise the public transaction without a shader compiler, a scene or an overlay.
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING
+    AND TARGET origo_window_submission AND TARGET origo_rhi_window_test_support)
+    add_executable(origo-window-submission-tests WindowSubmissionTests.cpp ../consumer/WindowClear.h
+        run_window.py test_run_window.py)
+    target_link_libraries(origo-window-submission-tests PRIVATE origo::window_submission origo_rhi_window_test_support)
+    origo_set_msvc_options(origo-window-submission-tests)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(origo-window-submission-tests)
+    endif()
+    set_property(TARGET origo-window-submission-tests PROPERTY FOLDER "Tests/App")
+    origo_source_tree(origo-window-submission-tests ..)
+    foreach(api IN ITEMS vulkan d3d12)
+        string(TOUPPER "${api}" backend)
+        if(ORIGO_ENABLE_${backend})
+            add_test(NAME origo-window-submission-${api} COMMAND origo-window-submission-tests ${api})
+            set_tests_properties(origo-window-submission-${api} PROPERTIES LABELS "extended;app;window;gpu"
+                SKIP_RETURN_CODE 77 RESOURCE_LOCK origo_window TIMEOUT 45)
+        endif()
+    endforeach()
+else()
+    origo_exclude_sources(WindowSubmissionTests.cpp)
+endif()
+
 set(graphSources GraphChecks.h GraphChecks.cpp shaders/GraphCompositeAbi.h)
 set(compositionSources Composition.h CompositionTests.cpp)
 if(NOT origoGraphChecks)
@@ -78,7 +102,7 @@ endif()
 origo_source_tree(origo-independent-graph-tests .)
 origo_graph_cases(origo-independent-graph)
 
-if(NOT TARGET origo_imgui_renderer)
+if(NOT ORIGO_BUILD_VIEWER_WINDOW AND NOT ORIGO_BUILD_COMPOSITION_TESTS)
     origo_exclude_sources(${compositionSources} CompositionWindow.cpp)
     return()
 endif()
@@ -87,7 +111,7 @@ target_link_libraries(origo-devtools-composition-tests PRIVATE origo::imgui_rend
 add_dependencies(origo-devtools-composition-tests origo_imgui_renderer-deploy)
 get_target_property(imguiRoot origo_imgui_renderer ORIGO_SHADER_DEPLOY_DIRECTORY)
 set(fontShader "${imguiRoot}/DevtoolsOverlay/ImGui.orsc")
-if(WIN32)
+if(origoWin32Surface)
     target_sources(origo-devtools-composition-tests PRIVATE
         CompositionWindow.cpp run_composition.py test_run_composition.py)
     target_link_libraries(origo-devtools-composition-tests PRIVATE origo_rhi_window_test_support)

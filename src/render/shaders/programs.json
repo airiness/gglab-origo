@@ -2,6 +2,56 @@
   "namespace": "SceneShaders",
   "programs": [
     {
+      "name": "ClearMeshGroups",
+      "source": "ClearMeshGroups.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": ["SceneAbi::MeshGroup", "SceneAbi::MeshDrawHeader"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "ExpandMeshGroups",
+      "source": "ExpandMeshGroups.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
+        "SceneAbi::WorkBucket", "SceneAbi::MeshGroup", "SceneAbi::MeshDrawHeader"
+      ],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "FinalizeMeshDraw",
+      "source": "FinalizeMeshDraw.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::WorkCounts", "SceneAbi::WorkBucket", "SceneAbi::MeshDrawHeader", "uint"
+      ],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "MeshVisibility",
+      "source": "MeshVisibility.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
+        "SceneAbi::WorkBucket", "SceneAbi::MeshGroup", "SceneAbi::MeshDrawHeader",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord"
+      ],
+      "entryPoints": ["emitMesh", "writeVisibility"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
+      "name": "ResolveVisibility",
+      "source": "ResolveVisibility.slang",
+      "binding": "bindless",
+      "bindlessStructuredTypes": [
+        "SceneAbi::InstanceRecord", "SceneAbi::GeometryRecord", "SceneAbi::WorkItem",
+        "SceneAbi::WorkBucket", "SceneAbi::MeshGroup", "SceneAbi::MeshDrawHeader",
+        "SceneAbi::MaterialRecord", "SceneAbi::MaterialMapRecord"
+      ],
+      "entryPoints": ["fullscreen", "resolveVisibility"],
+      "sharedHeaders": ["SceneLayout.h"]
+    },
+    {
       "name": "ClearFixedWork",
       "source": "ClearFixedWork.slang",
       "binding": "bindless",

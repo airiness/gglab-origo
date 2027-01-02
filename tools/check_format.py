@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MAJOR_VERSION = 22
 SLANG_EXTENSIONS = {".slang", ".slangh"}
+VERSION_TIMEOUT = 10
 LSP_TIMEOUT = 30
 
 
@@ -55,6 +56,127 @@ def find_formatter():
     )
 
 
+def _join_probe_job(kernel):
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", wintypes.LARGE_INTEGER),
+            ("PerJobUserTimeLimit", wintypes.LARGE_INTEGER),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimits),
+            # IO_COUNTERS has operation and byte counts for reads, writes and other I/O.
+            ("IoInfo", ctypes.c_ulonglong * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+
+    # Keep the only handle (non-inheritable) open until Windows tears down this helper.
+    # Join before CreateProcess so even a killed helper cannot leave a compiler behind.
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.SetInformationJobObject(
+        job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _windows_probe():
+    import ctypes
+
+    # CreateProcess inherits the process error mode, not the launching thread's mode.
+    # Set it only in this short-lived interpreter, before the compiler loader runs.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        _join_probe_job(kernel)
+    except OSError as error:
+        sys.exit(f"could not secure compiler lifetime with a Windows job: {error}")
+    SEM_FAILCRITICALERRORS = 0x0001
+    SEM_NOGPFAULTERRORBOX = 0x0002
+    SEM_NOOPENFILEERRORBOX = 0x8000
+    mode = (kernel.GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+            | SEM_NOOPENFILEERRORBOX)
+    kernel.SetErrorMode(mode)
+    if kernel.GetErrorMode() != mode:
+        sys.exit("could not disable Windows error dialogs for the version probe")
+    timeout = float(sys.argv[2])
+    try:
+        # Send diagnostics directly to the caller's pipe even if the helper times out.
+        result = subprocess.run(
+            sys.argv[3:], stdout=sys.stdout, stderr=subprocess.STDOUT,
+            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit(f"timed out after {timeout:g} seconds")
+    except OSError as error:
+        sys.exit(f"could not start compiler: {error}")
+    if result.returncode:
+        status = f"{result.returncode} (0x{result.returncode & 0xffffffff:08X})"
+        sys.exit(f"exited with status {status}")
+
+
+def _probe_version(command, timeout):
+    if sys.platform != "win32":
+        return subprocess.check_output(
+            command, stderr=subprocess.STDOUT, encoding="utf-8", timeout=timeout
+        ).strip()
+
+    # Both deadlines apply independently. The job covers either timeout.
+    startup_margin = 5
+    label = f"{command[0]} -version"
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c",
+             "import runpy, sys; runpy.run_path(sys.argv[1])['_windows_probe']()",
+             Path(__file__).resolve(), str(timeout), *command],
+            capture_output=True, timeout=timeout + startup_margin,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired as error:
+        detail = f"probe helper timed out after {error.timeout:g} seconds"
+        output = b"\n".join(filter(None, (error.stderr, error.stdout)))
+    except OSError as error:
+        raise RuntimeError(
+            f"{label}: could not start probe helper {sys.executable}: {error}"
+        ) from error
+    else:
+        if not result.returncode:
+            return result.stdout.decode("utf-8", errors="replace").strip()
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        if not detail:
+            detail = f"probe helper exited with status 0x{result.returncode:08X}"
+        output = result.stdout
+    diagnostic = output.decode("utf-8", errors="replace").strip()
+    raise RuntimeError(f"{label}: {detail}" + (f"\n{diagnostic}" if diagnostic else ""))
+
+
 def find_slangd():
     cmake = (ROOT / "cmake/Slang.cmake").read_text(encoding="utf-8")
     match = re.search(r'^set\(ORIGO_SLANG_VERSION "([^"]+)"\)$', cmake, re.MULTILINE)
@@ -75,14 +197,12 @@ def find_slangd():
         executable = candidate.resolve()
         compiler = executable.with_name(f"slangc{suffix}")
         if not executable.is_file() or not compiler.is_file():
-            observed.append(f"{executable}: slangd and its companion slangc must both exist")
+            observed.append(f"{executable} and its companion {compiler} must both exist")
             continue
-        output = subprocess.check_output(
-            [compiler, "-version"], stderr=subprocess.STDOUT, encoding="utf-8", timeout=10
-        ).strip()
+        output = _probe_version([compiler, "-version"], VERSION_TIMEOUT)
         if output == version:
             return executable, version
-        observed.append(f"{executable}: Slang {output}")
+        observed.append(f"{compiler} -version: Slang {output!r} for {executable}")
     raise RuntimeError(
         f"Slang {version} is required. Set ORIGO_SLANGD to slangd from its release package."
         + "".join(f"\n  Found {item}" for item in observed)

@@ -56,7 +56,7 @@ namespace origo::render::detail
                 if (!programs.list)
                 {
                     auto usage = plan.listCopyBytes ? kStorage : rhi::BufferUsage::ShaderReadWrite;
-                    if (plan.checkBytes)
+                    if (plan.checkBytes || plan.mesh)
                     {
                         usage = usage | rhi::BufferUsage::ShaderRead;
                     }
@@ -168,7 +168,8 @@ namespace origo::render::detail
             const auto finish = graph.AddPass("Finalize work", rg::PassKind::Compute);
             const auto raw = graph.Read(finish, buffers.counts,
                                         {rg::Usage::ShaderResource, kCompute}, countsRange);
-            const auto usage = plan.checkBytes ? kStorage | rhi::BufferUsage::ShaderRead : kStorage;
+            const auto usage =
+                plan.checkBytes || plan.mesh ? kStorage | rhi::BufferUsage::ShaderRead : kStorage;
             const auto storage = graph.CreateBuffer(
                 "Work bucket", {plan.bucketBytes, rhi::MemoryUsage::GpuOnly, usage});
             const auto bucket = graph.Write(finish, storage, kUav, bucketRange, kFull);

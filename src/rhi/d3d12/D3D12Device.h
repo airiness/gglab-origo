@@ -34,8 +34,10 @@ namespace origo::rhi::d3d12
         CreateTexture(const TextureDesc& desc) override;
         std::variant<std::unique_ptr<detail::BufferBackend>, RhiError>
         CreateBuffer(const BufferDesc& desc) override;
+#if ORIGO_RHI_HAS_WIN32_SURFACE
         std::variant<std::unique_ptr<detail::SwapchainBackend>, RhiError>
         CreateSwapchain(detail::SurfaceBackend&, const SwapchainDesc&) override;
+#endif
         void RetainNativeUntilExit() override { retainNative = true; }
         [[nodiscard]] RhiError Error(const char* operation, const char* context, HRESULT result,
                                      bool executionMayHaveStarted = false) const;

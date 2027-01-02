@@ -8,6 +8,14 @@
 
 namespace origo::render::detail
 {
+    // Export persistent buffers for the next submission, including a path switch without edits.
+    [[nodiscard]] constexpr rhi::PipelineStage SceneReaders(bool mesh)
+    {
+        using Stage = rhi::PipelineStage;
+        constexpr auto direct = Stage::VertexShader | Stage::ComputeShader;
+        return mesh ? direct | Stage::MeshShader | Stage::FragmentShader : direct;
+    }
+
     // Sections are borrowed from the accepted scene only while building this graph.
     struct GeometryReadRequest
     {
@@ -77,7 +85,7 @@ namespace origo::render::detail
 
         SceneGeometry(rhi::Device& device, uint64_t sceneId, uint64_t queue,
                       GeometryStorageLayout layout, rhi::ComputePipelineHandle clear,
-                      uint32_t maxClearGroupsX);
+                      uint32_t maxClearGroupsX, bool mesh = false);
         [[nodiscard]] std::variant<std::monostate, SceneError, ResidencyError, rhi::RhiError>
         Prepare(Transaction& transaction, rendergraph::Graph& graph,
                 std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
@@ -100,6 +108,7 @@ namespace origo::render::detail
         GeometryResidency m_Residency;
         rhi::ComputePipelineHandle m_Clear;
         const uint32_t m_MaxGroups;
+        const rhi::PipelineStage m_Readers;
         std::unique_ptr<Buffer> m_Buffer;
         bool m_Initialized = false;
     };

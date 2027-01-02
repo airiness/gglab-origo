@@ -57,3 +57,6 @@ jobs:
           python -B -m unittest discover -s tools/tests
           python -B -m unittest discover -s src/rhi/tests
           python -B -m unittest discover -s src/app/tests/graphs
+
+      - name: Check Viewer window runner imports
+        run: python -B -I -S apps/viewer/tests/check_window_runners.py tools

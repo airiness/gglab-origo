@@ -32,7 +32,9 @@ namespace origo::rhi
         VertexShader = 1u << 3,
         FragmentShader = 1u << 4,
         ComputeShader = 1u << 5,
-        DepthTests = 1u << 6
+        DepthTests = 1u << 6,
+        MeshShader = 1u << 7,
+        DrawIndirect = 1u << 8
     };
 
     ORIGO_DEFINE_ENUM_FLAG_OPERATORS(PipelineStage);
@@ -40,7 +42,7 @@ namespace origo::rhi
     [[nodiscard]] constexpr bool IsShaderReadStages(PipelineStage stages)
     {
         constexpr auto shaderStages = PipelineStage::VertexShader | PipelineStage::FragmentShader |
-                                      PipelineStage::ComputeShader;
+                                      PipelineStage::ComputeShader | PipelineStage::MeshShader;
         return stages != PipelineStage::None && (stages & shaderStages) == stages;
     }
 
@@ -55,7 +57,8 @@ namespace origo::rhi
         ShaderReadWrite,
         ConstantRead,
         DepthAttachmentReadWrite,
-        ColorAttachmentReadWrite
+        ColorAttachmentReadWrite,
+        IndirectArgumentRead
     };
 
     struct AccessScope
@@ -113,6 +116,24 @@ namespace origo::rhi
         uint32_t vertexCount = 0;
         uint32_t firstInstance = 0;
         uint32_t instanceCount = 1;
+        Viewport viewport{};
+        Scissor scissor{};
+    };
+
+    // The producer must respect MeshShaderLimits::groupCount and totalGroupCount.
+    // Zero groups produce no geometry. The CPU does not inspect the GPU-written record.
+    struct MeshIndirectRecord
+    {
+        uint32_t groupCountX;
+        uint32_t groupCountY;
+        uint32_t groupCountZ;
+    };
+    static_assert(sizeof(MeshIndirectRecord) == 3 * sizeof(uint32_t));
+
+    struct DrawMeshIndirectArguments
+    {
+        BufferHandle buffer;
+        uint64_t offsetBytes = 0;
         Viewport viewport{};
         Scissor scissor{};
     };
@@ -199,6 +220,12 @@ namespace origo::rhi
         [[nodiscard]] std::optional<RhiError> Draw(GraphicsPipelineHandle pipeline,
                                                    const BindingArguments& bindings,
                                                    const DrawArguments& arguments);
+        // Inside rendering, read exactly one MeshIndirectRecord at a 4-byte aligned offset
+        // from a GPU-only IndirectArgument buffer. No count word is read. Synchronize it
+        // as DrawIndirect / IndirectArgumentRead, separately from the shader bindings.
+        [[nodiscard]] std::optional<RhiError>
+        DrawMeshIndirect(MeshPipelineHandle pipeline, const BindingArguments& bindings,
+                         const DrawMeshIndirectArguments& arguments);
         // Records compute work outside a rendering interval. Dependencies are explicit barriers.
         [[nodiscard]] std::optional<RhiError> Dispatch(ComputePipelineHandle pipeline,
                                                        const BindingArguments& bindings,

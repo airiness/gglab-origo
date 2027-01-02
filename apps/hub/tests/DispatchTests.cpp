@@ -35,7 +35,33 @@ namespace origo::hub
                     const auto command = MakeCommand(request);
                     Require(command.Preview() == expected && command.Error().empty(), expected);
                 };
+                request.choice = Choice::Storm;
+#if ORIGO_HUB_FOUNDRY
+                const std::string storm = std::string("origo-foundry.exe --backend ") + name;
+                check(Choice::Storm, storm);
+                Require(MakeCommand(request, true).Preview() == storm + " --window-diagnostics",
+                        "Storm did not inherit the background request");
+#else
+                Require(!MakeCommand(request).Error().empty(), "Unavailable window accepted");
+#endif
                 check(Choice::Courtyard, viewer + " --courtyard");
+                request.mesh = true;
+                check(Choice::Courtyard, viewer + " --courtyard --scene-producer mesh");
+                check(Choice::Overview,
+                      viewer + " --courtyard-shot overview --scene-producer mesh");
+                request.work = WorkMode::Statistics;
+                check(Choice::Reverse, viewer + " --courtyard-shot reverse --scene-producer mesh"
+                                                " --geometry-work auto");
+                request.workCapacity = 0;
+                Require(!MakeCommand(request).Error().empty(), "Mesh capacity changed with work");
+                request.workCapacity.reset();
+                request.work = WorkMode::None;
+                for (const auto choice : {Choice::Fixture, Choice::Watch, Choice::Storm})
+                {
+                    request.choice = choice;
+                    Require(!MakeCommand(request).Error().empty(), "invalid Mesh choice accepted");
+                }
+                request.mesh = false;
                 request.animationTime = 2.5;
                 check(Choice::Courtyard, viewer + " --courtyard --animation-time 2.5");
                 request.animationTime = -1;
@@ -225,10 +251,12 @@ namespace origo::hub
             reopened.saved.last = Request{.choice = Choice::ReverseEdited,
                                           .backend = Backend::D3D12,
                                           .adapter = rhi::AdapterLuid{3},
-                                          .work = WorkMode::Detailed};
+                                          .work = WorkMode::Detailed,
+                                          .mesh = true};
             reopened.Save();
             Require(reopened.warning.empty() && Preferences(dir).saved == reopened.saved,
                     "could not replace a previous file");
+            reopened.saved.favorites.push_back(reopened.saved.last);
             reopened.saved.last = Request{Choice::Interactive, Backend::D3D12, rhi::AdapterLuid{3}};
             reopened.Save();
             Require(Preferences(dir).saved == reopened.saved, "could not reopen Console settings");
@@ -245,12 +273,21 @@ namespace origo::hub
                 Require(!ignored.warning.empty() && !ignored.writable,
                         "bad geometry work settings accepted");
             }
-            for (const auto* invalid :
-                 {"{", R"({"version":9})", R"({"version":1,"last":{}})",
-                  R"({"version":1,"otherAdapter":"auto","favorites":[],)"
-                  R"("last":{"mode":"unrecognized","adapter":"auto","backend":"Vulkan"}})",
-                  R"({"version":1,"otherAdapter":"auto","favorites":[],)"
-                  R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
+            for (
+                const auto* invalid :
+                {"{", R"({"version":9})", R"({"version":1,"last":{}})",
+                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"overview","adapter":"auto","backend":"Vulkan","sceneProducer":"mesh"}})",
+                 R"({"version":2,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"overview","adapter":"auto","backend":"Vulkan"}})",
+                 R"({"version":2,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"overview","adapter":"auto","backend":"Vulkan","sceneProducer":"unknown"}})",
+                 R"({"version":2,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"raster-fixture","adapter":"auto","backend":"Vulkan","sceneProducer":"mesh"}})",
+                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"unrecognized","adapter":"auto","backend":"Vulkan"}})",
+                 R"({"version":1,"otherAdapter":"auto","favorites":[],)"
+                 R"("last":{"mode":"overview","adapter":"luid:invalid","backend":"Vulkan"}})"})
             {
                 std::ofstream(path) << invalid;
                 Preferences ignored(dir);
@@ -324,7 +361,11 @@ namespace origo::hub
             const std::vector<Request> sequence{
                 {Choice::Courtyard, first},
                 {Choice::Fixture, first},
-                {.choice = Choice::ReverseEdited, .backend = next, .work = WorkMode::Detailed},
+                {.choice = Choice::ReverseEdited,
+                 .backend = next,
+                 .work = WorkMode::Detailed,
+                 .mesh = true},
+                {.choice = Choice::Overview, .backend = next, .mesh = true},
                 {Choice::Courtyard, first}};
             size_t launches = 0;
             size_t hubs = 0;
@@ -347,7 +388,8 @@ namespace origo::hub
                 Require(launches < sequence.size() && sequence[launches] == request,
                         "Viewer reentry dispatched a stale request");
                 ++launches;
-                return app::RunResult{.exitCode = 0, .backend = BackendName(request.backend)};
+                return app::RunResult{.exitCode = request.choice == Choice::ReverseEdited ? 1 : 0,
+                                      .backend = BackendName(request.backend)};
             };
             Require(Dispatch(show, launch, [] { return false; }) == 0 &&
                         launches == sequence.size() && hubs == launches + 1,

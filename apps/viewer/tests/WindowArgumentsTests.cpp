@@ -29,6 +29,39 @@ int main()
 try
 {
     Check({"viewer"}, true);
+    Check({"viewer", "--scene-producer", "direct", "--directional-light", "off"}, true);
+    Check({"viewer", "--directional-light", "on", "--geometry-work", "0"}, true);
+    Check({"viewer", "--scene-producer", "mesh"}, true);
+    Check({"viewer", "--scene-producer", "mesh", "--geometry-work", "auto"}, true);
+    Check({"viewer", "--geometry-work", "detailed:25", "--scene-producer", "mesh",
+           "--courtyard-shot", "overview", "--directional-light", "off"},
+          true);
+    Check({"viewer", "--scene-producer"}, false);
+    Check({"viewer", "--scene-producer", "auto"}, false);
+    Check({"viewer", "--scene-producer", "mesh", "--scene-producer", "direct"}, false);
+    Check({"viewer", "--directional-light", "off", "--directional-light", "on"}, false);
+    Check({"viewer", "--directional-light", "auto"}, false);
+    Check({"viewer", "--directional-light", "on", "--scene-producer", "mesh"}, false);
+    Check({"viewer", "--scene-producer", "mesh", "--directional-light", "on"}, false);
+    Check({"viewer", "--scene-producer", "mesh", "--geometry-work", "0"}, false);
+    Check({"viewer", "--mesh-capacity", "0", "--geometry-work", "0", "--scene-producer", "mesh"},
+          true);
+    Check({"viewer", "--mesh-capacity", "8", "--scene-producer", "mesh"}, true);
+    Check({"viewer", "--mesh-capacity", "8", "--geometry-work", "auto", "--scene-producer", "mesh"},
+          false);
+    Check({"viewer", "--mesh-capacity", "0"}, false);
+    Check({"viewer", "--mesh-capacity", "26", "--scene-producer", "mesh"}, false);
+    Check({"viewer", "--mesh-capacity", "0", "--mesh-capacity", "1", "--scene-producer", "mesh"},
+          false);
+    Check({"viewer", "--geometry-work", "detailed:24", "--scene-producer", "mesh"}, false);
+    Check({"viewer", "--scene-producer", "mesh", "--measure-display", "hidden"}, false);
+    Check({"viewer", "--directional-light", "off", "--measure-display", "hidden"}, false);
+    Check({"viewer", "--scene-producer", "mesh", "--capture-submissions"}, false);
+    for (const auto* other :
+         {"--raster-fixture", "--world-check", "--offscreen-check", "--list-adapters", "--help"})
+    {
+        Check({"viewer", other, "--scene-producer", "mesh"}, false);
+    }
     Check({"viewer", "--capture-submissions"}, ORIGO_VIEWER_CAPTURE);
     Check({"viewer", "--capture-live"}, false);
     Check({"viewer", "--capture-submissions", "--capture-live"}, ORIGO_VIEWER_LIVE);

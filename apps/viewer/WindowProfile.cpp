@@ -19,7 +19,7 @@ namespace origo::viewer
                                  const ViewOptions& options, const Json& deviceInfo,
                                  const WindowConditions& conditions, WindowCapture* capture)
         : m_Device(device), m_Scene(scene), m_Capture(capture), m_Diagnostics(options.diagnostics),
-          m_FixedShot(options.shot.has_value()),
+          m_FixedShot(options.shot.has_value()), m_Mesh(options.selection.mesh.has_value()),
           m_PacingLabel(conditions.pacing.pacing == app::FramePacing::FixedRate
                             ? std::format("Fixed Rate  {} Hz", conditions.pacing.targetHz)
                             : "Uncapped"),
@@ -89,9 +89,11 @@ namespace origo::viewer
 
     std::optional<devtools::GraphRole>
     WindowProfile::BeginOperation(app::FrameTime start, const WindowConditions& conditions,
-                                  WindowTiming& timing, bool diagnosticsPending)
+                                  rhi::Extent2D sceneExtent, WindowTiming& timing,
+                                  bool diagnosticsPending)
     {
-        m_Measurement.StartIfRequested(*m_Profile, conditions, start, diagnosticsPending);
+        m_Measurement.StartIfRequested(*m_Profile, conditions, sceneExtent, start,
+                                       diagnosticsPending);
         timing.Enable(m_Profile->Enabled());
         m_Profile->Begin(timing.Start(start));
         m_RecordingGraph = BeginProfileGraph(*m_Inspection, CanRecordGraph());

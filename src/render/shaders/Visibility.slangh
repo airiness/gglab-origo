@@ -1,0 +1,106 @@
+#pragma once
+
+#include "MeshWork.slangh"
+#include "FloatBits.slangh"
+
+[[vk::binding(0, 1)]]
+ConstantBuffer<SceneAbi::SceneViewConstants> view : register(b0, space1);
+
+struct VisibilityGroup
+{
+    SceneAbi::InstanceRecord instance;
+    ResolvedGeometry geometry;
+    uint sectionIndex;
+    uint firstTriangle;
+    uint triangleCount;
+};
+
+// Both readers use the same frozen list. A header count never authorizes reading a padded
+// group, a work item past the effective prefix, or a triangle outside the original section.
+bool LoadVisibilityGroup(SceneAbi::MeshDrawIndices draw, uint groupIndex, ByteAddressBuffer storage,
+                         out VisibilityGroup group)
+{
+    group = (VisibilityGroup)0;
+    let scene = view.scene;
+    let header =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MeshDrawHeader>(draw.header)[0];
+    if (header.errorFlags != 0 || header.serialLow != scene.serialLow ||
+        header.serialHigh != scene.serialHigh || header.groupCount > draw.groupCapacity ||
+        groupIndex >= header.groupCount)
+    {
+        return false;
+    }
+    let entry =
+        OrigoBindless::ResolveStructuredBufferUniform<SceneAbi::MeshGroup>(draw.groups)[groupIndex];
+    if (entry.reservedZero != 0 || entry.triangleCount == 0 ||
+        entry.triangleCount > SceneAbi::kMeshTrianglesPerGroup)
+    {
+        return false;
+    }
+    SceneAbi::WorkItem item;
+    uint2 section;
+    if (!LoadMeshSection(view, draw.items, draw.bucket, draw.capacity, entry.workIndex, storage,
+                         item, group.instance, group.geometry, section))
+    {
+        return false;
+    }
+    if (entry.firstTriangleOffset >= section.y ||
+        entry.firstTriangleOffset % SceneAbi::kMeshTrianglesPerGroup != 0 ||
+        entry.triangleCount !=
+            min(SceneAbi::kMeshTrianglesPerGroup, section.y - entry.firstTriangleOffset))
+    {
+        return false;
+    }
+    group.sectionIndex = item.sectionIndex;
+    group.firstTriangle = section.x + entry.firstTriangleOffset;
+    group.triangleCount = entry.triangleCount;
+    return true;
+}
+
+bool LoadVisibilityCorner(ByteAddressBuffer storage, ResolvedGeometry geometry, uint corner,
+                          out float3 position)
+{
+    position = float3(0);
+    uint index;
+    if (!LoadIndex(storage, geometry, corner, index))
+    {
+        return false;
+    }
+    if (!LoadPosition(storage, geometry, index, position))
+    {
+        return false;
+    }
+    return FloatBits::Finite(float4(position, 1));
+}
+
+struct VisibilityTriangle
+{
+    float3 a;
+    float3 b;
+    float3 c;
+};
+
+bool LoadVisibilityTriangle(ByteAddressBuffer storage, VisibilityGroup group, uint local,
+                            out VisibilityTriangle triangle)
+{
+    triangle = (VisibilityTriangle)0;
+    if (local >= group.triangleCount)
+    {
+        return false;
+    }
+    let standard = group.firstTriangle + local;
+    if (standard > kLastAddressableTriangle)
+    {
+        return false;
+    }
+    let first = standard * SceneAbi::kTriangleCorners;
+    if (!LoadVisibilityCorner(storage, group.geometry, first, triangle.a))
+    {
+        return false;
+    }
+    if (!LoadVisibilityCorner(storage, group.geometry, first + 1, triangle.b))
+    {
+        return false;
+    }
+    return LoadVisibilityCorner(storage, group.geometry, first + 2, triangle.c);
+}

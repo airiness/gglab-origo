@@ -5,7 +5,7 @@
 
 #include <BindlessProbe/ReadBindings.h>
 #include <origo/core/Require.h>
-#include <origo/rhi/Surface.h>
+#include <origo/rhi/win32/Surface.h>
 #include <origo/rhi/Swapchain.h>
 #include <origo/shader/ShaderContainer.h>
 
@@ -350,7 +350,7 @@ namespace origo::rhi::test
             window, DestroyWindow);
         auto instance =
             Take(Instance::Create({.backend = GetProbeBackend(), .presentation = true}));
-        auto surface = Take(Surface::Create(instance, {window, module}));
+        auto surface = Take(win32::CreateSurface(instance, {window, module}));
         auto device = CreateDevice(instance, {4, 3}, adapterFilter, false, nullptr, &surface);
         auto swapchain =
             Take(Swapchain::Create(device, device.GetGraphicsQueue(), surface, {.extent = extent}));

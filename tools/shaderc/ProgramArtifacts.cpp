@@ -116,6 +116,7 @@ namespace origo::shaderc
                         {shader::ShaderStage::Vertex, "Vertex"},
                         {shader::ShaderStage::Fragment, "Fragment"},
                         {shader::ShaderStage::Compute, "Compute"},
+                        {shader::ShaderStage::Mesh, "Mesh"},
                     };
                     for (const auto& [stage, name] : stages)
                     {
@@ -181,11 +182,20 @@ namespace origo::shaderc
         }
         depfile += '\n';
 
-        const auto optionsHash = HashCompilerOptions(compiled.compilerOptionFields, declaration);
+        const bool meshProgram =
+            std::ranges::any_of(compiled.entries, [](const CompiledEntry& entry)
+                                { return entry.key.stage == shader::ShaderStage::Mesh; });
+        auto optionsHash = HashCompilerOptions(compiled.compilerOptionFields, declaration);
+        if (meshProgram)
+        {
+            // Preserve the original options hash for all legacy programs. The same source
+            // and binding ABI can now also produce a mesh program.
+            HashField(optionsHash, "mesh-fragment");
+        }
         std::vector<shader::ShaderEntry> entries;
         for (const auto& entry : compiled.entries)
         {
-            entries.push_back(entry.View());
+            entries.push_back(entry.View(meshProgram));
         }
         if (compiled.sharedLayout.UsesUserTypes() && declaration.sharedHeaders.empty())
         {

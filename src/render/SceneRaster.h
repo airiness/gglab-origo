@@ -9,6 +9,9 @@
 
 namespace origo::render::detail
 {
+    struct MeshPrograms;
+    struct MeshDrawBatch;
+
     struct SceneColorStorage
     {
         SceneColorStorage(rhi::TextureDesc desc, rhi::OwnedTexture texture);
@@ -42,7 +45,8 @@ namespace origo::render::detail
         AddPass(Frame& frame, rendergraph::Graph& graph,
                 std::vector<rendergraph::ImportBinding>& imports, ScenePasses& passes,
                 const PreparedSceneView& prepared, std::span<const RasterInstance> instances,
-                const std::optional<GeometrySource>& geometry, uint64_t* sectionVisits);
+                const std::optional<GeometrySource>& geometry, uint64_t* sectionVisits,
+                const MeshPrograms* mesh = nullptr, const MeshDrawBatch* batch = nullptr);
 
         [[nodiscard]] std::variant<SceneCompositeResult, SceneError>
         AddCompositePass(rendergraph::Graph& graph,

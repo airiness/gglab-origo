@@ -1,10 +1,10 @@
 #include "BindingInputs.h"
 
-#include "../OrbitCamera.h"
+#include <origo/viewer/OrbitCamera.h>
 #include "../ViewerDiagnostics.h"
 #include "../SceneShaders.h"
 #include "../ViewerError.h"
-#include "../ViewerScene.h"
+#include <origo/viewer/ViewerScene.h>
 #include "../ViewerWork.h"
 
 #include <origo/core/Require.h>

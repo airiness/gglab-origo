@@ -20,13 +20,17 @@ namespace origo::rhi::vulkan
         std::variant<detail::CreatedDevice, AdapterRejection, RhiError>
         CreateBindlessDevice(uint32_t index, const detail::SurfaceBackend* surface,
                              const BindlessDesc& request) override;
+#if ORIGO_RHI_HAS_PRESENTATION
         std::variant<std::unique_ptr<detail::SurfaceBackend>, RhiError>
-        CreateSurface(Win32WindowHandle window) override;
+        CreateSurface(const detail::WindowBorrow& window) override;
+#endif
         void RetainNativeUntilExit() override { retainUntilExit = true; }
 
         UniqueInstance instance;
         std::vector<BackendDetail> details;
+#if ORIGO_RHI_HAS_PRESENTATION
         std::vector<const char*> extensions;
+#endif
         std::vector<PhysicalAdapter> adapters;
         bool retainUntilExit = false;
 
@@ -38,15 +42,29 @@ namespace origo::rhi::vulkan
                      const BindlessDesc* request);
     };
 
+#if ORIGO_RHI_HAS_PRESENTATION
+    // Some window systems share a binding that cannot survive destruction of a predecessor.
+    enum class SwapchainReplacement
+    {
+        Overlap,
+        Serial
+    };
+
+    [[nodiscard]] SwapchainReplacement GetPlatformSwapchainReplacement();
+
     struct Surface final : detail::SurfaceBackend
     {
         explicit Surface(Instance& owner) : owner(owner) {}
         ~Surface() override;
 
         Instance& owner;
+        SwapchainReplacement replacement = GetPlatformSwapchainReplacement();
         VkSurfaceKHR surface = VK_NULL_HANDLE;
     };
 
-    // The platform's surface source defines it.
+    // The platform supplies a name with static storage and consumes the window synchronously.
     [[nodiscard]] const char* GetPlatformSurfaceExtension();
+    [[nodiscard]] std::variant<VkSurfaceKHR, RhiError>
+    CreatePlatformSurface(VkInstance instance, const detail::WindowBorrow& window);
+#endif
 }

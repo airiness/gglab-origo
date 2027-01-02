@@ -24,7 +24,8 @@ namespace origo::viewer
     void WindowOutput::Render(render::SceneSession& session, render::SceneViewReceipt view,
                               bool inspect, devtools::ImGuiRenderer* renderer,
                               const ImDrawData* draws, WorkOutput* work,
-                              rg::ExecutionObservation* execution, rg::TimingRequest* timing)
+                              rg::ExecutionObservation* execution, rg::TimingRequest* timing,
+                              std::optional<rhi::Extent2D> fitSource)
     {
         core::Require(!IsPending(), "Output submission still holds a swapchain image");
         const auto& publication = view.publication;
@@ -41,7 +42,7 @@ namespace origo::viewer
                                         {});
         auto [color, source] = Take(session.AddCompositePass(
             graph, imports, callbacks, view.color,
-            {target, info.extent, info.format, render::SceneOutputEncoding::Srgb}));
+            {target, info.extent, info.format, render::SceneOutputEncoding::Srgb, fitSource}));
         const auto producer = source.state.get().GetLastUse();
         core::Require(producer && producer->GetValue() == publication.point.GetValue(),
                       "Output source point does not match its scene submission");
@@ -58,7 +59,16 @@ namespace origo::viewer
         }
         graph.Export(color.version, {rg::Usage::Present}, rg::TextureRange{});
         const auto plan = Take(graph.Compile(kAttachments));
-        const auto& ranges = plan.GetResources()[source.resource].initial.ranges;
+        const auto sceneExtent = fitSource.value_or(info.extent);
+        const auto& resources = plan.GetResources();
+        const auto& input = std::get<rhi::TextureDesc>(resources[source.resource].spec);
+        const auto& attachment =
+            std::get<rhi::TextureDesc>(resources[target.GetResourceIndex()].spec);
+        core::Require(rhi::GetMipExtent(input, 0) == sceneExtent &&
+                          rhi::GetMipExtent(attachment, 0) == info.extent &&
+                          attachment.format == info.format,
+                      "Output plan differs from the frozen scene or surface");
+        const auto& ranges = resources[source.resource].initial.ranges;
         core::Require(ranges.size() == 1 && ranges.front().contentRevision &&
                           *ranges.front().contentRevision == view.color.GetContentRevision(),
                       "Output did not import the submitted Scene Color revision");
@@ -82,6 +92,7 @@ namespace origo::viewer
                              inspect ? std::optional{rg::SnapshotGraph(plan, {})} : std::nullopt,
                              {}});
 
+        pending->sceneExtent = sceneExtent;
         m_AcquireStatus = m_Submission.Acquire();
         if (m_AcquireStatus)
         {
@@ -93,22 +104,25 @@ namespace origo::viewer
 #endif
             return;
         }
+        // The batch can outlive this call if recording or submission fails.
+        m_Color.emplace(std::move(view.color));
+        if (overlay)
+        {
+            m_Vertices.emplace(std::move(overlay->vertices));
+        }
         try
         {
             pending->point = m_Submission.Submit(
-                plan, imports, callbacks, std::move(overlay), &pending->run,
+                plan, imports, callbacks, &pending->run,
                 pending->graph ? &pending->graph->synchronization : nullptr, execution, timing);
         }
         catch (...)
         {
-            // Recording can still borrow the scene until cancellation completes.
-            if (IsPending())
-            {
-                m_Color.emplace(std::move(view.color));
-            }
+            ReleaseSettledInputs();
             throw;
         }
         m_Last = std::move(pending);
+        ReleaseSettledInputs();
         if (work)
         {
             work->point = m_Last->point;
@@ -190,6 +204,15 @@ namespace origo::viewer
     }
 #endif
 
+    void WindowOutput::ReleaseSettledInputs() noexcept
+    {
+        if (!m_Submission.HasPendingBatch())
+        {
+            m_Color.reset();
+            m_Vertices.reset();
+        }
+    }
+
     void WindowOutput::Settle()
     {
         std::optional<rhi::PresentStatus> status;
@@ -199,9 +222,9 @@ namespace origo::viewer
         }
         catch (...)
         {
+            ReleaseSettledInputs();
             if (!IsPending())
             {
-                m_Color.reset();
                 // Failure while returning a cancelled image does not belong to m_Last.
                 if (m_Last && !m_SceneSequenceWithoutOutput)
                 {
@@ -220,10 +243,7 @@ namespace origo::viewer
             }
             throw;
         }
-        if (!IsPending())
-        {
-            m_Color.reset();
-        }
+        ReleaseSettledInputs();
         if (status)
         {
             m_Last->presentation = status;

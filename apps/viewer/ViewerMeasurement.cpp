@@ -64,13 +64,24 @@ namespace origo::viewer
 
     void ViewerMeasurement::StartIfRequested(ViewerProfile& profile,
                                              const WindowConditions& conditions,
-                                             app::FrameTime start, bool diagnosticsPending)
+                                             rhi::Extent2D sceneExtent, app::FrameTime start,
+                                             bool diagnosticsPending)
     {
         if (m_Command.kind != Command::Start)
         {
             return;
         }
         m_Command.kind = Command::None;
+        // A window report has one extent for both its workload and every submitted view.
+        if (sceneExtent != conditions.surface.extent)
+        {
+            m_Message = "Measurement requires equal scene and output sizes. Select Native.";
+            if (m_Diagnostics)
+            {
+                Emit({{"event", "measurement-refused"}, {"reason", m_Message}});
+            }
+            return;
+        }
         if (diagnosticsPending)
         {
             m_Message = "Readback or export in flight. Start again after it completes.";
