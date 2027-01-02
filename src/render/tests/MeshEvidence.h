@@ -101,6 +101,14 @@ namespace origo::render::test::mesh
                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
                     rhi::MeshPipelineHandle marker);
 
+    void SavePublicGraph(const fs::path& directory, const SceneGraphDiagnostics& diagnostics,
+                         const ScenePublishReceipt& publication, uint64_t execution);
+    std::vector<std::byte> SubmitPublicFrame(rhi::Device& device, SceneSession& session,
+                                             rg::ExecutionIds& ids, const MixedSections& sample,
+                                             rhi::test::TestDevice* script, const fs::path& root,
+                                             std::string_view name, uint32_t capacity, bool observe,
+                                             bool direct);
+
     struct MarkerInputs
     {
         rg::BufferVersion arguments, items, bucket, groups, header;

@@ -425,6 +425,18 @@ namespace origo::render::test::mesh
         out.close();
     }
 
+    void SavePublicGraph(const fs::path& directory, const SceneGraphDiagnostics& diagnostics,
+                         const ScenePublishReceipt& publication, uint64_t execution)
+    {
+        SaveBindings(directory, diagnostics);
+        Copies identity;
+        identity.scene = publication.sceneId;
+        identity.publication = publication.sequence;
+        identity.revision = publication.revision;
+        identity.execution = execution;
+        SaveDraws(directory, diagnostics, identity);
+    }
+
     template <typename Fixture>
     void SaveFrame(const fs::path& directory, const Fixture& sample,
                    const detail::SceneSubmission& frame, uint64_t execution, bool scripted)
@@ -695,12 +707,20 @@ namespace origo::render::test::mesh
                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
                     rhi::MeshPipelineHandle marker)
     {
-        for (const bool isolated : {false, true})
+        enum class Path
         {
+            Ordinary,
+            Marked,
+            Public
+        };
+        for (const auto route : {Path::Ordinary, Path::Marked, Path::Public})
+        {
+            const bool isolated = route == Path::Marked;
+            const bool external = route == Path::Public;
             fs::path root;
             if (!output.empty())
             {
-                root = output / "dynamic";
+                root = output / (external ? "public-dynamic" : "dynamic");
                 if (isolated)
                 {
                     root /= "markers";
@@ -781,6 +801,32 @@ namespace origo::render::test::mesh
                 }
                 Require(frame("direct-after", all, false, true) == direct, "Final Direct mismatch");
             };
+            if (external)
+            {
+                auto session = Take(SceneSession::Create(device, sample.scene, shaders, kBytes));
+                rg::ExecutionIds ids(sample.a.GetSceneId());
+                try
+                {
+                    run(
+                        [&](const char* name, uint32_t capacity = MixedSections::kSections,
+                            bool observe = true, bool direct = false)
+                        {
+                            return SubmitPublicFrame(device, *session, ids, sample, script, root,
+                                                     name, capacity, observe, direct);
+                        });
+                    Require(session->Close().canDestroy, "Public grid session busy");
+                }
+                catch (...)
+                {
+                    if (auto point = session->Close().settlement.pendingPoint)
+                    {
+                        Complete(device, *point, script);
+                    }
+                    static_cast<void>(session->Close());
+                    throw;
+                }
+                continue;
+            }
             CaptureFrames(device, shaders, probes, root, script,
                           isolated ? std::optional{marker} : std::nullopt, sample,
                           isolated ? "dynamic marker frame " : "dynamic frame ", run);

@@ -15,7 +15,7 @@ import check_visibility as oracle
 from mesh_audit import (CASES, DYNAMIC_CASES, DYNAMIC_DIRECT, DYNAMIC_EDITS, DYNAMIC_OFF,
                         EDIT, FRAME, LIMITS, MARKER_CASES, MIXED_CASES, MIXED_GROUPS,
                         MIXED_OFF, OFF, ORIGINAL, RIGHT, TICKETS, audit, check, dynamic_order,
-                        mixed_order, rows, validation, view_size)
+                        mixed_order, rows, stable_id, validation, view_size)
 from visibility_identity import (CreationKeys, Frame, Handle, Source, compare_group_members,
                                  compare_runs, verify_group_markers, verify_visibility)
 
@@ -38,15 +38,110 @@ def validate_program(name, built, deployed, expected):
     return expected
 
 
-def preflight(manifest):
+def anchored(path, expected):
+    # Refuse both a different path and a redirected file under the intended root.
+    check(path.is_absolute() and path == expected and path.resolve(strict=True) == expected,
+          "foreign installation path " + str(path))
+
+
+def program_roots(manifest):
+    manifest = manifest.absolute()
+    origin = manifest.with_name(manifest.name + ".origin")
+    anchored(origin, origin)
+    filename, program, root, config, multi = origin.read_text(encoding="utf-8").splitlines()
+    tests = Path(root)
+    anchored(manifest, Path(filename))
+    anchored(manifest, tests / config / "mesh-inputs.txt")
     exe, *paths = map(Path, manifest.read_text(encoding="utf-8").splitlines())
+    anchored(exe, Path(program))
+    check(multi in ("0", "1") and len(paths) == 6, "deployment manifest")
+    expected = []
+    for base, target, namespace in ((tests.parent, "origo_render", "SceneShaders"),
+                                    (tests, "render-scene-shaders", "SceneTestShaders")):
+        expected += [base / "generated" / target / config / namespace,
+                     base / (config if multi == "1" else "") / namespace,
+                     base / "shader-digests" / target / config / namespace]
+    for path, intended in zip(paths, expected):
+        anchored(path, intended)
+    return exe, paths
+
+
+# ShaderContainerFormat.h serializes each key before the entry name and bytecode ranges.
+ORSC_HEADER = struct.Struct("<4sIQQQ16xIII")
+ORSC_ENTRY = struct.Struct("<IIQI12xIQQQ")
+ORSC_STRIDES = {1: ORSC_ENTRY.size, 2: ORSC_ENTRY.size + 16}
+VULKAN, D3D12 = 1, 2
+PROFILE_BINDING = {VULKAN: 1, D3D12: 2}  # VulkanMutableV1 and D3d12DirectV1
+VERTEX, FRAGMENT, COMPUTE, MESH = 1, 2, 3, 4
+
+
+def program_identity(name, data, header, *, backend="vulkan"):
+    """Match required bindless ShaderKeys. Full bytecode validation belongs to the loader."""
+    check(len(data) >= ORSC_HEADER.size, "truncated program")
+    magic, version, size, program, layout, count, slang, dxc = ORSC_HEADER.unpack_from(data)
+    check(magic == b"ORSC" and version in ORSC_STRIDES and size == len(data), "program header")
+    check(str(program) == stable_id("program:" + name), f"{name}: program identity")
+
+    def generated(field, value):
+        check(re.findall(rf"\bk{field}\s*=\s*(\d+)ull;", header) == [str(value)],
+              f"{name}: generated {field}")
+
+    generated("ProgramId", program)
+    generated("LayoutSignature", layout)
+    short = name.split("::")[-1]
+    variants = ["default"]
+    if short in ("ClearSceneTable", "ScatterSceneTable"):
+        variants += ["Geometry", "Material", "MaterialMap"]
+    if short in ("MeshVisibility", "MeshGroupMarkers", "ProbeMeshBytes"):
+        stages = (MESH, FRAGMENT)
+    elif short in ("Composite", "Geometry", "ResolveVisibility", "ProbeLinearColor"):
+        stages = (VERTEX, FRAGMENT)
+    else:
+        stages = (COMPUTE,)
+    variant_ids = []
+    for variant in variants:
+        key = int(stable_id("variant:" + name + "::" + variant))
+        generated(("Default" if variant == "default" else variant) + "VariantId", key)
+        variant_ids.append(key)
+
+    # The scripted gate needs SPIR-V even before a D3D12 run. If DXIL is also packaged,
+    # check that entire profile, including every table specialization.
+    profiles = [VULKAN]
+    if dxc or backend == "d3d12":
+        profiles.append(D3D12)
+    expected = sorted((profile, PROFILE_BINDING[profile], variant, stage)
+                      for profile in profiles for variant in variant_ids for stage in stages)
+    stride = ORSC_STRIDES[version]
+    cursor = ORSC_HEADER.size + stride * count + slang + dxc
+    end = size - (8 if version == 2 else 0)  # Version 2 has a trailing checksum.
+    check(count == len(expected) and slang and cursor <= end and (dxc or D3D12 not in profiles)
+          and (version == 2 or MESH not in stages), f"{name}: program directory size")
+    for i, required in enumerate(expected):
+        entry = ORSC_ENTRY.unpack_from(data, ORSC_HEADER.size + stride * i)
+        check(entry[:4] == required, f"{name}: program directory entry {i} expected {required}")
+        length, offset, code, byte_count = entry[4:]
+        check(length and offset == cursor and code == ((offset + length + 3) & ~3)
+              and byte_count and code + byte_count <= end
+              and (required[0] != VULKAN or byte_count % 4 == 0), f"{name}: program range {i}")
+        cursor = code + byte_count
+    check(cursor == end, f"{name}: trailing program data")
+
+
+def preflight(manifest, *, backend="vulkan"):
+    exe, paths = program_roots(manifest)
     hashes = {exe.name: digest(exe.read_bytes())}
     for names, (built, deployed, digests) in zip((SCENE, PROBES), (paths[:3], paths[3:])):
         for name in names:
             filename = name + ".orsc"
+            code, loaded = built / filename, deployed / filename
+            stamp, header = digests / (name + ".sha256"), built / (name + ".h")
+            for path in (code, loaded, stamp, header):
+                anchored(path, path)
+            data = code.read_bytes()
             hashes[deployed.name + "/" + filename] = validate_program(
-                filename, (built / filename).read_bytes(), (deployed / filename).read_bytes(),
-                (digests / (name + ".sha256")).read_text(encoding="ascii").strip())
+                filename, data, loaded.read_bytes(), stamp.read_text(encoding="ascii").strip())
+            program_identity(deployed.name + "::" + name, data, header.read_text(encoding="utf-8"),
+                             backend=backend)
     return exe, paths[1], paths[4], hashes
 
 
@@ -290,10 +385,12 @@ def mesh_limits(log):
 
 
 def deployment(manifest, backend):
-    exe, programs, probes, hashes = preflight(manifest)
+    exe, programs, probes, hashes = preflight(manifest, backend=backend)
     if backend == "d3d12":
         for name in ("D3D12Core.dll", "d3d12SDKLayers.dll"):
-            data = (exe.parent / "D3D12" / name).read_bytes()
+            runtime = exe.parent / "D3D12" / name
+            anchored(runtime, runtime)
+            data = runtime.read_bytes()
             check(data, "missing D3D12 runtime")
             hashes["D3D12/" + name] = digest(data)
     return exe, programs, probes, hashes
@@ -323,14 +420,15 @@ def actual_device(log, inputs, exe=None):
         check(path.is_absolute() and PureWindowsPath(*path.parts[-2:]) == expected,
               "D3D12 runtime path")
         if exe:
-            check(Path(path).samefile(exe.parent / "D3D12" / "D3D12Core.dll"), "D3D12 deployment")
+            check(Path(path).is_file() and Path(path).samefile(exe.parent / "D3D12" / "D3D12Core.dll"),
+                  "D3D12 deployment")
     else:
         actual["uuid"], = re.findall(r"^.+ uuid=([0-9a-fA-F-]{36})$", section, re.MULTILINE)
         check(not inputs["uuid"] or actual["uuid"] == inputs["uuid"], "device UUID")
     return actual
 
 
-def run_identity(output):
+def run_identity(output, *, installation=None):
     lines = output.with_name(output.name + ".validation.log").read_text(
         encoding="utf-8", errors="replace").splitlines()
     headers = [line for line in lines if line.startswith("mesh inputs ")]
@@ -352,7 +450,11 @@ def run_identity(output):
     # Do not allow the request header to supply device evidence.
     log = "\n".join(lines[2:])
     device_log(log, inputs["adapter"], backend=backend, luid=inputs["luid"])
-    return actual_device(log, inputs)
+    exe = None
+    if installation is not None:
+        exe, _, _, hashes = deployment(installation, backend)
+        check(inputs["hashes"] == hashes, "capture installation mismatch")
+    return actual_device(log, inputs, exe)
 
 
 def run_checked(command, env, path, confirm, *, inputs=None):
@@ -685,7 +787,100 @@ def verify_mixed(output, log, alignment, previous_run, original_scene, seen):
     return pos, previous, scenes
 
 
-def verify_dynamic(output, log, alignment, last, seen):
+PUBLIC = ("scene sequence revision point path direct triangles capacity culling mayTruncate indirect "
+          "observed run operation graph submission contentRevision producer outputPoint "
+          "source sourceVersion importRevision target targetVersion "
+          "outputRun outputOperation outputGraph outputSubmission")
+BINDING = ("scene sequence revision instance instanceGeneration section geometry geometryGeneration "
+           "default defaultGeneration override overrideGeneration material materialGeneration "
+           "mapSlot first count i0 i1 i2 enabled r g b a")
+
+
+def public_binding(folder, frame, case, swapped, colors):
+    # This is a CPU publication sample of one section. It cannot attest GPU table contents.
+    row, = rows(folder / "binding.tsv", BINDING)
+    middle = int(case not in ("full", "swap", "original"))
+    override = case == "red"
+    effective = 0 if override else middle
+    first_index = 3 if middle else 102 if swapped else 0
+    expected = (frame.scene, frame.publication, frame.revision, 0, 1, middle, int(swapped), 1,
+                middle, 1, *(("0", "1") if override else ("-", "-")), effective, 1,
+                middle, middle, 33 if middle else 1, first_index, first_index+1, first_index+2,
+                1, *(byte // 255 for byte in colors[effective]))
+    check(list(row.values()) == list(map(str, expected)), "public section binding")
+    check(struct.unpack("<16f", (folder / "objectToWorld.bin").read_bytes()) ==
+          (1, 0, 0, 0, 0, 1, 0, 0, 2**-100 if case == "fallback" else 0, 0, 1, 0, 0, 0, 0, 1),
+          "public transform")
+
+
+def verify_public(root, alignment, *, previous, scenes, log=None, scripted=False):
+    """Verify actual receipts, observed graph commands and the separate output submission."""
+    names = dynamic_order(False)
+    check({p.name for p in root.iterdir()} == set(names), "public frame set")
+    next_id = 1
+
+    def key(scene, observed):
+        # Each graph reserves an operation even with observation off. Recording and
+        # submission issue the next two IDs only for observed graphs.
+        nonlocal next_id
+        operation = next_id
+        next_id += 3 if observed else 1
+        return (scene, operation, operation + 1, operation + 2) if observed else ("-",) * 4
+
+    scene, revision, last_content = None, 5, 0
+    transcript = []
+    for number, name in enumerate(names, 1):
+        folder = root / name
+        case = DYNAMIC_OFF.get(name, name)
+        direct, observed = name in DYNAMIC_DIRECT, name in DYNAMIC_CASES
+        capacity = 3 if direct else DYNAMIC_CASES[case]
+        if case in (*DYNAMIC_EDITS, "direct", "fallback", "rejected"):
+            revision += 1
+        files = {"receipt.tsv", "worldToView.bin"}
+        if observed:
+            files.update(("binding.tsv", "objectToWorld.bin", "graph.tsv", "sync.txt",
+                          "bindings.tsv", "draws.tsv"))
+        if not scripted:
+            files.add("lease.rgba")
+        check({p.name for p in folder.iterdir()} == files, "public observation scope")
+        receipt, = rows(folder / "receipt.tsv", PUBLIC)
+        if scene is None:
+            scene = int(receipt["scene"])
+            check(0 < scene < 2**64 and scene not in scenes, "public scene")
+        point = previous + 1
+        scene_key, output_key = key(scene, observed), key(scene, observed)
+        content = int(receipt["contentRevision"])
+        check(last_content < content < 2**64, "public color revision")
+        mesh = ("-",) * 4 if direct else (capacity, 1, int(capacity < 3), int(bool(capacity)))
+        expected = (scene, number, revision, point, "direct" if direct else "mesh",
+                    3 if direct else 0, 36 if direct else 0, *mesh, int(observed), *scene_key,
+                    content, point, point + 1, 1, 0, content, 0, 1, *output_key)
+        check(list(receipt.values()) == list(map(str, expected)), f"public receipt {name}")
+        transcript.append(f"session frame {name} " + "\t".join(receipt.values()))
+        last_content, previous = content, point + 1
+        shift = view_translation(name)
+        check(struct.unpack("<16f", (folder / "worldToView.bin").read_bytes()) ==
+              (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, shift, 0, -2, 1), "public view")
+        swapped = case in DYNAMIC_EDITS[:-1] or case == "warm"
+        colors = (oracle.RED, CYAN if case == "cyan" else oracle.GREEN)
+        if observed:
+            frame = Frame(root.parent.name, scene, number, revision, 1, scene_key[2], ("graphics", point))
+            public_binding(folder, frame, case, swapped, colors)
+            audit(folder, frame, capacity, bool(capacity), alignment, dynamic=True, public=True)
+        if not scripted:
+            # Public output has no identity attachment. Compare its own pixels independently.
+            refs = oracle.dynamic_reference(
+                Handle(0, 1), Handle(int(swapped), 1), (Handle(0, 1), Handle(1, 1)),
+                capacity=capacity, passing=case not in ("outside", "rejected"),
+                swapped=swapped, shift_x=int(shift * 16), override=case == "red", colors=colors)
+            image, = refs.values()
+            check((folder / "lease.rgba").read_bytes() == b"".join(options[0][1] for options in image),
+                  f"public output pixels {name}")
+    if log is not None:
+        check(log == transcript, "public submission transcript")
+
+
+def verify_dynamic(output, log, alignment, last, seen, *, public):
     pos, previous, scenes = last
     labels, aligned = [], {}
     for marked in (False, True):
@@ -755,14 +950,21 @@ def verify_dynamic(output, log, alignment, last, seen):
         check(full[2] == swap[2] and sorted(changes) == [(0, 34)] * 15 + [(34, 0)] * 15,
               "dynamic same-color swap")
     check([s for s in log if s.startswith("dynamic ")] == labels, "dynamic log order")
+    if public:
+        labels = [s for s in log if s.startswith("session frame ")]
+        check(log[pos:pos+len(labels)] == labels, "public log order")
+        verify_public(output / "public-dynamic", alignment, previous=previous, scenes=scenes, log=labels)
     return aligned
 
 
-def verify(output, *, require_markers=False, require_mixed=False, require_dynamic=False):
+def verify(output, *, require_markers=False, require_mixed=False, require_dynamic=False,
+           require_public=False):
     session, log, alignment = run_log(output)
     probes_ok(output)
     frames = ORIGINAL + (RIGHT + OFF + EDIT if session else ())
-    dynamic = (require_dynamic or (output / "dynamic").exists() or
+    public = (require_public or (output / "public-dynamic").exists() or
+              any(s.startswith("session frame ") for s in log))
+    dynamic = (public or require_dynamic or (output / "dynamic").exists() or
                any(s.startswith("dynamic ") for s in log))
     aligned = {}
     if dynamic:
@@ -775,7 +977,8 @@ def verify(output, *, require_markers=False, require_mixed=False, require_dynami
     check(not marked or session, "markers need a process session")
     check({p.name for p in output.iterdir() if p.is_dir()} ==
           set(frames) | {"probe-empty", "probe-bytes"} | ({"markers"} if marked else set()) |
-          ({"mixed"} if mixed else set()) | ({"dynamic"} if dynamic else set()),
+          ({"mixed"} if mixed else set()) | ({"dynamic"} if dynamic else set()) |
+          ({"public-dynamic"} if public else set()),
           "unexpected or missing frames")
     check([s for s in log if s.startswith("frame ")] == ["frame " + n for n in frames],
           "execution log sequence")
@@ -835,17 +1038,17 @@ def verify(output, *, require_markers=False, require_mixed=False, require_dynami
         print("Verified two right sweeps and same-generation color recovery", session)
     else:
         print("Legacy run: no right sweeps, process key or same-generation edit evidence")
-    public = [s for s in log if s.startswith("public sequence=")]
+    smoke = [s for s in log if s.startswith("public sequence=")]
     choices = ((0, 0, 0), (1, 12, 1), (1, 12, 0), (1, 0, 1), (1, 12, 1), (0, 0, 0))
-    check(public == [f"public sequence={i} point={previous+i} mesh={m} capacity={c} diagnostics={d}"
+    check(smoke == [f"public sequence={i} point={previous+i} mesh={m} capacity={c} diagnostics={d}"
                      for i, (m, c, d) in enumerate(choices, 1)], "public session sequence")
     if marked:
-        last = verify_marked(output, log, alignment, public[-1], previous + len(public), scene,
+        last = verify_marked(output, log, alignment, smoke[-1], previous + len(smoke), scene,
                              seen, results["full"])
         if mixed:
             end = verify_mixed(output, log, alignment, last, scene, seen)
             if dynamic:
-                aligned = verify_dynamic(output, log, alignment, end, seen)
+                aligned = verify_dynamic(output, log, alignment, end, seen, public=public)
         else:
             print("Earlier capture: no mixed-section execution evidence")
     else:
@@ -868,8 +1071,9 @@ def match_capture(actual, frame, source):
     check(actual[1] == source and len(actual[2]) == source.size, "source or size")
 
 
-def compare_backends(first, second):
-    left, right = (verify(out, require_dynamic=True) for out in (first, second))
+def compare_backends(first, second, *, public=False):
+    public = public or any((p / "public-dynamic").exists() for p in (first, second))
+    left, right = (verify(out, require_dynamic=True, require_public=public) for out in (first, second))
     x, y = map(run_identity, (first, second))
     check(first.name != second.name and x["backend"] != y["backend"] and x["adapter"] == y["adapter"] and
           x["luid"] and x["luid"] == y["luid"] and run_log(first)[0] != run_log(second)[0],
@@ -882,6 +1086,11 @@ def compare_backends(first, second):
         compare_runs(hits, other_hits)
         compare_group_members(members, other_members)
         check(color == other_color, f"dynamic cross-backend color {key}")
+    if public:
+        for name in dynamic_order(False):
+            path = Path("public-dynamic") / name / "lease.rgba"
+            check((first / path).read_bytes() == (second / path).read_bytes(), f"public colors {name}")
+        print("Matched dual-backend public frames", len(dynamic_order(False)))
     print("Matched dual-backend dynamic frames", len(left))
 
 
@@ -894,6 +1103,8 @@ def main():
     parser.add_argument("--require-markers", action="store_true", help="reject earlier captures")
     parser.add_argument("--require-mixed", action="store_true", help="require both mixed sequences")
     parser.add_argument("--require-dynamic", action="store_true", help="require both dynamic sequences")
+    parser.add_argument("--require-public", action="store_true", help="require public session output")
+    parser.add_argument("--installation", type=Path, help="match captures to this build's mesh-inputs.txt")
     parser.add_argument("--compare", type=Path, help="verify two dynamic captures on different backends")
     parser.add_argument("--backend", choices=("vulkan", "d3d12"))
     parser.add_argument("--luid", help="Windows adapter LUID in RHI byte order")
@@ -901,17 +1112,21 @@ def main():
     args = parser.parse_args()
     controls()
     if args.mode == "verify":
+        if args.installation:
+            for path in (args.path, args.compare):
+                if path:
+                    run_identity(path, installation=args.installation)
         if args.compare:
-            compare_backends(args.path, args.compare)
+            compare_backends(args.path, args.compare, public=args.require_public)
         else:
             verify(args.path, require_markers=args.require_markers, require_mixed=args.require_mixed,
-                   require_dynamic=args.require_dynamic)
+                   require_dynamic=args.require_dynamic, require_public=args.require_public)
         if args.backend or args.luid or args.adapter or args.uuid:
             inputs = run_identity(args.path)
             for key in ("backend", "luid", "adapter", "uuid"):
                 check(not getattr(args, key) or inputs[key] == getattr(args, key), "unexpected " + key)
         return
-    check(not args.compare, "comparison requires verify")
+    check(not args.compare and not args.installation, "comparison requires verify")
     backend = args.backend or "vulkan"
     exe, programs, probes, hashes = deployment(args.path, backend)
     print(json.dumps(hashes, indent=2), flush=True)
@@ -944,7 +1159,7 @@ def main():
     run_checked(command, env,
                 args.output.with_name(args.output.name + ".validation.log"), confirm, inputs=inputs)
     check(deployment(args.path, backend)[3] == hashes, "program drift")
-    verify(args.output, require_dynamic=True)
+    verify(args.output, require_public=True)
 
 
 if __name__ == "__main__":

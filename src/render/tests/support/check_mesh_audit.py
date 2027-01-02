@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import csv
 import io
+import json
 from pathlib import Path
 import shutil
 import struct
@@ -664,6 +665,170 @@ def dynamic_controls(run, alignment, *, scripted=False):
                    "marker row")
 
 
+def runtime_controls(manifest, root):
+    """Exercise explicit installation matching on a CPU-only validation transcript."""
+    exe, _, _, hashes = evidence.deployment(manifest, "d3d12")
+    installed = exe.parent / "D3D12" / "D3D12Core.dll"
+    other = root / "other" / "D3D12" / installed.name
+    other.parent.mkdir(parents=True)
+    shutil.copyfile(installed, other)
+    audit.check(not installed.samefile(other) and other.read_bytes() == installed.read_bytes(),
+                "runtime negative control")
+    output = root / "fixture"
+    luid = "123456789abcdef0"
+    inputs = dict(backend="d3d12", adapter="fixture", windows=True, run=output.name,
+                  hashes=hashes, luid=luid, uuid=None)
+
+    def log(core):
+        text = (f"mesh session {'1' * 32} pid=1\nmesh inputs {json.dumps(inputs)}\n"
+                f"D3D12 sdk=12 loaded=12 core={core}\nORIGO_D3D12_VALIDATION probe checked 0\n"
+                f"selected luid={luid}\nD3D12 adapter=fixture\nluid={luid}\n"
+                "D3d12DirectV1 resources=256 samplers=8 storageBytes=4096 storageAlignment=1 "
+                "constantsBytes=65536 constantAlignment=256\n"
+                "local=16,1,1 invocations=16 vertices=48 primitives=16 output=2432 shared=4 "
+                "grid=12,1,1 total=12\nvalidation checkpoint device\nsample point=3\n"
+                "ORIGO_D3D12_VALIDATION device checked 0\nORIGO_D3D12_VALIDATION dxgi checked 0\n"
+                "mesh exit 0\n")
+        (root / "fixture.validation.log").write_text(text, encoding="utf-8")
+
+    log(other)
+    evidence.run_identity(output)  # A relocated archive does not require a live installation.
+    evidence.reject(lambda: evidence.run_identity(output, installation=manifest), "D3D12 deployment")
+    log(installed)
+    evidence.run_identity(output, installation=manifest)
+    print("Rejected same bytes in another D3D12 runtime file and restored")
+
+
+def directory_controls(manifest, code, deployed, stamp):
+    """Change ShaderKey words without changing the program ID or breaking the digest pair."""
+    good = code.read_bytes()
+    original = stamp.read_bytes()
+    # ResolveVisibility is a v1 vertex/fragment program. Exercise each packaged profile.
+    count = struct.unpack_from("<I", good, 48)[0]
+    offsets = [60 + 60 * i for i in range(count)]
+    profiles = {struct.unpack_from("<I", good, offset)[0] for offset in offsets}
+    for profile in profiles:
+        selected = [offset for offset in offsets if struct.unpack_from("<I", good, offset)[0] == profile]
+        audit.check(len(selected) == 2, "resolve stages")
+        for field, fmt in ((0, "I"), (4, "I"), (8, "Q"), (16, "I")):
+            wrong = bytearray(good)
+            for offset in selected:
+                value, = struct.unpack_from("<" + fmt, good, offset + field)
+                struct.pack_into("<" + fmt, wrong, offset + field, value + 1)
+            for path in (code, deployed):
+                path.write_bytes(wrong)
+            stamp.write_text(evidence.digest(wrong), encoding="ascii")
+            evidence.reject(lambda: evidence.preflight(manifest), "program directory")
+    for path in (code, deployed):
+        path.write_bytes(good)
+    stamp.write_bytes(original)
+    # Both table shaders include default, Geometry, Material and MaterialMap specializations.
+    evidence.preflight(manifest, backend="d3d12" if 2 in profiles else "vulkan")
+    print("Rejected profile, binding, variant and stage changes. Restored profiles", sorted(profiles))
+
+
+def installation_controls(manifest):
+    """Substitute inputs only in a private copy. Keep the registered build untouched."""
+    manifest = manifest.absolute()
+    origin = manifest.with_name(manifest.name + ".origin")
+    filename, exe, directory, config, multi = origin.read_text(encoding="utf-8").splitlines()
+    render = Path(directory).parent
+    _, paths = evidence.program_roots(manifest)
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        local = root / Path(filename).relative_to(render)
+        local.parent.mkdir(parents=True)
+        local.with_name(origin.name).write_text("\n".join(
+            [str(local), exe, str(root / Path(directory).name), config, multi]) + "\n", encoding="utf-8")
+        inputs = [exe]
+        for source in paths:
+            target = root / source.relative_to(render)
+            target.mkdir(parents=True)
+            for path in source.iterdir():
+                if path.suffix in (".orsc", ".sha256", ".h"):
+                    shutil.copyfile(path, target / path.name)
+            inputs.append(str(target))
+        local.write_text("\n".join(inputs), encoding="utf-8")
+        good = evidence.preflight(local)[3]
+        audit.check(good == evidence.preflight(manifest)[3], "private program inventory")
+
+        other = shutil.copytree(inputs[2], root / "other" / "SceneShaders")
+        local.write_text("\n".join([*inputs[:2], str(other), *inputs[3:]]), encoding="utf-8")
+        evidence.reject(lambda: evidence.preflight(local), "foreign installation")
+        local.write_text("\n".join(inputs), encoding="utf-8")
+        audit.check(good == evidence.preflight(local)[3], "root recovery")
+
+        # Even matching producer, stamp and deployment cannot turn another ORSC into this program.
+        name = "ResolveVisibility"
+        code, deployed = [Path(p) / (name + ".orsc") for p in inputs[1:3]]
+        stamp = Path(inputs[3]) / (name + ".sha256")
+        header = code.with_suffix(".h")
+        original = {p: p.read_bytes() for p in (code, deployed, stamp, header)}
+        wrong = code.with_name("MeshVisibility.orsc").read_bytes()
+        deployed.write_bytes(wrong)
+        evidence.reject(lambda: evidence.preflight(local), "deployment")
+        code.write_bytes(wrong)
+        evidence.reject(lambda: evidence.preflight(local), "producer digest")
+        stamp.write_text(evidence.digest(wrong), encoding="ascii")
+        header.write_bytes(code.with_name("MeshVisibility.h").read_bytes())
+        evidence.reject(lambda: evidence.preflight(local), "program identity")
+        for path, body in original.items():
+            path.write_bytes(body)
+        header.write_bytes(code.with_name("MeshVisibility.h").read_bytes())
+        evidence.reject(lambda: evidence.preflight(local), "generated ProgramId")
+        header.write_bytes(original[header])
+        directory_controls(local, code, deployed, stamp)
+        runtime = Path(exe).parent / "D3D12"
+        if (sys.platform == "win32" and (runtime / "d3d12SDKLayers.dll").is_file()
+                and struct.unpack_from("<I", original[code], 56)[0]):
+            runtime_controls(local, root)
+        audit.check(good == evidence.preflight(local)[3], "program recovery")
+        print("Rejected foreign root, deployment, digest, same-name program and header. Restored", len(good))
+
+
+def public_controls(run, alignment, *, scripted=False, log=None):
+    previous, = audit.rows(run / "dynamic/markers/direct-after/frame.tsv", audit.FRAME)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = shutil.copytree(run / "public-dynamic", Path(tmp) / "public-dynamic")
+
+        def verify():
+            evidence.verify_public(root, alignment, previous=int(previous["point"]) + 1,
+                                   scenes={int(previous["scene"])}, scripted=scripted, log=log)
+
+        def reject(name, file, fault, reason):
+            path = root / name / file
+            saved = path.read_bytes()
+            fault(path)
+            evidence.reject(verify, reason)
+            path.write_bytes(saved)
+
+        verify()
+        for name, field, value in (
+                ("full", "scene", "0"), ("full", "producer", "0"), ("two", "importRevision", "1"),
+                ("one", "capacity", "3"), ("one", "graph", "0"), ("one", "outputGraph", "0"),
+                ("two", "outputPoint", "1"), ("two", "outputSubmission", "0"),
+                ("zero", "indirect", "1"), ("outside", "indirect", "0"),
+                ("repeat", "revision", "7"), ("off-full", "graph", "1"), ("direct", "path", "mesh")):
+            reject(name, "receipt.tsv", lambda p: mutate(p.parent, p.name, {}, {field: value}), "public")
+        for name, field, value in (("swap", "i0", "0"), ("swap", "geometry", "0"),
+                                   ("red", "override", "-"), ("cyan", "b", "0")):
+            reject(name, "binding.tsv", lambda p: mutate(p.parent, p.name, {}, {field: value}),
+                   "public section")
+        reject("full", "draws.tsv", lambda p: mutate(p.parent, p.name, {}, {"size": "8"}), "indirect")
+        reject("full", "bindings.tsv", lambda p: mutate(
+            p.parent, p.name, {"pass": "6", "field": "header"}, {"program": "1"}), "program")
+        reject("fallback", "objectToWorld.bin", lambda p: shutil.copyfile(
+            root / "rejected" / p.name, p), "public transform")
+        reject("moved", "worldToView.bin", lambda p: shutil.copyfile(
+            root / "centered" / p.name, p), "public view")
+        reject("full", "sync.txt", lambda p: p.unlink(), "public observation scope")
+        if not scripted:
+            reject("cyan", "lease.rgba", lambda p: shutil.copyfile(root / "green" / p.name, p),
+                   "public output pixels")
+        verify()
+        print("Public receipts, section edits, output dependency and recovery passed", run.name)
+
+
 def capture_controls(run):
     """Exercise the same offline reader on isolated copies of a completed run."""
     evidence.verify(run)
@@ -675,6 +840,8 @@ def capture_controls(run):
         mixed_controls(run, alignment)
     if (run / "dynamic").exists():
         dynamic_controls(run, alignment)
+    if (run / "public-dynamic").exists():
+        public_controls(run, alignment)
     history_controls(run, alignment)
     record, = audit.rows(original / "frame.tsv", audit.FRAME)
     receipt = {k: int(v) for k, v in record.items()}
@@ -767,9 +934,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.record:
         exe, programs, probes, _ = evidence.preflight(args.record)
+        installation_controls(args.record)
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "scripted"
-            subprocess.run([exe, "scripted", programs, probes, output], check=True)
+            result = subprocess.run([exe, "scripted", programs, probes, output],
+                                    check=True, stdout=subprocess.PIPE, text=True)
+            public_controls(output, 512, scripted=True,
+                            log=[s for s in result.stdout.splitlines() if s.startswith("session frame ")])
             marker_controls(output, 512, scripted=True)
             mixed_controls(output, 512, scripted=True)
             dynamic_controls(output, 512, scripted=True)
@@ -784,5 +955,7 @@ if __name__ == "__main__":
             mixed_controls(args.scripted_graphs, 512, scripted=True)
         if (args.scripted_graphs / "dynamic").exists():
             dynamic_controls(args.scripted_graphs, 512, scripted=True)
+        if (args.scripted_graphs / "public-dynamic").exists():
+            public_controls(args.scripted_graphs, 512, scripted=True)
     else:
         unittest.main(argv=[sys.argv[0]])

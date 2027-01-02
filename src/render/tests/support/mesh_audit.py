@@ -114,8 +114,9 @@ class Access(NamedTuple):
         return f"bytes[0,{self.size})"
 
 
-def schedule(draw, edit, marked=False):
+def schedule(draw, edit, marked=False, public=False):
     """Expected pass order and pass-local tokens, independent of the recorded push indices."""
+    color = OUTPUT if public else COLOR
     if edit:
         yield f"Scatter scene table ({edit})", ("Scene scatter input", edit), (edit,)
     compact = (ITEMS, COUNTS, "Work diagnostics")
@@ -128,11 +129,12 @@ def schedule(draw, edit, marked=False):
         yield EXPAND, common + (COUNTER,), (GROUPS, COUNTER)
         yield SETTLE, ROOT + (COUNTS, BUCKET, COUNTER, HEADER, ARGS), (HEADER, ARGS)
         yield DRAW, (VB, DEPTH, ARGS) + common + (HEADER,), (VB, DEPTH)
-        yield RESOLVE, (COLOR,) + common + (HEADER, VB), (COLOR,)
+        yield RESOLVE, (color,) + common + (HEADER, VB), (color,)
     else:
         yield DRAW, (VB,), (VB,)
-        yield RESOLVE, (COLOR,), (COLOR,)
-    yield PROCESS, (COLOR, OUTPUT), (OUTPUT,)
+        yield RESOLVE, (color,), (color,)
+    if not public:
+        yield PROCESS, (COLOR, OUTPUT), (OUTPUT,)
     if marked and draw:
         yield MARK, (MARKERS, ARGS, ITEMS, BUCKET, GROUPS, HEADER), (MARKERS,)
 
@@ -227,7 +229,8 @@ def view_size(alignment, limit=MAX_CONSTANT_BYTES):
     return size
 
 
-def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False, mixed=False, dynamic=False):
+def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False,
+          mixed=False, dynamic=False, public=False):
     ids, versions, passes = {}, defaultdict(int), {}
     sizes = dict(SCENE_BYTES, **{"Scene scatter input": scatter_bytes, ITEMS: max(1, capacity) * 16})
     sizes[ROOT[0]] = view_size(alignment)
@@ -236,7 +239,7 @@ def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked
     if mixed:
         sizes[GROUPS] = MIXED_GROUPS * 16
     current = iter(records)
-    for index, (label, names, writes) in enumerate(schedule(draw, edit, marked)):
+    for index, (label, names, writes) in enumerate(schedule(draw, edit, marked, public)):
         accesses = passes[label] = {}
         for slot, name in enumerate(names):
             row = next(current, None)
@@ -336,7 +339,7 @@ def resources(capacity, draw, observed, mixed=False):
         yield ARGS, SCENE_BYTES[ARGS], False, observed
 
 
-def prior_readers(target, marked=False, mixed=False, dynamic=False):
+def prior_readers(target, marked=False, mixed=False, dynamic=False, public=False):
     """Replay the fixed requests, including uncaptured frames, without reading a trace.
 
     Each frame completes before the next acquisition. The nth allocation with the
@@ -375,7 +378,7 @@ def prior_readers(target, marked=False, mixed=False, dynamic=False):
             copies = {name: shader_readers(stages | {"Compute", "Mesh"})
                       for name, stages in tables.items()}
         readers = defaultdict(set)
-        for label, names, writes in schedule(draw, edit, marked):
+        for label, names, writes in schedule(draw, edit, marked, public):
             for name in names:
                 if name not in writes and name not in TEXTURES and name != ARGS:
                     _, stage = usage(name, READ, label)
@@ -384,7 +387,7 @@ def prior_readers(target, marked=False, mixed=False, dynamic=False):
             tables[name].update(readers[name])
         ordinal = defaultdict(int)
         observed = case in (DYNAMIC_CASES if dynamic else MIXED_CASES if mixed else CASES)
-        for name, size, srv, copy in resources(capacity, draw, observed, mixed):
+        for name, size, srv, copy in resources(capacity, draw, observed and not public, mixed):
             spec = (size, srv, copy, name == ARGS)
             key = spec, ordinal[spec]
             ordinal[spec] += 1
@@ -516,11 +519,11 @@ class Synchronization:
         return restore
 
 
-def synchronize(lines, passes, tickets, case, marked=False, mixed=False, dynamic=False):
+def synchronize(lines, passes, tickets, case, marked=False, mixed=False, dynamic=False, public=False):
     accesses = [a for group in passes.values() for a in group.values()]
     resident = case != "disabled"
     sync = Synchronization(lines, accesses, idle_geometry=resident and EXPAND not in passes)
-    previous, readers = prior_readers(case, marked, mixed, dynamic)
+    previous, readers = prior_readers(case, marked, mixed, dynamic, public)
     writers = {}
     first = {}
     for a in accesses:
@@ -561,11 +564,11 @@ def synchronize(lines, passes, tickets, case, marked=False, mixed=False, dynamic
         origin = a.location() if a.output != "-" else writers.get(a.name, f"import {a.resource}")
         restored[a.name] = sync.copy(a, number, origin, readers)
     for label, name, consumer in ((DRAW, VB, RESOLVE), (RESOLVE, COLOR, PROCESS)):
-        if name in passes[consumer]:
+        if consumer in passes and name in passes[consumer]:
             read = passes[consumer][name]
-            sync.sampled(passes[label][name], read.location(), f"before p{read.index}", restored[name])
+            sync.sampled(passes[label][name], read.location(), f"before p{read.index}", None if public else restored[name])
     # With mesh geometry present it is exported before the scene color.
-    sync.sampled(passes[PROCESS][OUTPUT], "export 1" if resident else "export 0", "at export")
+    sync.sampled(passes[RESOLVE if public else PROCESS][OUTPUT], "export 1" if resident else "export 0", "at export")
 
 
 def indirect(records, passes, frame):
@@ -585,15 +588,20 @@ def indirect(records, passes, frame):
 
 
 def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_file=False, mixed=False,
-          dynamic=False):
+          dynamic=False, public=False):
     case = directory.name
     mixed = mixed or dynamic
     edit, size = scatter(case, marked, mixed, dynamic)
     passes = graph(rows(directory / "graph.tsv", GRAPH), frame, capacity, draw, edit, size, alignment,
-                   marked, mixed, dynamic)
+                   marked, mixed, dynamic, public)
     bindings(rows(directory / "bindings.tsv", INPUTS, short=True), passes, capacity, draw, mixed)
     if marked or mixed or command_file or (directory / "draws.tsv").exists():
         indirect(list(rows(directory / "draws.tsv", DRAWS)), passes, frame)
+
+    if public:
+        synchronize((directory / "sync.txt").read_text(encoding="utf-8").splitlines(), passes, [], case,
+                    mixed=mixed, dynamic=dynamic, public=True)
+        return
 
     # Independent ticket plan. Derive the source from the checked producer (or the actual
     # resolve input for tables), never from the copy's own version and length.

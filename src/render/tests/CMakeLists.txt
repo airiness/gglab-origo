@@ -240,13 +240,22 @@ endif()
 # Only the scripted adapter requires Vulkan shader containers.
 if(TARGET render-scene-session AND "spirv_1_6" IN_LIST sceneShaderProfiles)
     add_executable(render-mesh-consumption MeshEvidence.h MeshBindings.cpp MeshConsumptionTests.cpp
-        MeshQualification.cpp MeshCapture.cpp MeshMarkers.cpp MeshMixedSections.cpp
+        MeshQualification.cpp MeshCapture.cpp MeshMarkers.cpp MeshMixedSections.cpp MeshPublicSession.cpp
         SceneShaderFixture.h consumer/GeometryFixture.h)
     target_sources(render-mesh-consumption PRIVATE support/mesh_evidence.py
         support/mesh_audit.py support/check_mesh_audit.py)
     get_target_property(sceneDigests origo::render ORIGO_SHADER_DIGEST_DIRECTORY)
     get_target_property(testDigests render-scene-shaders ORIGO_SHADER_DIGEST_DIRECTORY)
     set(meshInputs "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/mesh-inputs.txt")
+    # Independently anchor the input manifest to this build, configuration and executable.
+    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    file(GENERATE OUTPUT "${meshInputs}.origin" CONTENT
+"${meshInputs}
+$<TARGET_FILE:render-mesh-consumption>
+${CMAKE_CURRENT_BINARY_DIR}
+$<CONFIG>
+$<BOOL:${multiConfig}>
+")
     file(GENERATE OUTPUT "${meshInputs}" CONTENT
 "$<TARGET_FILE:render-mesh-consumption>
 ${sceneShaderHeaders}/SceneShaders
@@ -341,7 +350,7 @@ if(NOT TARGET render-scene-session-allocation)
 endif()
 if(NOT TARGET render-mesh-graph)
     origo_exclude_sources(MeshGraphTests.cpp MeshEvidence.h MeshBindings.cpp MeshConsumptionTests.cpp
-        MeshQualification.cpp MeshCapture.cpp MeshMarkers.cpp MeshMixedSections.cpp support/mesh_evidence.py
+        MeshQualification.cpp MeshCapture.cpp MeshMarkers.cpp MeshMixedSections.cpp MeshPublicSession.cpp support/mesh_evidence.py
         support/mesh_audit.py support/check_mesh_audit.py)
 endif()
 
