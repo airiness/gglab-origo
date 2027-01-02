@@ -1,13 +1,15 @@
-"""Check fixed overview receipts. This reader never starts an application."""
+"""Check fixed courtyard receipts. This reader never starts an application."""
 
 import argparse
 import json
+import math
 from pathlib import Path
 
-from courtyard_reference import FIXED, INSTANCES, SECTIONS
+from courtyard_reference import FIXED, INSTANCES, SECTIONS, SHOTS
 from run_courtyard_capture import (
     ACCESS_READ_WRITE, COURTYARD_GEOMETRY_BYTES, EXTENT, INDIRECT_BYTES, ITEM_BYTES,
-    STRUCTURED_BUFFER_UAV, WORK_HEADER_BYTES, read_commands, uint, verify_view, verify_work_graph,
+    STRUCTURED_BUFFER_UAV, WORK_HEADER_BYTES, outstanding_limit, read_commands, uint, verify_geometry,
+    verify_view, verify_work_graph,
 )
 from viewer_test_support import PREFIX, require, validation_evidence, verify_device, verify_work
 from tools.window_checks import read_releases
@@ -15,6 +17,9 @@ from tools.window_checks import read_releases
 
 SECTION_SIZES = [SECTIONS[INSTANCES[key["instanceSlot"]][0]][key["sectionIndex"]][1] for key in FIXED]
 MAPS = len(SECTION_SIZES)
+INITIAL_UPLOADS = [len(INSTANCES), len(SECTIONS), 8, MAPS]
+INITIAL_REVISION = sum(INITIAL_UPLOADS[:3])  # One creation per instance, geometry and material.
+INITIAL_BYTES = 2512
 TRIANGLES = sum(SECTION_SIZES)
 GROUP_SIZE = 16
 # An allocation bound, independent of which sections actually survived culling.
@@ -24,11 +29,16 @@ RECT = dict(x=0, y=0, width=EXTENT[0], height=EXTENT[1])
 # RenderGraph usages in the Viewer command schema.
 COLOR, SAMPLE, STORAGE_READ, STORAGE_WRITE = 0, 2, 3, 5
 COPY_SOURCE, COPY_DESTINATION, HOST_READ, INDIRECT = 6, 7, 8, 10
-COPY_PASS = 2
+COMPUTE_PASS, COPY_PASS = 1, 2
+COMPUTE_STAGE = 1 << 5
 IMPORTED = 1
+SCATTER_INPUT = "Scene scatter input"
 SAMPLED_TEXTURE, RAW_BUFFER_SRV, STRUCTURED_BUFFER_SRV = 0, 1, 2
 WORD_BYTES = 4
 GROUP_BYTES = 4 * WORD_BYTES
+UNIFORM = 4
+# These window visits use the default Statistics budget (ViewerWork.h, kViewerWorkGroups).
+WORK_SLOTS = outstanding_limit(argparse.Namespace(geometry_work="auto", work_budget=None))
 
 
 def single(items, description):
@@ -43,6 +53,24 @@ def records(text):
 
 def number(value, expected):
     return uint(value, 64) and value == expected
+
+
+def close(values, expected):
+    return len(values) == len(expected) and all(
+        type(x) in (float, int) and math.isclose(x, y, abs_tol=1e-5) for x, y in zip(values, expected))
+
+
+def camera(delta=(0, 0), panel=False, reverse=False):
+    """Independent right-handed courtyard view in column-major order."""
+    yaw, pitch, distance = (-0.95, 0.68, 18.5) if reverse else (0.35, 0.53, 17)
+    yaw -= delta[0] * 0.006
+    pitch += delta[1] * 0.006
+    x = -4 if panel else 0
+    y = 0.6
+    c, s = math.cos(yaw), math.sin(yaw)
+    u, v = math.cos(pitch), math.sin(pitch)
+    return (c, -s*v, s*u, 0, 0, u, v, 0, -s, -c*v, c*u, 0,
+            -x*c, x*s*v-y*u, -distance-x*s*u-y*v, 1)
 
 
 class Graph:
@@ -97,9 +125,68 @@ class Graph:
             self.write(geometry, "Scene Color", draw)
         return self.write(geometry, "Scene Color")
 
-    def dispatch(self, stage):
+    def table_dispatch(self, stage, label, slots):
+        command = self.dispatch(stage, label)
+        accesses = stage["accesses"]
+        require(number(stage["kind"], COMPUTE_PASS) and len(accesses) == len(slots)
+                and all(number(a["stages"], COMPUTE_STAGE)
+                        and number(self.resources[a["resource"]]["origin"], IMPORTED) for a in accesses)
+                and command["accesses"] == slots and command["groups"][1:] == [1, 1],
+                f"wrong table dispatch in {stage['name']}")
+        return command
+
+    def tables(self, first, changed, previous_write, readers, scatter_base):
+        # Pass indices identify nodes. The two arrays project execution order.
+        order = {stage["index"]: i for i, stage in enumerate(self.passes)}
+        command_order = [order[c["pass"]] for c in self.commands]
+        require(command_order == sorted(command_order), "command order differs from pass order")
+        sources = {}
+        require(sum(r["name"] == SCATTER_INPUT for r in self.resources) == int(first or changed),
+                "unexpected scatter input")
+        # The initial upload writes one batch per table in order. Later edits
+        # only write the first table, starting from the reused slot's revision.
+        for batch, name in enumerate(("instances", "geometries", "materials", "material maps"), 1):
+            edited = changed and name == "instances"
+            source = dict(importedRevision=previous_write if name == "instances" else 1, version=0)
+            clear = f"Clear scene table ({name})"
+            scatter = f"Scatter scene table ({name})"
+            require(sum(p["name"] == clear for p in self.passes) == int(first)
+                    and sum(p["name"] == scatter for p in self.passes) == int(first or edited),
+                    f"unexpected update to {name}")
+            if first:
+                stage = self.stage(clear)
+                source = self.write(stage, name, usage=STORAGE_WRITE)
+                target, _ = self.access(stage["accesses"], name)
+                self.table_dispatch(stage, "Clear scene table", [target])
+            if first or edited:
+                stage = self.stage(scatter)
+                if first:
+                    require(order[source["producer"]] < order[stage["index"]], f"late clear of {name}")
+                updates = self.read(stage["accesses"], SCATTER_INPUT,
+                                    dict(importedRevision=scatter_base + batch, version=0), STORAGE_READ)
+                index = self.read(stage["accesses"], name, source, STORAGE_WRITE, ACCESS_READ_WRITE)
+                command = self.table_dispatch(stage, "Scatter scene table", [updates, index])
+                require(command["groups"] == [1, 1, 1]
+                        and number(stage["accesses"][index]["outputVersion"], source["version"] + 1),
+                        f"wrong {name} scatter")
+                source = dict(producer=stage["index"], version=source["version"] + 1)
+            self.read(self.exports, name, source, STORAGE_READ)
+            sources[name] = source
+        for name in readers:
+            stage = self.stage(name)
+            require(all(order[s["producer"]] < order[stage["index"]] for s in sources.values()
+                        if "producer" in s), f"table update after {name}")
+            accesses = stage["accesses"]
+            slots = {self.read(accesses, key, source, STORAGE_READ) for key, source in sources.items()}
+            # The view buffer is a separate import. Its revision does not identify a camera pose.
+            slots.add(self.read(accesses, "Scene View", dict(importedRevision=1, version=0), UNIFORM))
+            commands = [c for c in self.commands if c["pass"] == stage["index"]]
+            require(commands and all(slots <= set(c["accesses"]) for c in commands),
+                    f"missing table or view access in {name}")
+
+    def dispatch(self, stage, label=None):
         command = single((c for c in self.commands if c["pass"] == stage["index"]), stage["name"])
-        require(command["kind"] == "dispatch" and command["name"] == stage["name"]
+        require(command["kind"] == "dispatch" and command["name"] == (label or stage["name"])
                 and all(command["groups"]), "missing compute work")
         return command
 
@@ -233,8 +320,7 @@ class Graph:
         self.write(stage, target, command)
 
 
-def check_scene(frame, graph, point, producer, capacity, window):
-    verify_view(frame, "overview")
+def check_drawing(frame, producer, capacity, window):
     lit = producer == "direct"
     require(frame["directionalLight"] is lit and ("light" in frame) == lit, "wrong lighting")
     if producer == "mesh":
@@ -251,20 +337,56 @@ def check_scene(frame, graph, point, producer, capacity, window):
                 and number(frame["triangles"], TRIANGLES)
                 and not {"mesh", "sceneProducer", "directDraws", "directTriangles"}.intersection(frame),
                 "wrong Direct receipt")
+
+
+def check_scene(frame, graph, point, producer, capacity, window, previous_write=1, *, scatter_base=0):
+    check_drawing(frame, producer, capacity, window)
     scene = Graph(graph, point)
     require(graph["shaderInputs"] == "available", "missing recorded shader inputs")
     observed = frame["geometryWorkStatus"] == "Submitted"
+    readers = []
+    if producer == "mesh" or observed:
+        readers.append("Append work")
     if producer == "mesh":
         color = scene.mesh(capacity, observed)
+        if capacity:
+            readers.extend(("Expand mesh groups", "Finalize mesh draw", "Mesh visibility", "Resolve visibility"))
     else:
         inspection = "Statistics" if frame["geometryWorkStatus"] != "None" else None
         verify_work_graph(graph, frame["geometryWorkStatus"], inspection, capacity)
         color = scene.direct()
+        readers.append("Geometry Pass")
+    first = frame["sequence" if window else "sceneSubmissionSequence"] == 1
+    scene.tables(first, frame["uploads" if window else "tableUploads"][0] != 0, previous_write, readers,
+                 scatter_base)
     scene.read(scene.exports, "Scene Color", color)
     return color["producer"]
 
 
-def check_frames(rows, window, producer, capacity=MAPS, work=None):
+def check_work_slots(rows):
+    """Track the host's undelivered requests in event order, independently of GPU completion."""
+    pending = set()
+    at_last_publication = 0
+    for row in rows:
+        event = row["event"]
+        if event == "window-publication":
+            if row["geometryWorkStatus"] == "Submitted":
+                require(uint(row["sequence"], 64) and row["sequence"] not in pending and len(pending) < WORK_SLOTS,
+                        "no free work slot")
+                pending.add(row["sequence"])
+            at_last_publication = len(pending)
+        elif event == "geometry-work":
+            require(uint(row["sequence"], 64) and row["sequence"] in pending, "unexpected work delivery")
+            pending.remove(row["sequence"])
+        elif event == "work-settlement":
+            # Close can poll while retrying presentation. Its unlogged entry
+            # follows the last publication but can precede the final output.
+            require(uint(row["pendingAtClose"], 64) and row["pendingAtClose"] <= at_last_publication
+                    and not pending and number(row["pending"], 0), "invalid work settlement count")
+    require(not pending, "undelivered work")
+
+
+def check_frames(rows, window, producer, capacity=MAPS, work=None, shot="overview"):
     outputs = ("window-output", "window-no-output")
     events = ("window-publication", *outputs) if window else ("courtyard-capture",)
     frames = []
@@ -284,13 +406,23 @@ def check_frames(rows, window, producer, capacity=MAPS, work=None):
             sequence = row["sequence" if window else "sceneSubmissionSequence"]
             revision = row["revision" if window else "sceneRevision"]
             color = row["colorRevision"]
+            # Window slots have independent color revisions. Only the serial
+            # offscreen pair guarantees reuse of the same texture.
             require(number(sequence, len(frames) + 1) and uint(point, 64) and point > previous
                     and all(uint(i, 64) and i for i in (row["scene"], revision, color))
                     and (not frames or (row["scene"], revision) == (frames[0]["scene"], frames[0]["revision"]))
-                    and (not frames or color > frames[-1]["color"]), "stale or reordered publication")
+                    and (window or not frames or color > frames[-1]["color"]), "stale or reordered publication")
             require(row["geometryWorkStatus"] in (("Submitted", "BudgetFull") if work else ("None",)),
                     "wrong observation status")
             graph = row["graphSnapshot" if window else "sceneGraph"]
+            verify_view(row, shot)
+            verify_geometry(row, not frames)
+            pose_changes = int(shot != "overview") + int(shot == "reverse-edited")
+            require(revision == INITIAL_REVISION + pose_changes
+                    and close(row["worldToView"], camera(reverse=shot != "overview"))
+                    and row["uploads" if window else "tableUploads"] == ([0] * 4 if frames else INITIAL_UPLOADS)
+                    and number(row["bytes" if window else "tableBytes"], 0 if frames else INITIAL_BYTES),
+                    "wrong fixed camera, edit revision or repeat traffic")
             source = check_scene(row, graph, point, producer, capacity, window)
             pending = dict(scene=row["scene"], revision=revision, sequence=sequence, point=point,
                            color=color, producerPass=source, observation=row["geometryWorkStatus"])
@@ -334,10 +466,11 @@ def check_frames(rows, window, producer, capacity=MAPS, work=None):
             "missing presentation, capture or output")
     delivered = verify_work(rows, work)
     require(all(e["requestedCount"] == MAPS and e["passedInstances"] == len(INSTANCES) for e in delivered),
-            "wrong overview statistics")
+            "wrong fixed shot statistics")
     if window and work:
+        check_work_slots(rows)
         end = single((e for e in rows if e["event"] == "work-settlement"), "work settlement")
-        require(end["canDestroy"] is True and end["terminal"] is False and number(end["pending"], 0)
+        require(end["canDestroy"] is True and end["terminal"] is False
                 and all(e["event"] not in (*events, "geometry-work") for e in rows[rows.index(end)+1:]),
                 "unfinished geometry work")
     return frames
@@ -379,11 +512,11 @@ def check_device(rows, backend, adapter, producer):
     return device
 
 
-def verify_run(rows, backend, adapter, producer, window, capacity=MAPS, work=None):
+def verify_run(rows, backend, adapter, producer, window, capacity=MAPS, work=None, shot="overview"):
     device = check_device(rows, backend, adapter, producer)
     require([r for r in rows if r["event"] == "complete"] == [{"event": "complete", "status": "passed"}]
             and rows[-1]["event"] == "complete", "incomplete or repeated Viewer run")
-    frames = check_frames(rows, window, producer, capacity, work)
+    frames = check_frames(rows, window, producer, capacity, work, shot)
     return dict(schemaVersion=1, host="window" if window else "offscreen", producer=producer, backend=backend,
                 adapter=device["adapter"], frames=frames)
 
@@ -395,6 +528,7 @@ def main():
     parser.add_argument("--adapter", required=True)
     parser.add_argument("--host", required=True, choices=("window", "offscreen"))
     parser.add_argument("--producer", required=True, choices=("direct", "direct-unlit", "mesh"))
+    parser.add_argument("--shot", choices=SHOTS, default="overview")
     parser.add_argument("--capacity", type=int, choices=range(MAPS + 1), default=MAPS)
     parser.add_argument("--statistics", action="store_true")
     parser.add_argument("--strict-validation", action="store_true")
@@ -404,7 +538,7 @@ def main():
     require("Hub run " not in text, "check Hub visits separately")
     validation_evidence(text, args.backend, args.strict_validation)
     result = verify_run(records(text), args.backend, args.adapter, args.producer, args.host == "window",
-                        args.capacity, str(args.capacity) if args.statistics else None)
+                        args.capacity, str(args.capacity) if args.statistics else None, args.shot)
     if args.host == "window":
         releases = read_releases(text)
         last = max(releases, default=0)

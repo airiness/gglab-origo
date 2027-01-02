@@ -85,6 +85,9 @@ Use `--host window` for window logs. Choose `direct` for the default lit view,
 Match `--mesh-capacity 0` with reader option `--capacity 0`. Add `--statistics`
 when the run requested Statistics with matching capacity. Compare unlit
 outputs using frozen inputs and keep the default lit control separately.
+For `reverse` and `reverse-edited`, pass the same shot to the application
+(`--courtyard-shot`) and the reader (`--shot`). The reader checks the camera,
+animation phase, creation and edit revisions, and the uploads on both frames.
 Record qualification, image checks, layer reports and exact programs as
 separate evidence. Use the [Hub reader](../../hub/tests/README.md#checking-mesh-reentry)
 for a process containing several Viewer visits.
@@ -95,6 +98,45 @@ and triangle counts unknown. A zero-capacity clear has no recorded draw.
 The reader reports graph-local producer indices alongside scene and output
 points. It does not replace the external application's linear color and
 lease checks or the packaged Direct comparison.
+
+### Interactive courtyard consumption
+
+The same CPU test also records unlit Direct and Mesh with a scripted device
+(`origo-viewer-window-tests --record-dynamics <SceneShaders>`). It moves and
+resets the camera, skips output on the edit, draws the same scene again, turns
+the sculpture, pauses it, restores the original transform and repeats. The
+extra scene graph belongs to this fixture. It checks instance sources, calls
+and output imports without starting a real window or reading back work.
+
+For a qualified device, record a separate native log for each visit. Use
+`--courtyard --animation-time 0 --window-diagnostics`, the explicit backend
+and adapter, default pacing and the initial 1000 × 780 client. Keep validation
+active. Run once with `--directional-light off` and once with
+`--scene-producer mesh`. Add `--geometry-work auto` to exercise Statistics.
+
+1. After the initial ring probe, enable **Inspect graphs**. When using
+   Statistics, turn it off. Orbit by dragging from (580,300) to (604,316)
+   and wait for presentation. Reset the camera, then re-enable Statistics
+   if requested. Allow a few frames between actions.
+2. Select **Amber block**, wait for its GPU probe, set X to 5 and apply.
+   After the edited probe, enable **Animate sculpture**. Select **Standing
+   ring** to play, then **Amber block** to pause after a few frames.
+3. Wait for the paused probe. Disable animation, set X back to -3.4 and apply.
+   Keep the paused rotation. Wait for the restored probe and a repeated frame,
+   then close. Check process exit and replay each complete log offline.
+
+~~~powershell
+python -B -E -S apps/viewer/tests/courtyard_dynamics.py $log --backend $backend --adapter $id --producer mesh --statistics
+~~~
+
+Use `direct-unlit` for the unlit control or `direct` for default lighting.
+Omit `--statistics` for a visit without a work request. This recipe expects
+every acquisition to present, with no resize or observation budget misses.
+Interactive logs contain presentation and probe receipts, plus pass names
+while inspecting. They omit graph snapshots and window pixels. Probe positions
+prove table contents for the sampled objects. Use the fixed offscreen captures
+for RGB comparisons. Color revisions can repeat across textures, so always
+match the scene, sequence, revision and submission point too.
 
 The `origo-capture-compare-courtyard` test also checks the packaged offscreen reader
 and graph comparison together. To run just that case from a clean checkout, set

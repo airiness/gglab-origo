@@ -33,6 +33,24 @@ Keep device qualification, process exit, exact deployed files and window
 ownership checks alongside the log. A standalone Viewer log cannot establish
 Hub handoff. See also the [Viewer checks](../../viewer/tests/README.md#fixed-view-consumption).
 
+### Interactive courtyard reentry
+
+Use a fresh Hub deployment with window diagnostics, validation and an explicit
+adapter. Choose **Courtyard** paused at zero. Follow the
+[interactive Viewer sequence](../../viewer/tests/README.md#interactive-courtyard-consumption)
+on each visit, closing the Viewer to return to Hub. Start with default Direct
+and no work request. Then enable Mesh and Statistics with automatic capacity.
+Finally clear Mesh, select no work and repeat Direct. Exit Hub.
+
+~~~powershell
+python -B -E -S apps/hub/tests/check_mesh_handoff.py $log --backend $backend --adapter $id --interactive
+~~~
+
+This check requires validation on each segment. It verifies the three actual
+launch commands, distinct scene owners, the Statistics switch inside the Mesh
+visit, GPU probes and each return. Preserve the settings and native log from
+this process separately from independently launched Viewer runs.
+
 ## Visual Studio workspaces
 
 Generate all three workspaces with the same preset. Run `.\open-vs.bat all`,

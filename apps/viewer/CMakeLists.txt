@@ -451,7 +451,7 @@ endif()
 
 set(viewerWindowTests tests/WindowOutputTests.cpp tests/GraphCommandTests.cpp
     tests/GraphCommandTests.h tests/check_graph_commands.py
-    tests/scene_consumption.py tests/test_scene_consumption.py)
+    tests/scene_consumption.py tests/test_scene_consumption.py tests/courtyard_dynamics.py)
 if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING
     AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)

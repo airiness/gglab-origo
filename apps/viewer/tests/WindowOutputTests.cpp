@@ -3359,7 +3359,8 @@ namespace origo::viewer
 #endif
     }
 
-    void RecordCourtyard(const std::filesystem::path& directory, const SceneSelection& selection)
+    void RecordCourtyard(const std::filesystem::path& directory, const SceneSelection& selection,
+                         bool interactive = false)
     {
         constexpr rhi::MeshShaderLimits limits{
             {128, 128, 128}, 128, 256, 256, 32768, 16384, {65535, 65535, 65535}, 1u << 22};
@@ -3369,20 +3370,30 @@ namespace origo::viewer
         auto& device = gpu.GetDevice();
         auto chain = gpu.MakeSwapchain(kCourtyardShotExtent);
         constexpr auto shot = CourtyardShot::Overview;
-        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        auto scene = interactive ? ViewerScene::CreateCourtyard()
+                                 : ViewerScene::CreateCourtyardForShot(shot);
         auto session = Take(render::SceneSession::Create(
             device, scene.GetScene(), shaders.GetArtifacts(), kViewerGeometryStorageBytes));
         WindowOutput output(device, chain,
                             [](const auto& result) { ReportWindowOutput(result, true); });
-        auto request =
-            selection.MakeRequest(scene, OrbitCamera::ForCourtyardShot(shot), kCourtyardShotExtent);
-        request.includeGraphDiagnostics = true;
-        for (const bool skip : {false, true, false})
+        auto camera = OrbitCamera::ForCourtyardShot(shot);
+        const auto draw = [&](bool skip = false, bool playing = false)
         {
+            auto request = selection.MakeRequest(scene, camera, kCourtyardShotExtent);
+            request.includeGraphDiagnostics = true;
             auto frame = Take(session->SubmitView(request));
             CheckSceneProducer(request, frame);
-            ReportPublication(scene, frame, request.view, shot, false);
+            ReportPublication(scene, frame, request.view,
+                              interactive ? std::nullopt : std::optional{shot}, playing);
             const auto receipt = frame.publication;
+            if (interactive)
+            {
+                // Interactive diagnostics omit snapshots. Keep this separate from the host record.
+                const auto& graph = *std::get<std::shared_ptr<const render::SceneGraphDiagnostics>>(
+                    receipt.graphDiagnostics);
+                Emit({{"event", "recorded-scene"},
+                      {"graph", DescribeGraph(graph.graph, graph.run)}});
+            }
             const auto revision = frame.color.GetContentRevision();
             if (skip)
             {
@@ -3401,6 +3412,39 @@ namespace origo::viewer
                 CheckOutput(output, receipt, revision);
                 gpu.Complete(output.GetLastSubmission()->point);
             }
+        };
+        if (interactive)
+        {
+            const auto ring = scene.GetSelected().id;
+            const auto instances = scene.GetInstances();
+            const auto amber = std::ranges::find(instances, "amber-block", &SceneInstance::name);
+            core::Require(amber != instances.end(), "Missing sculpture");
+            const auto home = amber->GetTranslation();
+            draw();
+            camera.Orbit({24, 16});
+            draw();
+            camera.Reset();
+            draw();
+            core::Require(scene.Select(amber->id), "Select sculpture");
+            draw();
+            core::Require(!scene.SetSelectedTranslation({5, home.y, home.z}), "Move sculpture");
+            draw(true);
+            draw();
+            core::Require(scene.Select(ring) && !scene.AdvanceAnimation(2), "Rotate sculpture");
+            draw(false, true);
+            core::Require(scene.Select(amber->id) && !scene.AdvanceAnimation(1), "Pause sculpture");
+            draw();
+            core::Require(!scene.SetSelectedTranslation(home), "Restore position");
+            draw();
+            core::Require(!scene.SetAnimationTime(0), "Restore phase");
+            draw();
+            draw();
+        }
+        else
+        {
+            draw();
+            draw(true);
+            draw();
         }
         core::Require(session->Close().canDestroy && !gpu.HasBackendViolations() &&
                           gpu.GetReadbackIds().empty(),
@@ -4124,6 +4168,13 @@ try
         return 0;
     }
 #endif
+    if (argc == 3 && std::string_view(argv[1]) == "--record-dynamics")
+    {
+        using namespace origo;
+        viewer::RecordCourtyard(argv[2], {false, {}}, true);
+        viewer::RecordCourtyard(argv[2], {false, render::SceneMeshRequest{}}, true);
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--record-courtyard")
     {
         using namespace origo;
