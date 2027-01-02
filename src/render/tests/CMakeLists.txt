@@ -269,6 +269,9 @@ ${testDigests}/SceneTestShaders
     target_link_libraries(render-mesh-consumption PRIVATE
         origo_render_work_test_support origo::shader origo_rhi_test_support)
     add_dependencies(render-mesh-consumption origo_render-deploy render-scene-shaders-deploy)
+    if(ORIGO_ENABLE_D3D12)
+        origo_deploy_agility_sdk(render-mesh-consumption)
+    endif()
     origo_set_msvc_options(render-mesh-consumption)
     set_property(TARGET render-mesh-consumption PROPERTY FOLDER "Tests/Render")
     origo_source_tree(render-mesh-consumption .)

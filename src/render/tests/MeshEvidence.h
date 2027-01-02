@@ -65,7 +65,10 @@ namespace origo::render::test::mesh
     // The CPU and device paths use the same public scene edits and independent checks.
     struct EvidenceScene
     {
-        RenderScene scene = Take(RenderScene::Create(kScene));
+        explicit EvidenceScene(SceneDesc desc = kScene) : limits(desc) {}
+
+        SceneDesc limits;
+        RenderScene scene = Take(RenderScene::Create(limits));
         MaterialId red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         MaterialId green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
         GeometryId geometry;
@@ -86,13 +89,17 @@ namespace origo::render::test::mesh
     {
         static constexpr uint32_t kSections = 3;
         static constexpr uint32_t kGroups = 5;
-        MixedSections();
+        explicit MixedSections(bool dynamic = false);
+        std::optional<GeometryId> alternate;
     };
 
     void CheckMixedBudget(const SceneShaderArtifacts& shaders);
     void RunMixed(rhi::Device& device, const SceneShaderArtifacts& shaders, const fs::path& probes,
                   const fs::path& output, rhi::test::TestDevice* script,
                   rhi::MeshPipelineHandle marker);
+    void RunDynamic(rhi::Device& device, const SceneShaderArtifacts& shaders,
+                    const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
+                    rhi::MeshPipelineHandle marker);
 
     struct MarkerInputs
     {

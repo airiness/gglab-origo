@@ -5,7 +5,8 @@
 
 namespace origo::render::test::mesh
 {
-    MixedSections::MixedSections()
+    MixedSections::MixedSections(bool dynamic)
+        : EvidenceScene(dynamic ? SceneDesc{2, 2, 2, 12} : kScene)
     {
         // Reverse the 64-pixel viewport at z = -2. Centers stay clear of all
         // edges, including the sloped edge of each 5 by 6 pixel triangle.
@@ -31,10 +32,26 @@ namespace origo::render::test::mesh
         std::iota(indices.begin(), indices.end(), 0u);
         const std::array sections{GeometrySection{0, 1, red}, GeometrySection{1, 33, green},
                                   GeometrySection{34, 2, red}};
-        geometry = Take(scene.CreateGeometry({vertices, triangles, point(pitch, grid * pitch + 6),
+        const auto create = [&]
+        {
+            return Take(scene.CreateGeometry({vertices, triangles, point(pitch, grid * pitch + 6),
                                               point(grid * pitch + 5, pitch), sections},
                                              {positions, indices, {}}));
-        a = Take(scene.CreateInstance({geometry}));
+        };
+        geometry = create();
+        if (dynamic)
+        {
+            // Both faces are red. Only identity changes at full capacity.
+            for (uint32_t i = 0; i < 3; ++i)
+            {
+                std::swap(indices[i], indices[3 * sections.back().firstTriangle + i]);
+            }
+            alternate = create();
+            Require(geometry.GetSlot() != alternate->GetSlot() &&
+                        geometry.GetGeneration() == alternate->GetGeneration(),
+                    "Expected two live geometries of the same generation");
+        }
+        a = Take(scene.CreateInstance({alternate.value_or(geometry)}));
         view.worldToView[3] = {0, 0, -2, 1};
     }
 

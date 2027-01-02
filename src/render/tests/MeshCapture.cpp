@@ -93,6 +93,7 @@ namespace origo::render::test::mesh
 {
     struct Copies
     {
+        bool diagnostics = false;
         uint64_t scene = 0, publication = 0, revision = 0, execution = 0;
         std::vector<rg::CaptureRequest> requests;
         std::vector<std::string> files;
@@ -127,6 +128,10 @@ namespace origo::render::test::mesh
             add("Append work", "Work counts", "counts.bin");
             add("Finalize work", "Work bucket", "bucket.bin");
             add("Append work", "Compact work", capacity ? "items.bin" : "storage.bin");
+            if (diagnostics)
+            {
+                add("Append work", "Work diagnostics", "diagnostics.bin");
+            }
             add("Mesh visibility", "Visibility", "visibility.rgba");
             add("Resolve visibility", "Geometry Color", "color.rgba");
             if (!draw)
@@ -195,13 +200,13 @@ namespace origo::render::test::mesh
     };
 
     detail::SceneGpuView View(detail::SceneGpu& gpu, rhi::Device& device, const SceneViewDesc& desc,
-                              uint32_t capacity)
+                              uint32_t capacity, SceneDesc limits = kScene)
     {
         detail::SceneGpuView view{desc};
         auto programs = gpu.GetWorkPrograms(GeometryWorkInspection::Statistics);
         const auto info = device.GetBindlessInfo().value();
         const auto plan =
-            Take(programs.Plan({.capacity = capacity}, kScene,
+            Take(programs.Plan({.capacity = capacity}, limits,
                                {.maxStorageRangeBytes = info.maxStorageRangeBytes,
                                 .storageOffsetAlignmentBytes = info.storageOffsetAlignmentBytes,
                                 .maxDispatchGroupsX = device.GetMaxDispatchGroups()[0]},
@@ -451,6 +456,11 @@ namespace origo::render::test::mesh
         else
         {
             key("grid", sample.geometry);
+            if (sample.alternate)
+            {
+                key("alternate", *sample.alternate);
+                Save(directory / "worldToView.bin", core::Bytes(sample.view.worldToView));
+            }
             key("A", sample.a);
         }
         keys.close();
@@ -478,13 +488,17 @@ namespace origo::render::test::mesh
             const bool marked = marker && draw;
             const auto groups = draw ? Fixture::kGroups : 0u;
             auto view = direct ? detail::SceneGpuView{sample.view}
-                               : View(*gpu, device, sample.view, capacity);
+                               : View(*gpu, device, sample.view, capacity, sample.limits);
             if (observe && !direct)
             {
                 view.desc.colorPass = linear.GetHandle();
             }
             auto work = Take(gpu->PrepareSceneSubmission({}, std::move(view)));
             Copies copies;
+            if constexpr (std::is_same_v<Fixture, MixedSections>)
+            {
+                copies.diagnostics = sample.alternate.has_value();
+            }
             const bool capture = observe && !direct;
             try
             {
@@ -674,6 +688,102 @@ namespace origo::render::test::mesh
             CaptureFrames(device, shaders, probes, root, script,
                           isolated ? std::optional{marker} : std::nullopt, sample,
                           isolated ? "mixed marker frame " : "mixed frame ", run);
+        }
+    }
+
+    void RunDynamic(rhi::Device& device, const SceneShaderArtifacts& shaders,
+                    const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
+                    rhi::MeshPipelineHandle marker)
+    {
+        for (const bool isolated : {false, true})
+        {
+            fs::path root;
+            if (!output.empty())
+            {
+                root = output / "dynamic";
+                if (isolated)
+                {
+                    root /= "markers";
+                }
+                Require(fs::create_directory(root), "Reused dynamic directory");
+            }
+            MixedSections sample(true);
+            const auto run = [&](const auto& frame)
+            {
+                constexpr auto all = MixedSections::kSections;
+                // Make both blocks resident through ordinary draws before the rebind.
+                const auto warm = frame("warm", all, false, true);
+                const auto bind = [&](GeometryId id)
+                { Require(!sample.scene.SetInstanceGeometry(sample.a, id), "Grid rebind failed"); };
+                bind(sample.geometry);
+                const auto direct = frame("direct", all, false, true);
+                Require(direct == warm && frame("full") == direct, "Grid Direct mismatch");
+                const auto two = frame("two", 2);
+                const auto one = frame("one", 1);
+                const auto zero = frame("zero", 0);
+                Require(script || (two != direct && one != two && zero != one),
+                        "Grid capacity prefix mismatch");
+                Require(frame("restored") == direct && frame("repeat") == direct,
+                        "No-edit recovery changed output");
+                const auto edits = [&](bool capture)
+                {
+                    bind(sample.alternate.value());
+                    Require(frame(capture ? "swap" : "off-swap", all, capture) == direct,
+                            "Same-color rebind changed output");
+                    Require(!sample.scene.SetMaterialOverride(sample.a, 1, sample.red),
+                            "Grid override failed");
+                    const auto red = frame(capture ? "red" : "off-red", all, capture);
+                    Require(!sample.scene.SetMaterialOverride(sample.a, 1, std::nullopt) &&
+                                frame(capture ? "default" : "off-default", all, capture) == direct,
+                            "Grid override recovery failed");
+                    Require(!sample.scene.SetMaterialColor(sample.green, {0, 1, 1, 1}),
+                            "Grid color edit failed");
+                    const auto cyan = frame(capture ? "cyan" : "off-cyan", all, capture);
+                    Require(script || (red != direct && cyan != red && cyan != direct),
+                            "Missing grid material change");
+                    Require(!sample.scene.SetMaterialColor(sample.green, {0, 1, 0, 1}) &&
+                                frame(capture ? "green" : "off-green", all, capture) == direct,
+                            "Grid color recovery failed");
+                    bind(sample.geometry);
+                    Require(frame(capture ? "original" : "off-original", all, capture) == direct,
+                            "Grid binding recovery failed");
+                    return std::pair{red, cyan};
+                };
+                const auto colors = edits(true);
+                auto& viewX = sample.view.worldToView[3].x;
+                viewX = 0.25f;
+                const auto moved = frame("moved");
+                Require(script || (moved != direct && moved != zero), "Grid camera did not move");
+                viewX = 0;
+                Require(frame("centered") == direct, "Grid camera recovery failed");
+                viewX = 8;
+                Require(frame("outside") == zero, "Grid was not clipped");
+                // The valid affine shear is below the conservative test's input range.
+                // All vertices have z=0, so their actual positions are unchanged.
+                glm::mat4 pose(1);
+                pose[2][0] = 0x1p-100f;
+                Require(!sample.scene.SetTransform(sample.a, pose) && frame("fallback") == zero,
+                        "Grid fallback failed");
+                Require(!sample.scene.SetTransform(sample.a, glm::mat4(1)) &&
+                            frame("rejected") == zero,
+                        "Grid culling recovery failed");
+                viewX = 0;
+                Require(frame("home") == direct, "Grid camera return failed");
+                if (!isolated)
+                {
+                    Require(frame("off-full", all, false) == direct &&
+                                frame("off-two", 2, false) == two &&
+                                frame("off-one", 1, false) == one &&
+                                frame("off-zero", 0, false) == zero &&
+                                frame("off-restored", all, false) == direct &&
+                                edits(false) == colors,
+                            "Grid changed without observation");
+                }
+                Require(frame("direct-after", all, false, true) == direct, "Final Direct mismatch");
+            };
+            CaptureFrames(device, shaders, probes, root, script,
+                          isolated ? std::optional{marker} : std::nullopt, sample,
+                          isolated ? "dynamic marker frame " : "dynamic frame ", run);
         }
     }
 }

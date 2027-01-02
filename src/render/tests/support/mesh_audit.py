@@ -177,7 +177,30 @@ def mixed_order(marked):
             *(() if marked else MIXED_OFF), "empty", "disabled")
 
 
-def scatter(case, marked=False, mixed=False):
+# A separate session uses two live geometry slots. Both Direct publications
+# happen before measurement, so both payloads are resident during rebind.
+DYNAMIC_EDITS = ("swap", "red", "default", "cyan", "green", "original")
+DYNAMIC_CAPACITY = {"full": 3, "two": 2, "one": 1, "zero": 0, "restored": 3}
+DYNAMIC_CASES = {**DYNAMIC_CAPACITY, **dict.fromkeys(
+    ("repeat", *DYNAMIC_EDITS, "moved", "centered", "outside", "fallback", "rejected", "home"), 3)}
+DYNAMIC_OFF = {"off-" + name: name for name in (*DYNAMIC_CAPACITY, *DYNAMIC_EDITS)}
+DYNAMIC_DIRECT = ("warm", "direct", "direct-after")
+
+
+def dynamic_order(marked):
+    return ("warm", "direct", *DYNAMIC_CASES, *(() if marked else DYNAMIC_OFF), "direct-after")
+
+
+def scatter(case, marked=False, mixed=False, dynamic=False):
+    if dynamic:
+        edit = DYNAMIC_OFF.get(case, case)
+        if edit in ("swap", "original", "fallback", "rejected"):
+            return "instances", 16 + 96
+        if edit in ("red", "default"):
+            return "material maps", 16 + 16
+        if edit in ("cyan", "green"):
+            return "materials", 16 + 32
+        return None, 0
     if mixed and case in ("empty", "disabled"):
         return "instances", 16 + SCENE_BYTES["instances"] // 2
     instances = {"left": 1, "right": 2, "empty": 2 if marked else 1, "disabled": 2,
@@ -204,10 +227,12 @@ def view_size(alignment, limit=MAX_CONSTANT_BYTES):
     return size
 
 
-def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False, mixed=False):
+def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False, mixed=False, dynamic=False):
     ids, versions, passes = {}, defaultdict(int), {}
     sizes = dict(SCENE_BYTES, **{"Scene scatter input": scatter_bytes, ITEMS: max(1, capacity) * 16})
     sizes[ROOT[0]] = view_size(alignment)
+    if dynamic:
+        sizes["geometries"] = 2 * SCENE_BYTES["geometries"]
     if mixed:
         sizes[GROUPS] = MIXED_GROUPS * 16
     current = iter(records)
@@ -311,7 +336,7 @@ def resources(capacity, draw, observed, mixed=False):
         yield ARGS, SCENE_BYTES[ARGS], False, observed
 
 
-def prior_readers(target, marked=False, mixed=False):
+def prior_readers(target, marked=False, mixed=False, dynamic=False):
     """Replay the fixed requests, including uncaptured frames, without reading a trace.
 
     Each frame completes before the next acquisition. The nth allocation with the
@@ -321,12 +346,17 @@ def prior_readers(target, marked=False, mixed=False):
     slots = {}
     tables = {name: set() for name in ROOT[1:] + (GEOMETRY,)}
     order = MARKER_CASES if marked else ORIGINAL + RIGHT + OFF + EDIT
-    for case in (mixed_order(marked) if mixed else order):
-        if case in ("direct", "direct-after"):
+    if mixed:
+        order = dynamic_order(marked) if dynamic else mixed_order(marked)
+    for case in order:
+        if case in DYNAMIC_DIRECT:
             for stages in tables.values():
                 stages.add("Vertex")
             continue
-        if mixed:
+        if dynamic:
+            capacity = DYNAMIC_CASES[DYNAMIC_OFF.get(case, case)]
+            enabled = True
+        elif mixed:
             capacity = MIXED_CASES[MIXED_OFF.get(case, case)]
             enabled = case != "disabled"
         elif case in CASES:
@@ -335,7 +365,7 @@ def prior_readers(target, marked=False, mixed=False):
             capacity = 12 if case == "unobserved" else LIMITS[OFF.index(case)]
             enabled = 2
         draw = bool(capacity and enabled)
-        edit, _ = scatter(case, marked, mixed)
+        edit, _ = scatter(case, marked, mixed, dynamic)
         previous = {name: shader_readers(stages) if stages else None
                     for name, stages in tables.items()}
         if edit:
@@ -353,7 +383,7 @@ def prior_readers(target, marked=False, mixed=False):
         for name in tables:
             tables[name].update(readers[name])
         ordinal = defaultdict(int)
-        observed = case in (MIXED_CASES if mixed else CASES)
+        observed = case in (DYNAMIC_CASES if dynamic else MIXED_CASES if mixed else CASES)
         for name, size, srv, copy in resources(capacity, draw, observed, mixed):
             spec = (size, srv, copy, name == ARGS)
             key = spec, ordinal[spec]
@@ -486,11 +516,11 @@ class Synchronization:
         return restore
 
 
-def synchronize(lines, passes, tickets, case, marked=False, mixed=False):
+def synchronize(lines, passes, tickets, case, marked=False, mixed=False, dynamic=False):
     accesses = [a for group in passes.values() for a in group.values()]
     resident = case != "disabled"
     sync = Synchronization(lines, accesses, idle_geometry=resident and EXPAND not in passes)
-    previous, readers = prior_readers(case, marked, mixed)
+    previous, readers = prior_readers(case, marked, mixed, dynamic)
     writers = {}
     first = {}
     for a in accesses:
@@ -554,19 +584,23 @@ def indirect(records, passes, frame):
         check(list(row.values()) == list(map(str, expected)), "indirect source, range or submission")
 
 
-def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_file=False, mixed=False):
+def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_file=False, mixed=False,
+          dynamic=False):
     case = directory.name
-    edit, size = scatter(case, marked, mixed)
+    mixed = mixed or dynamic
+    edit, size = scatter(case, marked, mixed, dynamic)
     passes = graph(rows(directory / "graph.tsv", GRAPH), frame, capacity, draw, edit, size, alignment,
-                   marked, mixed)
+                   marked, mixed, dynamic)
     bindings(rows(directory / "bindings.tsv", INPUTS, short=True), passes, capacity, draw, mixed)
     if marked or mixed or command_file or (directory / "draws.tsv").exists():
         indirect(list(rows(directory / "draws.tsv", DRAWS)), passes, frame)
 
     # Independent ticket plan. Derive the source from the checked producer (or the actual
     # resolve input for tables), never from the copy's own version and length.
-    plan = [(APPEND, COUNTS, "counts.bin"), (APPEND, ITEMS, "items.bin" if capacity else "storage.bin"),
-            (FINAL, BUCKET, "bucket.bin")]
+    plan = [(APPEND, COUNTS, "counts.bin"), (APPEND, ITEMS, "items.bin" if capacity else "storage.bin")]
+    if dynamic:
+        plan.append((APPEND, "Work diagnostics", "diagnostics.bin"))
+    plan.append((FINAL, BUCKET, "bucket.bin"))
     if draw:
         plan += [(EXPAND, GROUPS, "groups.bin"), (SETTLE, HEADER, "header.bin"),
                  (SETTLE, ARGS, "arguments.bin")]
@@ -580,5 +614,5 @@ def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_
         plan.append((MARK, MARKERS, "markers.rgba"))
     tickets = [passes[label][name] for label, name, _ in plan]
     synchronize((directory / "sync.txt").read_text(encoding="utf-8").splitlines(),
-                passes, tickets, case, marked, mixed)
+                passes, tickets, case, marked, mixed, dynamic)
     return {file: a for (_, _, file), a in zip(plan, tickets)}

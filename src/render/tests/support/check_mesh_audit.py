@@ -27,6 +27,76 @@ Objects: 1
 
 
 class Checks(unittest.TestCase):
+    def test_diagnostics(self):
+        good = struct.pack("<4I", 1, 0, 7, 2)
+        for data in (struct.pack("<4I", 0, 0, 7, 2), struct.pack("<4I", 1, 1, 7, 2),
+                     struct.pack("<4I", 1, 0, 7, 1), struct.pack("<4I", 1, 0, 6, 2)):
+            evidence.reject(lambda: evidence.diagnostics(data, (2 << 32) + 7, True), "diagnostics")
+            evidence.diagnostics(good, (2 << 32) + 7, True)
+
+    def test_d3d_reports(self):
+        probe = "ORIGO_D3D12_VALIDATION probe checked 0"
+        warning = "ORIGO_D3D12_VALIDATION device allowed warning 820 clear mismatch"
+        device = "ORIGO_D3D12_VALIDATION device checked 1"
+        dxgi = "ORIGO_D3D12_VALIDATION dxgi checked 0"
+        luid = "123456789abcdef0"
+        checkpoint = "validation checkpoint device"
+        start = [probe, "D3D12 adapter=fixture", "luid=" + luid,
+                 "D3d12DirectV1 resources=256 samplers=8 storageBytes=4096 "
+                 "storageAlignment=1 constantsBytes=65536 constantAlignment=256", checkpoint]
+        end = ["sample point=3", warning, device, dxgi]
+
+        def read(lines, complete=True):
+            return evidence.device_log("\n".join(lines), "fixture", backend="d3d12",
+                                       luid=luid, complete=complete)
+
+        self.assertEqual(read(start, False)[1], 256)
+        for bad in (start[1:] + end, start + end[:-1], start + [device] + end,
+                    [*start[:2], "luid=8765432100000000", *start[3:]] + end,
+                    start + [warning.replace("820", "821")] + end,
+                    start + ["ORIGO_D3D12_VALIDATION device failed: message 1"] + end,
+                    start + end + ["ORIGO_D3D12_VALIDATION dxgi failed: messages were dropped"],
+                    start[1:] + [probe] + end, start + end + [ENABLED]):
+            with self.assertRaises(ValueError):
+                read(bad)
+            read(start + end)
+        evidence.reject(lambda: read(start[1:], False), "D3D12 validation")
+        read(start, False)
+
+    def test_actual_device(self):
+        luid, uuid = "123456789abcdef0", "11111111-1111-1111-1111-111111111111"
+        limits = (" resources=256 samplers=8 storageBytes=4096 storageAlignment=16 "
+                  "constantsBytes=65536 constantAlignment=256\n"
+                  "local=16,1,1 invocations=16 vertices=48 primitives=16 output=2432 shared=4 "
+                  "grid=12,1,1 total=12\nvalidation checkpoint device")
+        vk = ENABLED + f"fixture uuid={uuid}\nluid={luid}\nVulkanMutableV1" + limits
+        dx = ("D3D12 sdk=12 loaded=12 core=C:/test/D3D12/D3D12Core.dll\n"
+              "ORIGO_D3D12_VALIDATION probe checked 0\n"
+              f"selected luid={luid}\nD3D12 adapter=fixture\nluid={luid}\nD3d12DirectV1" + limits)
+        for log, backend, cases in (
+                (vk, "vulkan", [(uuid, "2" * 36), ("luid=", "absent="), ("fixture", "other"),
+                                ("Synchronization", "requested")]),
+                (dx, "d3d12", [("loaded=12", "loaded=13"), ("D3D12/", "other/"),
+                                ("D3D12 sdk=", "requested="), ("selected luid=", "other="),
+                            ("selected luid=" + luid, "selected luid=" + "3" * 16), (luid, "0" * 16)])):
+            inputs = dict(backend=backend, adapter="fixture", windows=True,
+                          uuid=uuid if backend == "vulkan" else None,
+                          luid=luid if backend == "d3d12" else None)
+            for original, replacement in cases + [("local=", "validation checkpoint device\nlocal=")]:
+                with self.assertRaises(ValueError):
+                    evidence.actual_device(log.replace(original, replacement), inputs)
+                self.assertEqual(evidence.actual_device(log, inputs)["luid"], luid)
+
+    def test_mesh_limits(self):
+        limits = ("local=16,1,1 invocations=16 vertices=48 primitives=16 output=2432 shared=4 "
+                  "grid=12,1,1 total=12")
+        for field in ("local=16", "invocations=16", "vertices=48", "primitives=16",
+                      "output=2432", "shared=4", "grid=12", "total=12"):
+            name, count = field.split("=")
+            bad = limits.replace(field, f"{name}={int(count)-1}")
+            evidence.reject(lambda: evidence.mesh_limits(bad), "mesh limits")
+            evidence.mesh_limits(limits)
+
     def test_grid_planes(self):
         projection = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1, 2)
         minimum, maximum = (-1.5, -1.375, 0), (1.3125, 1.5, 0)
@@ -502,6 +572,98 @@ def mixed_controls(run, alignment, *, scripted=False):
                 (parent / "full/markers.rgba").read_bytes()), "marker row")
 
 
+def dynamic_controls(run, alignment, *, scripted=False):
+    """Use real pass declarations for recording controls and actual bytes only for captures."""
+    def inspect(folder, marked):
+        row, = audit.rows(folder / "frame.tsv", audit.FRAME)
+        data = {k: int(v) for k, v in row.items()}
+        capacity = audit.DYNAMIC_CASES[folder.name]
+        frame = Frame(run.name, data["scene"], data["publication"], data["revision"], 1,
+                      data["execution"], ("graphics", data["point"]))
+        audit.check(data["capacity"] == capacity and data["indirect"] == int(bool(capacity))
+                    and not data["direct"] and frame.execution > 0, "dynamic path")
+        if scripted:
+            audit.audit(folder, frame, capacity, bool(capacity), alignment, marked=marked, dynamic=True)
+        else:
+            with contextlib.redirect_stdout(io.StringIO()):
+                evidence.inspect_mixed(folder, frame, alignment, marked, dynamic=True)
+
+    for marked in (False, True):
+        root = run / "dynamic"
+        if marked:
+            root /= "markers"
+        for name in audit.DYNAMIC_CASES:
+            inspect(root / name, marked)
+
+        def reject(name, fault, reason):
+            with tempfile.TemporaryDirectory() as tmp:
+                copy = shutil.copytree(root / name, Path(tmp) / run.name / root.relative_to(run) / name)
+                inspect(copy, marked)
+                fault(copy)
+                evidence.reject(lambda: inspect(copy, marked), reason)
+            inspect(root / name, marked)
+            print("dynamic rejected and restored", marked, name, reason)
+
+        def remove_copy(folder):
+            path = folder / "sync.txt"
+            lines = path.read_text().splitlines(keepends=True)
+            line, = [s for s in lines if "before observation 2 " in s]
+            path.write_text("".join(s for s in lines if s != line))
+
+        reject("fallback", remove_copy, "barrier Work diagnostics")
+        for name, file, fields, change, reason in (
+                ("rejected", "graph.tsv", {"name": "Append work", "buffer": "Work diagnostics"},
+                 {"output": "1"}, "version"),
+                ("swap", "bindings.tsv", {"pass": "2", "field": "access", "name": "geometries"}, {"size": "48"}, "binding"),
+                ("red", "bindings.tsv", {"pass": "2", "field": "access", "name": "material maps"}, {"input": "0"}, "binding"),
+                ("cyan", "bindings.tsv", {"pass": "2", "field": "access", "name": "materials"}, {"input": "0"}, "binding"),
+                ("fallback", "bindings.tsv", {"pass": "2", "field": "access", "name": "Work diagnostics"}, None, "consumption"),
+                ("outside", "draws.tsv", {"pass": "6"}, None, "command count")):
+            reject(name, lambda d: mutate(d, file, fields, change), reason)
+        if scripted:
+            continue
+        def use_original_indices(folder):
+            # Restore G0 indices in G1, preserving both handles and every recorded output.
+            path = folder / "geometryData.bin"
+            data = bytearray(path.read_bytes())
+
+            def indices(slot):
+                _, base, _, _, _, offset, _, _ = struct.unpack_from("<8I", data, 32 * slot)
+                return slice(base + offset, base + offset + 36 * 3 * 4)
+
+            original, alternate = indices(0), indices(1)
+            audit.check(data[original] != data[alternate], "grid index substitution")
+            data[alternate] = data[original]
+            path.write_bytes(data)
+
+        def remove_shear(folder):
+            path = folder / "instances.bin"
+            data = bytearray(path.read_bytes())
+            # One instance record header then column 2, row 0 of its column-major transform.
+            struct.pack_into("<f", data, 16 + 2 * 16, 0)
+            path.write_bytes(data)
+
+        reject("swap", use_original_indices, "grid indices")
+        reject("fallback", remove_shear, "grid transform")
+        for change, reason in ((None, "missing capture"), ({"version": "1"}, "source"),
+                               ({"size": "12"}, "source"), ({"boundary": "0"}, "boundary"),
+                               ({"point": "0"}, "foreign submission")):
+            reject("fallback", lambda d: mutate(d, "sources.tsv", {"file": "diagnostics.bin"}, change),
+                   reason)
+        for name, previous, key, reason in (
+                ("fallback", "outside", "diagnostics.bin", "diagnostics"),
+                ("fallback", "outside", "instances.bin", "grid transform"),
+                ("swap", "full", "instances.bin", "grid instance"),
+                ("red", "swap", "materialMaps.bin", "grid material map"),
+                ("cyan", "default", "materials.bin", "material"),
+                ("moved", "full", "worldToClip.bin", "mixed camera"),
+                ("outside", "fallback", "arguments.bin", "indirect groups")):
+            reject(name, lambda d: (d / key).write_bytes((root / previous / key).read_bytes()), reason)
+        if marked:
+            reject("fallback", lambda d: (d / "markers.rgba").write_bytes(bytes(64 * 64 * 4)),
+                   "marker row")
+
+
 def capture_controls(run):
     """Exercise the same offline reader on isolated copies of a completed run."""
     evidence.verify(run)
@@ -511,6 +673,8 @@ def capture_controls(run):
         marker_controls(run, alignment)
     if (run / "mixed").exists():
         mixed_controls(run, alignment)
+    if (run / "dynamic").exists():
+        dynamic_controls(run, alignment)
     history_controls(run, alignment)
     record, = audit.rows(original / "frame.tsv", audit.FRAME)
     receipt = {k: int(v) for k, v in record.items()}
@@ -608,6 +772,7 @@ if __name__ == "__main__":
             subprocess.run([exe, "scripted", programs, probes, output], check=True)
             marker_controls(output, 512, scripted=True)
             mixed_controls(output, 512, scripted=True)
+            dynamic_controls(output, 512, scripted=True)
     elif args.capture:
         capture_controls(args.capture)
     elif args.scripted_graphs:
@@ -617,5 +782,7 @@ if __name__ == "__main__":
             marker_controls(args.scripted_graphs, 512, scripted=True)
         if (args.scripted_graphs / "mixed").exists():
             mixed_controls(args.scripted_graphs, 512, scripted=True)
+        if (args.scripted_graphs / "dynamic").exists():
+            dynamic_controls(args.scripted_graphs, 512, scripted=True)
     else:
         unittest.main(argv=[sys.argv[0]])

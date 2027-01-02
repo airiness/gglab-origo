@@ -1,20 +1,21 @@
-"""Offline verification and explicit, single-adapter Vulkan mesh evidence runs."""
+"""Offline verification and explicit, single-adapter Vulkan or D3D12 mesh evidence runs."""
 
 import argparse
 import hashlib
 import itertools
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import struct
 import subprocess
 
 import check_visibility as oracle
-from mesh_audit import (CASES, EDIT, FRAME, LIMITS, MARKER_CASES, MIXED_CASES, MIXED_GROUPS,
-                        MIXED_OFF, OFF, ORIGINAL, RIGHT, TICKETS, audit, check, mixed_order, rows,
-                        validation, view_size)
+from mesh_audit import (CASES, DYNAMIC_CASES, DYNAMIC_DIRECT, DYNAMIC_EDITS, DYNAMIC_OFF,
+                        EDIT, FRAME, LIMITS, MARKER_CASES, MIXED_CASES, MIXED_GROUPS,
+                        MIXED_OFF, OFF, ORIGINAL, RIGHT, TICKETS, audit, check, dynamic_order,
+                        mixed_order, rows, validation, view_size)
 from visibility_identity import (CreationKeys, Frame, Handle, Source, compare_group_members,
                                  compare_runs, verify_group_markers, verify_visibility)
 
@@ -96,11 +97,12 @@ def controls():
     verify()
 
 
-def provenance(directory, frame, capacity, draw, alignment, *, marked, command_file, mixed=False):
+def provenance(directory, frame, capacity, draw, alignment, *, marked, command_file, mixed=False,
+               dynamic=False):
     plan = audit(directory, frame, capacity, draw, alignment, marked=marked, command_file=command_file,
-                 mixed=mixed)
+                 mixed=mixed, dynamic=dynamic)
     run = directory.parent.parent if marked else directory.parent
-    if mixed:
+    if mixed or dynamic:
         run = run.parent
     expected, actual = {}, {}
     for key, access in plan.items():
@@ -120,6 +122,8 @@ def provenance(directory, frame, capacity, draw, alignment, *, marked, command_f
         match_capture(actual[key], frame, expected[key])
     check(expected.keys() == actual.keys(), "missing capture")
     expected_files = set(plan) | {"worldToClip.bin", "lease.rgba"}
+    if dynamic:
+        expected_files.add("worldToView.bin")
     check({p.name for p in directory.iterdir() if p.suffix in (".bin", ".rgba")} == expected_files,
           "unexpected or missing raw file")
     if not capacity:
@@ -221,8 +225,8 @@ def probes_ok(output):
         check((folder / "color.rgba").read_bytes() == expected, name + " pixels")
 
 
-def constant_alignment(section):
-    limits = re.findall(r"^VulkanMutableV1 .+ constantsBytes=(\d+) constantAlignment=(\d+)$",
+def constant_alignment(section, strategy="VulkanMutableV1"):
+    limits = re.findall("^" + strategy + r" .+ constantsBytes=(\d+) constantAlignment=(\d+)$",
                         section, re.MULTILINE)
     check(len(limits) == 1, "missing or ambiguous constant alignment")
     maximum, alignment = map(int, limits[0])
@@ -230,24 +234,136 @@ def constant_alignment(section):
     return alignment
 
 
-def device_log(log, adapter=None):
-    validation(log)
-    # Older logs contain the scripted run before the actual instance. It cannot
-    # supply any missing device steps or the positive validation evidence.
-    section = log.split("CURRENT-VALIDATION-ENABLED", 1)[1]
-    match = re.search(r"^(.+) uuid=([0-9a-fA-F-]{36})$", section, re.MULTILINE)
-    check(match and (not adapter or match[1] == adapter), "missing adapter or wrong device")
-    check("VulkanMutableV1 resources=256 samplers=8 " in section, "missing device strategy")
-    return section, constant_alignment(section)
+def d3d_validation(log, *, complete):
+    """Require the actual debug queue reports. Device and DXGI finish at teardown."""
+    check("CURRENT-VALIDATION-ENABLED" not in log, "mixed validation backends")
+    checked = []
+    for line in log.splitlines():
+        if "ORIGO_D3D12_VALIDATION" not in line:
+            continue
+        # The RHI classifies only the documented optimized-clear mismatch as benign.
+        if re.fullmatch(r"ORIGO_D3D12_VALIDATION device allowed warning 820 .+", line):
+            continue
+        report = re.fullmatch(r"ORIGO_D3D12_VALIDATION (probe|device|dxgi) checked [0-9]+", line)
+        check(report, "D3D12 validation failure: " + line)
+        checked.append(report[1])
+    probes = checked.count("probe")
+    check(probes > 0 and checked == ["probe"] * probes + (["device", "dxgi"] if complete else []),
+          "missing or ambiguous D3D12 validation")
+    first = log.partition("validation checkpoint device")[0]
+    check(first.count("ORIGO_D3D12_VALIDATION probe checked ") == probes, "late D3D12 validation")
+    if complete:
+        check(log.rfind("sample point=") < log.index("ORIGO_D3D12_VALIDATION device checked "),
+              "premature D3D12 teardown")
 
 
-def run_checked(command, env, path, confirm):
+def device_log(log, adapter=None, *, backend=None, luid=None, complete=True):
+    d3d = "D3d12DirectV1" in log
+    check(not backend or backend == ("d3d12" if d3d else "vulkan"), "backend mismatch")
+    if d3d:
+        d3d_validation(log, complete=complete)
+        section = log
+        names = re.findall(r"^D3D12 adapter=(.+)$", section, re.MULTILINE)
+        strategy = "D3d12DirectV1"
+        check("VulkanMutableV1" not in log, "mixed device strategies")
+    else:
+        validation(log)
+        # Legacy logs can contain a scripted prologue before the actual instance.
+        section = log.split("CURRENT-VALIDATION-ENABLED", 1)[1]
+        names = re.findall(r"^(.+) uuid=[0-9a-fA-F-]{36}$", section, re.MULTILINE)
+        strategy = "VulkanMutableV1"
+        check("ORIGO_D3D12_VALIDATION" not in log, "mixed validation backends")
+    check(len(names) == 1 and (not adapter or names[0] == adapter), "missing adapter or wrong device")
+    if d3d or luid:
+        actual = re.findall(r"^luid=([a-f0-9]{16})$", section, re.MULTILINE)
+        check(len(actual) == 1 and int(actual[0], 16) and (not luid or actual[0] == luid), "device LUID")
+    check(strategy + " resources=256 samplers=8 " in section, "missing device strategy")
+    return section, constant_alignment(section, strategy)
+
+
+def mesh_limits(log):
+    # Charge the same rounded vertex and index arrays as the scene mesh ABI.
+    rows = re.findall(r"^local=(\d+),(\d+),(\d+) invocations=(\d+) vertices=(\d+) primitives=(\d+) "
+                      r"output=(\d+) shared=(\d+) grid=(\d+),(\d+),(\d+) total=(\d+)$", log, re.MULTILINE)
+    minimum = (16, 1, 1, 16, 48, 16, 64 * 32 + 32 * 12, 4, 12, 1, 1, 12)
+    check(len(rows) == 1 and all(int(v) >= m for v, m in zip(rows[0], minimum)), "mesh limits")
+
+
+def deployment(manifest, backend):
+    exe, programs, probes, hashes = preflight(manifest)
+    if backend == "d3d12":
+        for name in ("D3D12Core.dll", "d3d12SDKLayers.dll"):
+            data = (exe.parent / "D3D12" / name).read_bytes()
+            check(data, "missing D3D12 runtime")
+            hashes["D3D12/" + name] = digest(data)
+    return exe, programs, probes, hashes
+
+
+def actual_device(log, inputs, exe=None):
+    """Match the request to the completed device checkpoint, never to its JSON header."""
+    prefix, checkpoint, _ = log.partition("validation checkpoint device")
+    check(checkpoint, "missing device checkpoint")
+    backend = inputs["backend"]
+    section, _ = device_log(prefix, inputs["adapter"], backend=backend, luid=inputs["luid"],
+                            complete=False)
+    mesh_limits(section)
+    selected = re.findall(r"^selected luid=([a-f0-9]{16})$", section, re.MULTILINE)
+    check(selected == ([inputs["luid"]] if inputs["luid"] else []), "selected adapter LUID")
+    actual = dict(inputs)
+    if inputs["windows"]:
+        values = re.findall(r"^luid=([0-9a-f]{16})$", section, re.MULTILINE)
+        check(len(values) == 1 and int(values[0], 16), "device LUID")
+        actual["luid"] = values[0]
+    if backend == "d3d12":
+        check(inputs["windows"] and inputs["luid"] and not inputs["uuid"], "D3D12 adapter identity")
+        runtime = re.findall(r"^D3D12 sdk=([1-9]\d*) loaded=([1-9]\d*) core=(.+)$", section, re.MULTILINE)
+        check(len(runtime) == 1 and runtime[0][0] == runtime[0][1], "D3D12 SDK version")
+        path = PureWindowsPath(runtime[0][2])
+        expected = PureWindowsPath("D3D12/D3D12Core.dll")
+        check(path.is_absolute() and PureWindowsPath(*path.parts[-2:]) == expected,
+              "D3D12 runtime path")
+        if exe:
+            check(Path(path).samefile(exe.parent / "D3D12" / "D3D12Core.dll"), "D3D12 deployment")
+    else:
+        actual["uuid"], = re.findall(r"^.+ uuid=([0-9a-fA-F-]{36})$", section, re.MULTILINE)
+        check(not inputs["uuid"] or actual["uuid"] == inputs["uuid"], "device UUID")
+    return actual
+
+
+def run_identity(output):
+    lines = output.with_name(output.name + ".validation.log").read_text(
+        encoding="utf-8", errors="replace").splitlines()
+    headers = [line for line in lines if line.startswith("mesh inputs ")]
+    check(len(lines) > 2 and len(headers) == 1 and headers[0] == lines[1], "missing or duplicate run inputs")
+    inputs = json.loads(headers[0][len("mesh inputs "):])
+    check(isinstance(inputs, dict) and set(inputs) ==
+          {"backend", "adapter", "run", "windows", "hashes", "luid", "uuid"}
+          and isinstance(inputs["windows"], bool) and isinstance(inputs["hashes"], dict),
+          "run input fields")
+    backend = inputs["backend"]
+    check(backend in ("vulkan", "d3d12") and inputs["adapter"] and inputs["run"] == output.name,
+          "run identity")
+    names = {f"SceneShaders/{n}.orsc" for n in SCENE} | {f"SceneTestShaders/{n}.orsc" for n in PROBES}
+    names.add("render-mesh-consumption.exe" if inputs["windows"] else "render-mesh-consumption")
+    if backend == "d3d12":
+        names.update(("D3D12/D3D12Core.dll", "D3D12/d3d12SDKLayers.dll"))
+    check(set(inputs["hashes"]) == names and all(re.fullmatch("[a-f0-9]{64}", h)
+          for h in inputs["hashes"].values()), "deployment inventory")
+    # Do not allow the request header to supply device evidence.
+    log = "\n".join(lines[2:])
+    device_log(log, inputs["adapter"], backend=backend, luid=inputs["luid"])
+    return actual_device(log, inputs)
+
+
+def run_checked(command, env, path, confirm, *, inputs=None):
     """Drain merged native output, preserve failed logs, and fail closed at each checkpoint."""
     phases = ["device", "probes"]
     with path.open("xb", buffering=0) as record:
         with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as child:
             record.write(f"mesh session {secrets.token_hex(16)} pid={child.pid}\n".encode())
+            if inputs:
+                record.write(("mesh inputs " + json.dumps(inputs, sort_keys=True) + "\n").encode())
             log = bytearray()
             failure = None
             try:
@@ -276,7 +392,10 @@ def run_checked(command, env, path, confirm):
                 raise failure
             check(status == 0, f"mesh subprocess failed ({status})")
             check(not phases, "missing validation checkpoint")
-            validation(log.decode(errors="replace"))
+            if inputs and inputs["backend"] == "d3d12":
+                d3d_validation(log.decode(errors="replace"), complete=True)
+            else:
+                validation(log.decode(errors="replace"))
 
 
 def run_log(output):
@@ -353,8 +472,8 @@ def verify_marked(output, log, alignment, public_end, previous, original_scene, 
     return pos, previous, scene
 
 
-def mixed_camera(folder):
-    expected = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1, 2)
+def mixed_camera(folder, translation=0):
+    expected = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, translation, 0, 0.1, 2)
     projection = struct.unpack("<16f", (folder / "worldToClip.bin").read_bytes())
     check(all(abs(a - b) < 1e-6 for a, b in zip(projection, expected)), "mixed camera")
     return projection
@@ -374,7 +493,8 @@ def grid_plane_maxima(projection, transform, minimum, maximum):
     return tuple(map(max, zip(*planes)))
 
 
-def mixed_bindings(captures, actor, grid, paints, projection, translation_x):
+def mixed_bindings(captures, actor, grid, paints, projection, translation_x, *, override=False,
+                   fallback=False):
     """Check every section and return the frustum result for the bound grid."""
     instances = captures["instances.bin"][2]
     instance = actor.slot * 96
@@ -382,8 +502,22 @@ def mixed_bindings(captures, actor, grid, paints, projection, translation_x):
           (actor.generation, *grid, 1) and struct.unpack_from("<I", instances, instance+80) == (0,),
           "grid instance")
     transform = struct.unpack_from("<16f", instances, instance+16)
-    check(transform == (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, translation_x, 0, 0, 1),
+    shear = 2**-100 if fallback else 0
+    check(transform == (1, 0, 0, 0, 0, 1, 0, 0, shear, 0, 1, 0, translation_x, 0, 0, 1),
           "grid transform")
+    minimum, maximum = grid_geometry(captures, grid)
+    for i, paint in enumerate((paints[0], paints[0 if override else 1], paints[0])):
+        check(struct.unpack_from("<2I", captures["materialMaps.bin"][2], i*16) == paint,
+              "grid material map")
+    # All frozen boxes have plane maxima well outside the rounding margin. A nonzero
+    # object coefficient below the trusted FP32 range bypasses even a clear rejection.
+    outside = min(grid_plane_maxima(projection, transform, minimum, maximum)) < 0
+    conservative = any(0 < abs(v) < 2**-96 for v in transform)
+    check(conservative == fallback and (not fallback or outside), "fallback input")
+    return conservative or not outside
+
+
+def grid_geometry(captures, grid):
     # GeometryRecord has two float4 bounds after the four integer fields. Only XYZ
     # participates in culling. Cell extremes project to pixels (8,54) and (53,8).
     layout = struct.Struct("<4I3f4x3f4x")
@@ -394,11 +528,15 @@ def mixed_bindings(captures, actor, grid, paints, projection, translation_x):
     storage = captures["geometryData.bin"][2]
     generation, base, size, flags, positions, indices, _, ranges = struct.unpack_from(
         "<8I", storage, grid.slot * 32)
-    check(generation == grid.generation and flags & 1 and base >= 32 and base % 16 == size % 16 == 0
+    check(generation == grid.generation and flags & 1 and base >= len(captures["geometries.bin"][2]) // layout.size * 32
+          and base % 16 == size % 16 == 0
           and base + size <= len(storage), "grid block")
     block = storage[base:base+size]
     sections = struct.pack("<6I", 0, 1, 1, 33, 34, 2)
-    corners = struct.pack("<108I", *range(108))
+    order = list(range(108))
+    if grid.slot == 1:
+        order[:3], order[102:105] = order[102:105], order[:3]
+    corners = struct.pack("<108I", *order)
     check(block[ranges:ranges+len(sections)] == sections, "grid sections")
     check(block[indices:indices+len(corners)] == corners, "grid indices")
     for triangle in range(36):
@@ -407,31 +545,50 @@ def mixed_bindings(captures, actor, grid, paints, projection, translation_x):
             first = positions + (3 * triangle + lane) * 12
             point = ((8*x + dx - 24) / 16, (24 - 8*y - dy) / 16, 0)
             check(block[first:first+12] == struct.pack("<3f", *point), "grid positions")
-    for i, paint in enumerate((paints[0], paints[1], paints[0])):
-        check(struct.unpack_from("<2I", captures["materialMaps.bin"][2], i*16) == paint,
-              "grid material map")
-    # Both frozen poses have plane maxima well outside the shader's rounding margin.
-    return min(grid_plane_maxima(projection, transform, minimum, maximum)) >= 0
+    return minimum, maximum
 
 
-def inspect_mixed(folder, frame, alignment, marked):
+def view_translation(case):
+    if case in ("outside", "fallback", "rejected"):
+        return 8
+    return 0.25 if case == "moved" else 0
+
+
+def diagnostics(data, publication, fallback):
+    check(struct.unpack("<4I", data) ==
+          (int(fallback), 0, publication & 0xffffffff, publication >> 32), "work diagnostics")
+
+
+def inspect_mixed(folder, frame, alignment, marked, *, dynamic=False):
     case = folder.name
-    capacity = MIXED_CASES[case]
+    capacity = (DYNAMIC_CASES if dynamic else MIXED_CASES)[case]
     enabled = case != "disabled"
     draw = bool(capacity and enabled)
-    projection = mixed_camera(folder)
+    translation = view_translation(case)
+    projection = mixed_camera(folder, translation)
     sources, captures = provenance(folder, frame, capacity, draw, alignment,
-                                   marked=marked, command_file=True, mixed=True)
-    # This scene creates a single instance and geometry in fresh tables.
-    actor = grid = Handle(0, 1)
+                                   marked=marked, command_file=True, mixed=True, dynamic=dynamic)
+    actor, original, alternate = Handle(0, 1), Handle(0, 1), Handle(1, 1)
+    swap = case in DYNAMIC_EDITS[:-1]
+    grid = alternate if swap else original
+    fallback = case == "fallback"
+    override = case == "red"
     paints = Handle(0, 1), Handle(1, 1)
-    keys = CreationKeys({actor: "A"}, {grid: "mixed grid"}, dict(zip(paints, ("red", "green"))))
+    geometries = {original: "mixed grid"}
+    if dynamic:
+        diagnostics(captures["diagnostics.bin"][2], frame.publication, fallback)
+        geometries[alternate] = "alternate"
+        if draw:
+            # The other block must survive a rebind; a correct active slot alone is insufficient.
+            grid_geometry(captures, original if swap else alternate)
+    keys = CreationKeys({actor: "A"}, geometries, dict(zip(paints, ("red", "green"))))
     # Static clears capture no geometry table for Mesh draw or resolve. Append work still binds it.
     # Zero capacity requests three sections. Disabled instances return before reading geometry.
     passing = case == "zero"
     if draw:
         passing = mixed_bindings(captures, actor, grid, paints, projection,
-                                 translation_x=8 if case == "empty" else 0)
+                                 translation_x=8 if case == "empty" else 0,
+                                 override=override, fallback=fallback)
     requested = 3 if passing else 0
     effective = min(requested, capacity)
     check(struct.unpack("<4I", captures["counts.bin"][2]) ==
@@ -441,21 +598,28 @@ def inspect_mixed(folder, frame, alignment, marked):
     if draw:
         check(struct.unpack("<3I", captures["arguments.bin"][2]) == (groups, 1, 1),
               "mixed indirect groups")
-    references = oracle.mixed_reference(actor, grid, paints, capacity=capacity, passing=passing)
-    palette = dict(zip(paints, (oracle.RED, oracle.GREEN)))
+    colors = (oracle.RED, CYAN if case == "cyan" else oracle.GREEN)
+    if dynamic:
+        references = oracle.dynamic_reference(actor, grid, paints, capacity=capacity, passing=passing,
+                                              swapped=swap, shift_x=int(translation * SIDE / 4),
+                                              override=override, colors=colors)
+    else:
+        references = oracle.mixed_reference(actor, grid, paints, capacity=capacity, passing=passing)
+    palette = dict(zip(paints, colors))
     plan = dict(capacity=capacity, requested=requested, group_capacity=MIXED_GROUPS if draw else 0,
                 references=references, keys=keys, material_colors=palette if draw else None)
     hits = verify_visibility(frame, sources, captures.__getitem__, extent=(SIDE, SIDE), **plan)
     seen = {h[3] for h in hits.values() if h is not None}
-    check(len(hits) == SIDE * SIDE and seen == set(range(triangles)),
+    visible = 0 if translation == 8 else triangles
+    check(len(hits) == SIDE * SIDE and seen == set(range(visible)),
           "mixed triangle coverage")
     check(captures["color.rgba"][2] == (folder / "lease.rgba").read_bytes(), "mixed color handoff")
     members = ()
     if marked and draw:
         members = verify_group_markers(frame, sources, captures.__getitem__, **plan)
         check(len(members) == groups, "mixed marker count")
-    print("mixed", "marked" if marked else "plain", case, frame, "R/E/Q", requested, effective,
-          groups, "triangles", len(seen), "members", members)
+    print("dynamic" if dynamic else "mixed", "marked" if marked else "plain", case, frame,
+          "R/E/Q", requested, effective, groups, "triangles", len(seen), "members", members)
     return hits, members
 
 
@@ -518,20 +682,100 @@ def verify_mixed(output, log, alignment, previous_run, original_scene, seen):
         else:
             regular = results
     check([s for s in log if s.startswith("mixed ")] == labels, "mixed log order")
+    return pos, previous, scenes
 
 
-def verify(output, *, require_markers=False, require_mixed=False):
+def verify_dynamic(output, log, alignment, last, seen):
+    pos, previous, scenes = last
+    labels, aligned = [], {}
+    for marked in (False, True):
+        root = output / "dynamic"
+        if marked:
+            root /= "markers"
+        names = dynamic_order(marked)
+        check({p.name for p in root.iterdir()} == set(names) | (set() if marked else {"markers"}),
+              "dynamic frame set")
+        scene = None
+        revision = 5  # Two materials, two geometries, one instance bound to G1.
+        for number, name in enumerate(names, 1):
+            folder = root / name
+            row, = rows(folder / "frame.tsv", FRAME)
+            data = {k: int(v) for k, v in row.items()}
+            if scene is None:
+                scene = data["scene"]
+                check(scene > 0 and scene not in scenes, "dynamic scene")
+                scenes.add(scene)
+            case = DYNAMIC_OFF.get(name, name)
+            if case in (*DYNAMIC_EDITS, "direct", "fallback", "rejected"):
+                revision += 1
+            direct = name in DYNAMIC_DIRECT
+            capacity = 0 if direct else DYNAMIC_CASES[case]
+            execution = data["execution"]
+            check(data == dict(scene=scene, publication=number, revision=revision, point=previous+1,
+                               capacity=capacity, indirect=int(bool(capacity)), direct=3 if direct else 0,
+                               execution=execution), "dynamic frame receipt")
+            frame = Frame(output.name, scene, number, revision, 1, execution, ("graphics", previous+1))
+            labels.append(("dynamic marker frame " if marked else "dynamic frame ") + name)
+            check(log[pos:pos+4] == [labels[-1],
+                  f"publication={number} revision={revision} point={previous+1}",
+                  f"scene={scene} execution={execution} capacity={capacity}", f"sample point={previous+2}"],
+                  "dynamic execution sequence")
+            pos += 4
+            previous += 2
+            check((folder / "births.tsv").read_text().splitlines() ==
+                  ["red\t0\t1", "green\t1\t1", "grid\t0\t1", "alternate\t1\t1", "A\t0\t1"],
+                  "dynamic creation keys")
+            # Direct has no work constants. Save and verify its actual request separately.
+            check(struct.unpack("<16f", (folder / "worldToView.bin").read_bytes()) ==
+                  (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, view_translation(name), 0, -2, 1),
+                  "dynamic view request")
+            if direct or name in DYNAMIC_OFF:
+                if not direct:
+                    mixed_camera(folder)
+                target = "full" if direct else case
+                check(not execution and {p.name for p in folder.iterdir()} ==
+                      {"frame.tsv", "lease.rgba", "births.tsv", "worldToClip.bin", "worldToView.bin"}
+                      and (folder / "lease.rgba").read_bytes() == (root / target / "color.rgba").read_bytes(),
+                      "dynamic Direct or observation-off control")
+                continue
+            check(execution > 0 and execution not in seen, "dynamic graph execution")
+            seen.add(execution)
+            hits, members = inspect_mixed(folder, frame, alignment, marked, dynamic=True)
+            if marked:
+                compare_runs(aligned[False, name][0], hits)
+            aligned[marked, name] = hits, members, (folder / "lease.rgba").read_bytes()
+        for key in ("restored", "repeat", "original", "centered", "home"):
+            compare_runs(aligned[marked, "full"][0], aligned[marked, key][0])
+        for key in ("default", "cyan", "green"):
+            compare_runs(aligned[marked, "swap"][0], aligned[marked, key][0])
+        full, swap = (aligned[marked, key] for key in ("full", "swap"))
+        changes = [(hit[3], swap[0][xy][3]) for xy, hit in full[0].items()
+                   if hit and swap[0][xy] and hit[3] != swap[0][xy][3]]
+        # Each grid triangle covers 5 + 4 + 3 + 2 + 1 pixel centers.
+        check(full[2] == swap[2] and sorted(changes) == [(0, 34)] * 15 + [(34, 0)] * 15,
+              "dynamic same-color swap")
+    check([s for s in log if s.startswith("dynamic ")] == labels, "dynamic log order")
+    return aligned
+
+
+def verify(output, *, require_markers=False, require_mixed=False, require_dynamic=False):
     session, log, alignment = run_log(output)
     probes_ok(output)
     frames = ORIGINAL + (RIGHT + OFF + EDIT if session else ())
-    mixed = require_mixed or (output / "mixed").exists() or any(s.startswith("mixed ") for s in log)
+    dynamic = (require_dynamic or (output / "dynamic").exists() or
+               any(s.startswith("dynamic ") for s in log))
+    aligned = {}
+    if dynamic:
+        check(session, "dynamic run needs process session")
+        run_identity(output)
+    mixed = dynamic or require_mixed or (output / "mixed").exists() or any(s.startswith("mixed ") for s in log)
     marked = (mixed or require_markers or (output / "markers").exists() or
               any(line.startswith("marker frame ") for line in log) or
               any((output / n / "draws.tsv").exists() for n in frames))
     check(not marked or session, "markers need a process session")
     check({p.name for p in output.iterdir() if p.is_dir()} ==
           set(frames) | {"probe-empty", "probe-bytes"} | ({"markers"} if marked else set()) |
-          ({"mixed"} if mixed else set()),
+          ({"mixed"} if mixed else set()) | ({"dynamic"} if dynamic else set()),
           "unexpected or missing frames")
     check([s for s in log if s.startswith("frame ")] == ["frame " + n for n in frames],
           "execution log sequence")
@@ -599,7 +843,9 @@ def verify(output, *, require_markers=False, require_mixed=False):
         last = verify_marked(output, log, alignment, public[-1], previous + len(public), scene,
                              seen, results["full"])
         if mixed:
-            verify_mixed(output, log, alignment, last, scene, seen)
+            end = verify_mixed(output, log, alignment, last, scene, seen)
+            if dynamic:
+                aligned = verify_dynamic(output, log, alignment, end, seen)
         else:
             print("Earlier capture: no mixed-section execution evidence")
     else:
@@ -614,11 +860,29 @@ def verify(output, *, require_markers=False, require_mixed=False):
             check(len(old[2]) == len(current[2]), "unequal negative control")
             reject(lambda: match_capture(old, *current[:2]), "foreign submission")
             match_capture(current, *current[:2])
+    return aligned
 
 
 def match_capture(actual, frame, source):
     check(actual[0] == frame, "foreign submission")
     check(actual[1] == source and len(actual[2]) == source.size, "source or size")
+
+
+def compare_backends(first, second):
+    left, right = (verify(out, require_dynamic=True) for out in (first, second))
+    x, y = map(run_identity, (first, second))
+    check(first.name != second.name and x["backend"] != y["backend"] and x["adapter"] == y["adapter"] and
+          x["luid"] and x["luid"] == y["luid"] and run_log(first)[0] != run_log(second)[0],
+          "expected independent backends on the same adapter")
+    common = lambda info: {k: v for k, v in info["hashes"].items() if not k.startswith("D3D12/")}
+    check(common(x) == common(y), "different executable or programs")
+    check(left and left.keys() == right.keys(), "dynamic frame coverage")
+    for key, (hits, members, color) in left.items():
+        other_hits, other_members, other_color = right[key]
+        compare_runs(hits, other_hits)
+        compare_group_members(members, other_members)
+        check(color == other_color, f"dynamic cross-backend color {key}")
+    print("Matched dual-backend dynamic frames", len(left))
 
 
 def main():
@@ -629,32 +893,58 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--require-markers", action="store_true", help="reject earlier captures")
     parser.add_argument("--require-mixed", action="store_true", help="require both mixed sequences")
+    parser.add_argument("--require-dynamic", action="store_true", help="require both dynamic sequences")
+    parser.add_argument("--compare", type=Path, help="verify two dynamic captures on different backends")
+    parser.add_argument("--backend", choices=("vulkan", "d3d12"))
+    parser.add_argument("--luid", help="Windows adapter LUID in RHI byte order")
+    parser.add_argument("--uuid", help="Vulkan device UUID")
     args = parser.parse_args()
     controls()
     if args.mode == "verify":
-        verify(args.path, require_markers=args.require_markers, require_mixed=args.require_mixed)
+        if args.compare:
+            compare_backends(args.path, args.compare)
+        else:
+            verify(args.path, require_markers=args.require_markers, require_mixed=args.require_mixed,
+                   require_dynamic=args.require_dynamic)
+        if args.backend or args.luid or args.adapter or args.uuid:
+            inputs = run_identity(args.path)
+            for key in ("backend", "luid", "adapter", "uuid"):
+                check(not getattr(args, key) or inputs[key] == getattr(args, key), "unexpected " + key)
         return
-    exe, programs, probes, hashes = preflight(args.path)
+    check(not args.compare, "comparison requires verify")
+    backend = args.backend or "vulkan"
+    exe, programs, probes, hashes = deployment(args.path, backend)
     print(json.dumps(hashes, indent=2), flush=True)
     if args.mode == "check":
         return
     check(args.adapter and args.output and not args.output.exists(), "exact adapter and fresh output required")
+    if backend == "d3d12":
+        check(not args.uuid and args.luid and re.fullmatch("[0-9a-f]{16}", args.luid), "D3D12 requires exact LUID")
     subprocess.run([exe, "scripted", programs, probes], check=True)
-    env = dict(os.environ, VK_LOADER_LAYERS_ENABLE="VK_LAYER_KHRONOS_validation",
-               VK_KHRONOS_VALIDATION_VALIDATE_SYNC="true",
-               VK_KHRONOS_VALIDATION_REPORT_FLAGS="info,warn,perf,error",
-               VK_KHRONOS_VALIDATION_DEBUG_ACTION="VK_DBG_LAYER_ACTION_LOG_MSG")
+    if backend == "d3d12":
+        env = dict(os.environ, ORIGO_D3D12_DEBUG_LAYER="1")
+    else:
+        env = dict(os.environ, VK_LOADER_LAYERS_ENABLE="VK_LAYER_KHRONOS_validation",
+                   VK_KHRONOS_VALIDATION_VALIDATE_SYNC="true",
+                   VK_KHRONOS_VALIDATION_REPORT_FLAGS="info,warn,perf,error",
+                   VK_KHRONOS_VALIDATION_DEBUG_ACTION="VK_DBG_LAYER_ACTION_LOG_MSG")
 
     def confirm(phase, log):
-        device_log(log, args.adapter)
-        check(preflight(args.path)[3] == hashes, "program drift")
+        device_log(log, args.adapter, backend=backend, luid=args.luid, complete=False)
+        actual_device(log, inputs, exe)
+        check(deployment(args.path, backend)[3] == hashes, "program drift")
         if phase == "probes":
             probes_ok(args.output)
 
-    run_checked([exe, "vulkan", programs, probes, args.output, args.adapter], env,
-                args.output.with_name(args.output.name + ".validation.log"), confirm)
-    check(preflight(args.path)[3] == hashes, "program drift")
-    verify(args.output, require_mixed=True)
+    inputs = dict(backend=backend, adapter=args.adapter, luid=args.luid, uuid=args.uuid, hashes=hashes,
+                  run=args.output.name, windows=os.name == "nt")
+    command = [exe, backend, programs, probes, args.output, args.adapter]
+    if args.luid:
+        command.append(args.luid)
+    run_checked(command, env,
+                args.output.with_name(args.output.name + ".validation.log"), confirm, inputs=inputs)
+    check(deployment(args.path, backend)[3] == hashes, "program drift")
+    verify(args.output, require_dynamic=True)
 
 
 if __name__ == "__main__":

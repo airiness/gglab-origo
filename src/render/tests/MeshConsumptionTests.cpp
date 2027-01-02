@@ -3,6 +3,7 @@
 #include "SceneShaderFixture.h"
 #include "consumer/GeometryFixture.h"
 
+#include <origo/rhi/AdapterSelection.h>
 #include <origo/rhi/Instance.h>
 
 #include <algorithm>
@@ -280,8 +281,63 @@ namespace origo::render::test::mesh
                 "Missing validation confirmation from mesh_evidence.py");
     }
 
+    std::optional<rhi::AdapterCandidate> ExactAdapter(std::vector<rhi::AdapterCandidate> adapters,
+                                                      std::string_view name, std::string_view luid)
+    {
+        if (luid.empty())
+        {
+            // Legacy Vulkan invocations can select by unique name.
+            const auto match = [&](const auto& entry) { return entry.adapter.name == name; };
+            if (std::ranges::count_if(adapters, match) != 1)
+            {
+                return {};
+            }
+            return std::move(*std::ranges::find_if(adapters, match));
+        }
+        // SelectAdapters rejects duplicate LUIDs even when one candidate is unusable.
+        const auto id = rhi::ParseAdapterRequest("luid:" + std::string(luid));
+        if (!id || std::get<rhi::AdapterLuid>(*id) == rhi::AdapterLuid{})
+        {
+            return {};
+        }
+        auto selection = rhi::SelectAdapters(std::move(adapters), id);
+        if (selection.attempts.size() != 1)
+        {
+            return {};
+        }
+        auto& selected = selection.candidates[selection.attempts.front()];
+        if (selected.adapter.name != name)
+        {
+            return {};
+        }
+        return std::move(selected);
+    }
+
+    void CheckAdapterIdentity()
+    {
+        rhi::AdapterCandidate first;
+        first.adapter.name = "sample";
+        first.adapter.deviceLuid = rhi::AdapterLuid{1};
+        auto second = first;
+        second.adapter.deviceLuid = rhi::AdapterLuid{2};
+        const auto key = rhi::FormatAdapterLuid(*second.adapter.deviceLuid);
+        const auto chosen = ExactAdapter({first, second}, "sample", key);
+        Require(chosen && chosen->adapter.deviceLuid == second.adapter.deviceLuid &&
+                    !ExactAdapter({first, second}, "sample", "") &&
+                    !ExactAdapter({first}, "sample", key) &&
+                    !ExactAdapter({second}, "wrong", key) &&
+                    !ExactAdapter({second, second}, "sample", key),
+                "Adapter identity matching failed");
+        first.adapter.deviceLuid.reset();
+        Require(!ExactAdapter({first}, "sample", key), "Missing LUID accepted");
+        first.adapter.deviceLuid = second.adapter.deviceLuid;
+        first.adapter.name = "other";
+        first.rejectionReasons.emplace_back("unavailable");
+        Require(!ExactAdapter({first, second}, "sample", key), "Duplicate LUID accepted");
+    }
+
     void Run(const fs::path& programs, const fs::path& probes, const fs::path& output,
-             std::string_view name)
+             std::string_view name, rhi::BackendKind backend, std::string_view luid)
     {
         SceneShaderFixture fixture(programs);
         const auto shaders =
@@ -289,6 +345,7 @@ namespace origo::render::test::mesh
         if (name.empty())
         {
             Require(output.empty() || fs::create_directory(output), "Use a new script directory");
+            CheckAdapterIdentity();
             CheckMixedBudget(shaders);
             rhi::test::TestDevice script(kHeap, false, 64 * 1024, kLimits);
             auto& device = script.GetDevice();
@@ -301,36 +358,68 @@ namespace origo::render::test::mesh
             RunEvidence(device, shaders, probes, output.empty() ? output : output / "markers",
                         &script, marker.GetHandle());
             RunMixed(device, shaders, probes, output, &script, marker.GetHandle());
+            RunDynamic(device, shaders, probes, output, &script, marker.GetHandle());
             Require(!script.HasBackendViolations(), "Scripted device lifetime violation");
             return;
         }
         Require(fs::create_directory(output), "Use a new output directory");
-        auto instance = Take(rhi::Instance::Create({rhi::BackendKind::Vulkan}));
-        const auto list = Take(instance.EnumerateAdapters({.bindless = kHeap}));
-        const auto match = [&](const auto& entry) { return entry.adapter.name == name; };
-        Require(std::ranges::count_if(list, match) == 1, "Expected one exact adapter name");
-        const auto& selected = *std::ranges::find_if(list, match);
+        const bool vulkan = backend == rhi::BackendKind::Vulkan;
+        auto instance = Take(rhi::Instance::Create({backend}));
+        Require(instance.GetBackendKind() == backend, "Wrong backend");
+        if (!vulkan)
+        {
+            const auto& details = instance.GetBackendDetails();
+            const auto detailValue = [&](std::string_view key) -> const std::string&
+            {
+                const auto it = std::ranges::find(details, key, &rhi::BackendDetail::key);
+                Require(it != details.end(), "Missing D3D12 runtime detail");
+                return it->value;
+            };
+            const auto& requested = detailValue("requestedSdkVersion");
+            const auto& loaded = detailValue("sdkVersion");
+            Require(requested != "none" && requested == loaded, "D3D12 SDK version mismatch");
+            std::cout << "D3D12 sdk=" << requested << " loaded=" << loaded
+                      << " core=" << detailValue("corePath") << '\n';
+        }
+        const auto choice =
+            ExactAdapter(Take(instance.EnumerateAdapters({.bindless = kHeap})), name, luid);
+        Require(choice.has_value(), "Missing or ambiguous adapter identity");
+        const auto& selected = *choice;
+        if (!luid.empty())
+        {
+            Require(selected.adapter.deviceLuid &&
+                        rhi::FormatAdapterLuid(*selected.adapter.deviceLuid) == luid,
+                    "Requested adapter LUID mismatch");
+            std::cout << "selected luid=" << luid << '\n';
+        }
         Require(selected.rejectionReasons.empty() && selected.meshShader &&
                     !detail::CheckMeshShader(*selected.meshShader),
                 "Adapter lacks requested Mesh limits");
         auto device = Take(instance.CreateDevice(selected.id, {.bindless = kHeap}));
         const auto& adapter = device.GetAdapterInfo();
         const auto info = device.GetBindlessInfo().value();
-        Require(adapter.name == name && adapter.deviceUuid &&
+        Require(adapter.name == name &&
+                    (vulkan ? adapter.deviceUuid.has_value() : adapter.deviceLuid.has_value()) &&
                     adapter.deviceUuid == selected.adapter.deviceUuid &&
                     adapter.deviceLuid == selected.adapter.deviceLuid && info.meshShader &&
                     !detail::CheckMeshShader(*info.meshShader) &&
-                    info.strategy == rhi::BindlessStrategy::VulkanMutableV1,
+                    info.strategy == (vulkan ? rhi::BindlessStrategy::VulkanMutableV1
+                                             : rhi::BindlessStrategy::D3d12DirectV1),
                 "Wrong device, strategy or enabled limits");
-        std::cout << adapter.name << " uuid=" << rhi::FormatAdapterUuid(*adapter.deviceUuid)
-                  << '\n';
+        std::cout << (vulkan ? "" : "D3D12 adapter=") << adapter.name;
+        if (vulkan)
+        {
+            std::cout << " uuid=" << rhi::FormatAdapterUuid(*adapter.deviceUuid);
+        }
+        std::cout << '\n';
         if (adapter.deviceLuid)
         {
             std::cout << "luid=" << rhi::FormatAdapterLuid(*adapter.deviceLuid) << '\n';
         }
         const auto& m = *info.meshShader;
-        std::cout << std::format("VulkanMutableV1 resources={} samplers={} storageBytes={} "
+        std::cout << std::format("{} resources={} samplers={} storageBytes={} "
                                  "storageAlignment={} constantsBytes={} constantAlignment={}\n",
+                                 vulkan ? "VulkanMutableV1" : "D3d12DirectV1",
                                  info.resourceCapacity, info.samplerCapacity,
                                  info.maxStorageRangeBytes, info.storageOffsetAlignmentBytes,
                                  info.maxConstantRangeBytes, info.constantOffsetAlignmentBytes);
@@ -355,6 +444,7 @@ namespace origo::render::test::mesh
         CheckSession(device, shaders, nullptr);
         RunEvidence(device, shaders, probes, output / "markers", nullptr, marker.GetHandle());
         RunMixed(device, shaders, probes, output, nullptr, marker.GetHandle());
+        RunDynamic(device, shaders, probes, output, nullptr, marker.GetHandle());
     }
 }
 
@@ -362,12 +452,17 @@ int main(int argc, char** argv)
 try
 {
     std::cout << std::unitbuf;
-    const bool gpu = argc == 6 && std::string_view(argv[1]) == "vulkan" && *argv[5];
+    const bool d3d = argc == 7 && std::string_view(argv[1]) == "d3d12";
+    const bool vulkan = (argc == 6 || argc == 7) && std::string_view(argv[1]) == "vulkan";
+    const bool gpu = (d3d || vulkan) && *argv[5] && (argc == 6 || *argv[6]);
     origo::core::Require(
         gpu || ((argc == 4 || (argc == 5 && *argv[4])) && std::string_view(argv[1]) == "scripted"),
-        "Expected scripted <programs> <probes> [graphs] or vulkan <programs> <probes> <output> "
-        "<adapter>");
-    origo::render::test::mesh::Run(argv[2], argv[3], argc >= 5 ? argv[4] : "", gpu ? argv[5] : "");
+        "Expected scripted <programs> <probes> [graphs] or vulkan|d3d12 <programs> <probes> "
+        "<output> <adapter> <luid required for d3d12>");
+    origo::render::test::mesh::Run(argv[2], argv[3], argc >= 5 ? argv[4] : "", gpu ? argv[5] : "",
+                                   d3d ? origo::rhi::BackendKind::D3D12
+                                       : origo::rhi::BackendKind::Vulkan,
+                                   argc == 7 ? argv[6] : "");
     return 0;
 }
 catch (const std::exception& error)

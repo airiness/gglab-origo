@@ -187,10 +187,23 @@ def reference(scene, passing, capacity, *, colors=(RED, GREEN)):
 
 
 def mixed_reference(instance, geometry, paints, *, capacity, passing=True, mapping_base=0):
-    """Predict the mixed grid from the creation plan, without consulting any GPU table."""
-    check(capacity >= 0 and mapping_base >= 0, "mixed dimensions")
+    """The original mixed grid has no edits or horizontal camera motion."""
+    return dynamic_reference(instance, geometry, paints, capacity=capacity, passing=passing,
+                             mapping_base=mapping_base)
+
+
+def dynamic_reference(instance, geometry, paints, *, capacity, passing, swapped=False, shift_x=0,
+                      override=False, colors=(RED, GREEN), mapping_base=0):
+    """Predict the ordered work prefix and its pixels from the frozen creation and edit plan.
+
+    Capacity counts sections. shift_x is signed in pixels, positive to the right. Passing
+    includes conservative work even when the projection misses the entire viewport.
+    """
+    check(capacity >= 0 and mapping_base >= 0 and type(shift_x) is int, "mixed dimensions")
     check(len(paints) == 2 and paints[0] != paints[1], "mixed paints")
-    sections = ((0, 1, 0), (1, 33, 1), (34, 2, 0))
+    check(len(colors) == 2 and all(type(c) is bytes and len(c) == 4 for c in colors),
+          "expected two RGBA8 materials")
+    sections = ((0, 1, 0), (1, 33, 0 if override else 1), (34, 2, 0))
     retained = sections[:capacity] if passing else ()
     prefix = tuple(Binding(instance, geometry, i, mapping_base + i, paints[paint], first, count)
                    for i, (first, count, paint) in enumerate(retained))
@@ -198,13 +211,15 @@ def mixed_reference(instance, geometry, paints, *, capacity, passing=True, mappi
     # The three vertices in each 8px cell are (0,0), (0,6), (5,0). Test pixel centers
     # with doubled integers. The minimum distance to the diagonal is 0.5 / sqrt(61).
     for binding in prefix:
-        rgba = (RED, GREEN)[sections[binding.section][2]]
+        rgba = colors[sections[binding.section][2]][:3] + b"\xff"
         for triangle in range(binding.first, binding.first + binding.count):
-            row, column = divmod(triangle, 6)
-            left, top = 8 + 8 * column, 8 + 8 * row
+            # Exchanging index triplets moves the cells, not the standard triangle IDs.
+            cell = 34 - triangle if swapped and triangle in (0, 34) else triangle
+            row, column = divmod(cell, 6)
+            left, top = 8 + 8 * column + shift_x, 8 + 8 * row
             for y in range(6):
                 for x in range(5):
-                    if 6 * (2 * x + 1) + 5 * (2 * y + 1) < 2 * 5 * 6:
+                    if 0 <= left + x < SIZE and 6 * (2 * x + 1) + 5 * (2 * y + 1) < 2 * 5 * 6:
                         index = (top + y) * SIZE + left + x
                         pixels[index] = ((Hit(binding, triangle), rgba),)
     return {prefix: tuple(pixels)}
@@ -430,7 +445,7 @@ def version_keys(scene, cube_version=1, base_revision=1):
                          scene.paints[1]: ("override", 1)})
 
 
-def grid_storage():
+def grid_storage(*, second=False):
     # Unproject the submitted vertex recipe at depth 2. Each triangle has its own vertices.
     vertices = bytearray()
     for y in range(8, 56, 8):
@@ -439,20 +454,56 @@ def grid_storage():
                 vertices.extend(struct.pack("<3f", (u - 32) / 16, (32 - v) / 16, 0))
     indices = struct.pack("<108I", *range(108))
     ranges = struct.pack("<6I", 0, 1, 1, 33, 34, 2)
-    block = vertices + indices + ranges
-    block += bytes(-len(block) % 16)
-    directory = struct.pack("<8I", 4, 32, len(block), 1, 0, len(vertices), 0,
-                            len(vertices) + len(indices))
-    return directory + block
+    streams = [indices]
+    if second:
+        # Create another live slot of the same generation by exchanging two index triplets.
+        corners = list(range(108))
+        corners[:3], corners[102:105] = corners[102:105], corners[:3]
+        streams.append(struct.pack("<108I", *corners))
+    directory, blocks = bytearray(), bytearray()
+    for stream in streams:
+        block = vertices + stream + ranges
+        block += bytes(-len(block) % 16)
+        base = 32 * len(streams) + len(blocks)
+        directory.extend(struct.pack("<8I", 4, base, len(block), 1, 0, len(vertices), 0,
+                                     len(vertices) + len(indices)))
+        blocks.extend(block)
+    return bytes(directory + blocks)
+
+
+def grid_origins(storage, slot):
+    """Validate all three corners before using fixed scanline widths, even for clipped sections."""
+    _, base, _, _, positions, indices, _, _ = struct.unpack_from("<8I", storage, 32 * slot)
+    origins = []
+    exchanged = {0: 34, 34: 0} if slot else {}
+    for triangle in range(36):
+        corners = struct.unpack_from("<3I", storage, base + indices + triangle * 12)
+        first = 3 * exchanged.get(triangle, triangle)
+        check(corners == (first, first + 1, first + 2), "grid index triplet")
+        points = []
+        for vertex in corners:
+            x, y, z = struct.unpack_from("<3f", storage, base + positions + vertex * 12)
+            check(z == 0, "grid depth")
+            points.append(((1 + x / 2) * SIZE / 2, (1 - y / 2) * SIZE / 2))
+        left, top = points[0]
+        check(left.is_integer() and top.is_integer() and
+              points[1:] == [(left, top + 6), (left + 5, top)], "grid triangle shape")
+        origins.append((int(left), int(top)))
+    return origins
 
 
 class MixedTrial:
     """CPU wire samples. Generate pixels by scanline, independent of mixed_reference."""
 
-    def __init__(self, capacity=3, *, order=(0, 1, 2), passing=True, enabled=True, frame=FRAME):
+    def __init__(self, capacity=3, *, order=(0, 1, 2), passing=True, enabled=True, frame=FRAME,
+                 swapped=False, override=False, palette=(RED, GREEN), shift_x=0, shear=0):
         self.frame = frame
         self.capacity = capacity
         self.passing = passing and enabled
+        self.swapped = swapped
+        self.override = override
+        self.palette = palette
+        self.shift_x = shift_x
         self.group_capacity = 5 if capacity and enabled else 0
         self.requested = 3 if self.passing else 0
         retained = min(capacity, self.requested)
@@ -463,15 +514,23 @@ class MixedTrial:
         image = bytearray(b"\xff" * SIZE * SIZE * 4)
         colors = bytearray(BLUE * SIZE * SIZE)
         if self.group_capacity:
-            matrix = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0 if passing else 7, 0, 0, 1)
-            self.files["instances.bin"] = struct.pack("<4I16f4I", 7, 0, 4, 1, *matrix, 2, 0, 0, 0)
+            x = 0 if passing or shift_x else 7
+            matrix = (1, 0, 0, 0, 0, 1, 0, 0, shear, 0, 1, 0, x, 0, 0, 1)
+            self.files["instances.bin"] = struct.pack("<4I16f4I", 7, int(swapped), 4, 1,
+                                                      *matrix, 2, 0, 0, 0)
             self.files["geometries.bin"] = struct.pack("<4I8f", 4, 108, 36, 3,
                                                         -1.5, -1.375, 0, 0, 1.3125, 1.5, 0, 0)
-            self.files["geometryData.bin"] = grid_storage()
-            self.files["materialMaps.bin"] = bytes(32) + rows([
-                (0, 3, 0, 0), (1, 9, 0, 0), (0, 3, 0, 0)])
-            self.files["materials.bin"] = (struct.pack("<I12x4f", 3, 1, 0, 0, 1)
-                                           + struct.pack("<I12x4f", 9, 0, 1, 0, 1))
+            if swapped:
+                self.files["geometries.bin"] *= 2
+            storage = grid_storage(second=swapped)
+            self.files["geometryData.bin"] = storage
+            origins = grid_origins(storage, int(swapped))
+            mapping = (0, 0 if override else 1, 0)
+            self.files["materialMaps.bin"] = bytes(32) + rows(
+                (slot, (3, 9)[slot], 0, 0) for slot in mapping)
+            self.files["materials.bin"] = b"".join(
+                struct.pack("<I12x4f", generation, *(value / 255 for value in color))
+                for generation, color in zip((3, 9), palette))
             # Independent known expansion. Only whole sections may move.
             blocks = (((0, 0, 1, 0),),
                       ((1, 0, 16, 0), (1, 16, 16, 0), (1, 32, 1, 0)),
@@ -489,36 +548,150 @@ class MixedTrial:
                                  *items[owner], q, low, high)
                 for j in range(count):
                     triangle = (0, 1, 34)[owner] + offset + j
-                    row, column = divmod(triangle, 6)
+                    left, top = origins[triangle]
+                    left += shift_x
+                    rgba = palette[mapping[owner]][:3] + b"\xff"
                     for y, width in enumerate((5, 4, 3, 2, 1)):
-                        start = ((8 + 8 * row + y) * SIZE + 8 + 8 * column) * 4
+                        width = min(left + width, SIZE) - max(left, 0)
+                        if width <= 0:
+                            continue
+                        start = ((top + y) * SIZE + max(left, 0)) * 4
                         image[start:start + width * 4] = WORD.pack((g << 7) | j) * width
-                        colors[start:start + width * 4] = (RED, GREEN, RED)[owner] * width
+                        colors[start:start + width * 4] = rgba * width
             self.files["markers.rgba"] = bytes(markers)
         self.files["visibility.rgba"] = bytes(image)
         self.files["color.rgba"] = bytes(colors)
         self.sources = {name: Source(i, 1, 0, len(raw))
                         for i, (name, raw) in enumerate(self.files.items())}
 
-    def verify(self, *, markers=False, changes=None):
+    def verify(self, *, markers=False, changes=None, accent_key="green"):
         def read(name):
             return self.frame, self.sources[name], (changes or {}).get(name, self.files[name])
 
-        instance, geometry = Handle(0, 7), Handle(0, 4)
+        instance, geometry = Handle(0, 7), Handle(int(self.swapped), 4)
         paints = (Handle(0, 3), Handle(1, 9))
-        keys = CreationKeys({instance: "grid"}, {geometry: ("triangles", 1)},
-                            dict(zip(paints, ("red", "green"))))
-        references = mixed_reference(instance, geometry, paints, capacity=self.capacity,
-                                     passing=self.passing, mapping_base=2)
+        keys = CreationKeys({instance: "grid"}, {geometry: "G1" if self.swapped else "G0"},
+                            dict(zip(paints, ("red", accent_key))))
+        references = dynamic_reference(
+            instance, geometry, paints, capacity=self.capacity, passing=self.passing,
+            mapping_base=2, swapped=self.swapped, override=self.override, colors=self.palette,
+            shift_x=self.shift_x)
         options = dict(capacity=self.capacity, requested=self.requested,
                        group_capacity=self.group_capacity, references=references, keys=keys,
-                       material_colors=dict(zip(paints, (RED, GREEN))))
+                       material_colors=dict(zip(paints, self.palette)))
         if markers:
             return verify_group_markers(self.frame, self.sources, read, **options)
         return verify_visibility(self.frame, self.sources, read, extent=(SIZE, SIZE), **options)
 
 
 class VisibilityTests(unittest.TestCase):
+    def test_grid_corners(self):
+        storage = grid_storage(second=True)
+        _, base, _, _, positions, indices, _, _ = struct.unpack_from("<8I", storage, 32)
+        partial = bytearray(storage)
+        struct.pack_into("<3I", partial, base + indices, 102, 1, 2)
+        struct.pack_into("<3I", partial, base + indices + 34 * 12, 0, 103, 104)
+        with self.assertRaisesRegex(ValueError, "grid index triplet"):
+            grid_origins(partial, 1)
+        distorted = bytearray(storage)
+        struct.pack_into("<f", distorted, base + positions + 104 * 12, 0)
+        with self.assertRaisesRegex(ValueError, "grid triangle shape"):
+            grid_origins(distorted, 1)
+        restored = grid_origins(storage, 1)
+        self.assertEqual((restored[0], restored[34]), ((40, 48), (8, 8)))
+
+    def test_dynamic_rebinding(self):
+        base = MixedTrial()
+        swapped = MixedTrial(swapped=True)
+        original, changed = base.verify(), swapped.verify()
+        self.assertEqual(base.files["color.rgba"], swapped.files["color.rgba"])
+        self.assertEqual(sum(original[p][2:] != h[2:] for p, h in changed.items() if h), 30)
+        for xy, before, after in (((8, 8), 0, 34), ((40, 48), 34, 0)):
+            self.assertEqual(original[xy][3], before)
+            self.assertEqual(changed[xy][3], after)
+        with self.assertRaisesRegex(ValueError, "cross-Run identity"):
+            compare_runs(original, changed)
+        with self.assertRaisesRegex(ValueError, "cross-Run group membership"):
+            compare_group_members(base.verify(markers=True), swapped.verify(markers=True))
+        # Holding the old slot is wrong even if both generations and all colors agree.
+        for name, reason in (("instances.bin", "scene binding"), ("visibility.rgba", "identity")):
+            with self.assertRaisesRegex(ValueError, reason):
+                swapped.verify(changes={name: base.files[name]})
+        # The retained standard triangle 0 now occupies the bottom row. Standard
+        # triangle 34 has not been retained and cannot reveal the old top-left cell.
+        clipped = MixedTrial(2, swapped=True).verify()
+        self.assertIsNone(clipped[8, 8])
+        self.assertEqual(clipped[40, 48][3], 0)
+        compare_runs(changed, MixedTrial(swapped=True, order=(2, 1, 0)).verify())
+        compare_runs(original, base.verify())
+
+    def test_dynamic_materials(self):
+        cyan = bytes((0, 255, 255, 255))
+        base = MixedTrial(swapped=True)
+        override = MixedTrial(swapped=True, override=True)
+        edit = MixedTrial(swapped=True, palette=(RED, cyan))
+        before = base.verify()
+        self.assertEqual(before[32, 48][-1], "green")
+        self.assertEqual(override.verify()[32, 48][-1], "red")
+        self.assertEqual(base.files["materials.bin"], override.files["materials.bin"])
+        self.assertEqual(base.files["materialMaps.bin"], edit.files["materialMaps.bin"])
+        pixels = struct.iter_unpack("<4s", edit.files["color.rgba"])
+        self.assertEqual(sum(rgba == cyan for rgba, in pixels), 495)
+        for trial, name, reason in ((override, "materialMaps.bin", "scene binding"),
+                                    (edit, "materials.bin", "material base color"),
+                                    (edit, "color.rgba", "color")):
+            with self.assertRaisesRegex(ValueError, reason):
+                trial.verify(changes={name: base.files[name]})
+        # A same-slot color edit changes the image but preserves the surface identities.
+        compare_runs(before, edit.verify())
+        compare_runs(before, base.verify())
+        # Content versions from the edit log remain distinct even after RGB recovery.
+        initial = base.verify(accent_key=("accent", 1))
+        for trial, revision in ((edit, 2), (base, 3)):
+            with self.assertRaisesRegex(ValueError, "cross-Run identity"):
+                compare_runs(initial, trial.verify(accent_key=("accent", revision)))
+
+    def test_dynamic_view(self):
+        # The grid lies at z=0. View translation is applied before projection with w=2.
+        base = MixedTrial()
+        shift = int(0.25 * SIZE / 4)
+        moved = MixedTrial(shift_x=shift)
+        hits = moved.verify()
+        self.assertIsNone(hits[8, 8])
+        self.assertEqual(hits[12, 8], base.verify()[8, 8])
+        self.assertEqual(hits[36, 48][3], 33)
+        for stale in (base, MixedTrial(shift_x=-shift)):
+            with self.assertRaisesRegex(ValueError, "identity"):
+                moved.verify(changes={"visibility.rgba": stale.files["visibility.rgba"]})
+        # Negative X crops the left edge instead of wrapping into the previous row.
+        cropped = MixedTrial(shift_x=-10).verify()
+        self.assertEqual(cropped[0, 8][3], 0)
+        self.assertIsNone(cropped[63, 7])
+        compare_runs(base.verify(), MixedTrial(order=(1, 2, 0)).verify())
+
+    def test_dynamic_fallback(self):
+        # For this affine shear the inverse uses the opposite coefficient. All grid
+        # vertices have z=0, so it cannot change any mathematical plane distance.
+        shear = fp32(2.0 ** -100)
+        self.assertTrue(0 < shear < 2.0 ** -96)
+        for view_x, right in ((0, 3.5), (0.25, 3.25), (8, -4.5)):
+            maxima = tuple(map(max, zip(*(
+                (2 + x + view_x, 2 - y, 2 - x - view_x, 2 + y, 2 - 0.1)
+                for x in (-1.5, 1.3125) for y in (-1.375, 1.5)))))
+            self.assertEqual(maxima, (3.3125 + view_x, 3.375, right, 3.5, 1.9))
+        shift = 8 * SIZE // 4
+        culled = MixedTrial(shift_x=shift, passing=False)
+        fallback = MixedTrial(shift_x=shift, shear=shear)
+        self.assertEqual(FLOAT.unpack_from(fallback.files["instances.bin"], 16 + 8 * 4)[0], shear)
+        self.assertEqual(fallback.files["color.rgba"], BLUE * SIZE ** 2)
+        compare_runs(culled.verify(), fallback.verify())
+        self.assertEqual(culled.verify(markers=True), ())
+        members = fallback.verify(markers=True)
+        self.assertEqual(len(members), 5)
+        with self.assertRaisesRegex(ValueError, "bucket"):
+            fallback.verify(changes={"bucket.bin": culled.files["bucket.bin"]})
+        compare_group_members(members, fallback.verify(markers=True))
+
     def test_mixed_sequence(self):
         original = MixedTrial().verify()
         for i, (capacity, q, triangles) in enumerate(((3, 5, 36), (2, 4, 34), (1, 1, 1),
