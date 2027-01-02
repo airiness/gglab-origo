@@ -45,6 +45,7 @@ namespace origo::hub
         bool diagnostics = false;
         WorkMode work = WorkMode::None;
         std::optional<uint32_t> workCapacity;
+        bool mesh = false;
 
         bool operator==(const Request&) const = default;
     };
@@ -52,6 +53,7 @@ namespace origo::hub
     [[nodiscard]] bool IsConsole(Choice choice);
     [[nodiscard]] const char* ApplicationName(Choice choice);
     [[nodiscard]] bool IsShot(Choice choice);
+    [[nodiscard]] bool UsesCourtyard(Choice choice);
     [[nodiscard]] const char* Title(Choice choice);
     [[nodiscard]] const char* BackendName(rhi::BackendKind backend);
     [[nodiscard]] bool Available(rhi::BackendKind backend);

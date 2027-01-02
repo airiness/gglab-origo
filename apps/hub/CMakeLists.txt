@@ -53,7 +53,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_console.py" "$<TARGET_FILE:origo-hub>")
     set_tests_properties(origo-hub-console PROPERTIES LABELS "extended;hub" TIMEOUT 40)
     add_executable(origo-hub-dispatch-tests tests/DispatchTests.cpp Dispatch.cpp Dispatch.h
-        tests/run_handoff.py tests/run_profile_handoff.py tests/run_console.py tests/check_console.py)
+        tests/run_handoff.py tests/run_profile_handoff.py tests/run_console.py tests/check_console.py
+        tests/check_mesh_handoff.py)
     target_link_libraries(origo-hub-dispatch-tests PRIVATE origo-hub-launch)
     origo_set_msvc_options(origo-hub-dispatch-tests)
     set_property(TARGET origo-hub-dispatch-tests PROPERTY FOLDER "Tests/Hub")

@@ -3,6 +3,8 @@
 #include <origo/viewer/OrbitCamera.h>
 #include "../ViewerWork.h"
 #include "../SceneShaders.h"
+#include "../SceneSelection.h"
+#include "../ViewerAdapters.h"
 #include "../ViewerDiagnostics.h"
 #include "../ViewerError.h"
 #include <origo/viewer/ViewerScene.h>
@@ -3357,6 +3359,54 @@ namespace origo::viewer
 #endif
     }
 
+    void RecordCourtyard(const std::filesystem::path& directory, const SceneSelection& selection)
+    {
+        constexpr rhi::MeshShaderLimits limits{
+            {128, 128, 128}, 128, 256, 256, 32768, 16384, {65535, 65535, 65535}, 1u << 22};
+        const bool mesh = selection.mesh.has_value();
+        const auto shaders = SceneShaders::Load(directory, true, {}, mesh);
+        rhi::test::TestDevice gpu(ViewerBindings(mesh), true, kViewerGeometryStorageBytes, limits);
+        auto& device = gpu.GetDevice();
+        auto chain = gpu.MakeSwapchain(kCourtyardShotExtent);
+        constexpr auto shot = CourtyardShot::Overview;
+        auto scene = ViewerScene::CreateCourtyardForShot(shot);
+        auto session = Take(render::SceneSession::Create(
+            device, scene.GetScene(), shaders.GetArtifacts(), kViewerGeometryStorageBytes));
+        WindowOutput output(device, chain,
+                            [](const auto& result) { ReportWindowOutput(result, true); });
+        auto request =
+            selection.MakeRequest(scene, OrbitCamera::ForCourtyardShot(shot), kCourtyardShotExtent);
+        request.includeGraphDiagnostics = true;
+        for (const bool skip : {false, true, false})
+        {
+            auto frame = Take(session->SubmitView(request));
+            CheckSceneProducer(request, frame);
+            ReportPublication(scene, frame, request.view, shot, false);
+            const auto receipt = frame.publication;
+            const auto revision = frame.color.GetContentRevision();
+            if (skip)
+            {
+                gpu.SkipNextAcquire(rhi::AcquireStatus::NotReady);
+            }
+            output.Render(*session, std::move(frame), true);
+            if (skip)
+            {
+                core::Require(output.GetSceneSequenceWithoutOutput() == receipt.sequence,
+                              "Missing skipped acquisition");
+                Emit(DescribeSkippedOutput(receipt, revision, rhi::AcquireStatus::NotReady));
+                gpu.Complete(receipt.point);
+            }
+            else
+            {
+                CheckOutput(output, receipt, revision);
+                gpu.Complete(output.GetLastSubmission()->point);
+            }
+        }
+        core::Require(session->Close().canDestroy && !gpu.HasBackendViolations() &&
+                          gpu.GetReadbackIds().empty(),
+                      "Unobserved window failed to settle or read back work");
+    }
+
     void CheckOverlaySettlement(const render::SceneShaderArtifacts& shaders,
                                 const std::vector<std::byte>& imgui)
     {
@@ -4074,6 +4124,14 @@ try
         return 0;
     }
 #endif
+    if (argc == 3 && std::string_view(argv[1]) == "--record-courtyard")
+    {
+        using namespace origo;
+        viewer::RecordCourtyard(argv[2], {});
+        viewer::RecordCourtyard(argv[2], {false, render::SceneMeshRequest{}});
+        viewer::RecordCourtyard(argv[2], {false, render::SceneMeshRequest{true, 0}});
+        return 0;
+    }
     origo::core::Require(argc == 2, "expected the scene shader directory");
     if (std::string_view(argv[1]) == "--graph-commands")
     {

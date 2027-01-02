@@ -83,7 +83,7 @@ namespace origo::hub
                     "{}:{} / {}", favorite.work == WorkMode::Detailed ? "Detailed" : "Stats",
                     favorite.workCapacity ? std::to_string(*favorite.workCapacity) : "auto", mode);
             }
-            return mode;
+            return favorite.mesh ? "Mesh / " + mode : mode;
         }
 
         std::string FitStatus(const std::string& text, float width)
@@ -198,6 +198,7 @@ namespace origo::hub
         ChangeBackend(request.backend);
         m_Draft.choice = request.choice;
         m_Draft.adapter = request.adapter;
+        m_Draft.mesh = request.mesh;
         if (IsShot(request.choice))
         {
             m_Shot = request.choice;
@@ -225,6 +226,7 @@ namespace origo::hub
     Request HubUi::Current() const
     {
         auto request = m_Draft;
+        request.mesh &= UsesCourtyard(request.choice);
         if (request.choice == Choice::Courtyard && m_Paused)
         {
             request.animationTime = m_Seconds;
@@ -596,6 +598,12 @@ namespace origo::hub
             DrawTerminal(draw, art.x, art.y);
         }
         Label(x, 94, storm ? "GEOMETRY FOUNDRY" : console ? "CONSOLE" : "VIEWER", kGold);
+        if (UsesCourtyard(m_Draft.choice))
+        {
+            ImGui::SetCursorPos({x + kLabelWidth, 86});
+            ImGui::Checkbox("Mesh (unlit)", &m_Draft.mesh);
+            RecordControl("mesh");
+        }
         Label(x, 113,
               console                  ? "GPU adapters"
               : IsShot(m_Draft.choice) ? "Fixed shot"

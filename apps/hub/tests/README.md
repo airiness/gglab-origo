@@ -3,6 +3,36 @@
 Run the PowerShell examples from the repository root. See [Hub](../README.md) for normal
 use and [Running Origo checks](../../../TESTING.md) for build setup and acceptance.
 
+## Checking Mesh reentry
+
+Run `origo-hub-dispatch` and `origo-hub-frame` first. Both are CPU tests. The
+second uses scripted input to check Copy, unavailable settings and recovery.
+
+For a device run use a fresh deployment copy, a qualified adapter and validation.
+Start Hub with `--window-diagnostics --backend <backend> --adapter <id>`, saving
+combined stdout and stderr from launch through shutdown. Select the same
+backend and explicit adapter for Viewer. Use Overview with geometry work off.
+Close each Viewer after presentation and return to Hub between launches.
+
+1. Launch default Direct, then check **Mesh (unlit)** and launch again.
+2. While back in Hub, temporarily move only the copy of
+   `shaders/SceneShaders/ResolveVisibility.orsc` outside the deployment.
+   Retry Mesh and check the failure. Restore the file even if the check fails.
+3. Retry unchanged, then clear **Mesh (unlit)**, launch Direct and exit Hub.
+
+From the checkout, check the saved log offline with the original selector.
+
+~~~powershell
+python -B -E -S apps/hub/tests/check_mesh_handoff.py $log --backend $backend --adapter $id --strict-validation
+~~~
+
+The reader matches each request to its own launch, Viewer device, scene and
+output records, swapchain releases and exit result. Only the missing-program
+visit may fail. Sequence numbers and submission points can restart on reentry.
+Keep device qualification, process exit, exact deployed files and window
+ownership checks alongside the log. A standalone Viewer log cannot establish
+Hub handoff. See also the [Viewer checks](../../viewer/tests/README.md#fixed-view-consumption).
+
 ## Visual Studio workspaces
 
 Generate all three workspaces with the same preset. Run `.\open-vs.bat all`,

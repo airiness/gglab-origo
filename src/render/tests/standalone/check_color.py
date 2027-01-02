@@ -85,6 +85,7 @@ def check_receipts(directory, diagnostics, passes, mesh=False):
     scenes = records(lines, "scene")
     draws = records(lines, "mesh")
     visibility = records(lines, "visibility")
+    bounded = any("passCount" in trace for trace in visibility)
     count = len(passes)
     if len(draws) != count * mesh or len(visibility) != count * (mesh and diagnostics):
         raise ValueError("Unexpected Mesh selection or visibility receipt count")
@@ -126,6 +127,8 @@ def check_receipts(directory, diagnostics, passes, mesh=False):
                 selected, _ = version(scene["selected"])
                 producer, resolve = int(trace["producer"]), int(trace["resolve"])
                 final = int(scene["producer"])
+                if bounded and max(producer, resolve, final) >= int(trace.get("passCount", 0)):
+                    raise ValueError(f"Frame {i}: producer outside scene graph")
                 if (int(trace["sequence"]) != i or trace["target"] != trace["sampled"]
                         or trace["resolved"] != scene["geometry"]
                         or target in (resolved, selected) or (resolved != selected) != bool(enabled)

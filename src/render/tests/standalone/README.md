@@ -177,6 +177,11 @@ attachment through the sampled resolve and optional swap to the final export.
 The resolve uses one sampled view and one transient linear color. The swap
 adds one of each only on frame two. The output graph samples the leased final
 color in both runs. Compare all three images across diagnostics settings.
+Each new Mesh visibility record includes the actual scene graph pass count.
+In a copy, set the visibility producer, resolve or final pass to that count
+and require rejection. Keep related fields consistent, including `lastDraw`.
+The checker accepts older logs with no counts but cannot establish their
+upper bounds. A mixture of bounded and unbounded records is invalid.
 In separate output copies, substitute the unswapped second image, change the
 sampled visibility version, export the resolved input on frame two, or change
 the same background alpha byte in all images. Require rejection and verify

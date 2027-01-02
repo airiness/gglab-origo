@@ -29,14 +29,22 @@ the footer once cleanup succeeds. A failed shutdown or a thread quit ends the se
 - **App backend** and **Adapter** configure the target. The header shows Hub's own
   backend and GPU. **Auto** lets the target choose. If a saved LUID changes after a
   reboot, click **Refresh** and select the GPU again.
+- **Mesh (unlit)** explicitly selects the [Viewer Mesh path](../viewer/README.md)
+  for the courtyard or a fixed shot. Leave it unchecked for the default lit Direct
+  path. A failed Mesh launch returns to Hub with its selection intact. Restore the
+  missing program or choose a supported adapter before retrying.
 - **Geometry work** enables [Statistics or Detailed checks](../viewer/README.md#inspect-generated-geometry-work)
   for a Viewer launch. Choose automatic capacity or an explicit limit, including zero.
+  Hub uses the full courtyard capacity for Mesh. Select Auto or 25 when observing it.
 - **Copy Command** copies a standalone PowerShell command. **Add favorite** saves the
   current settings. Double-click a favorite to run it or select it to edit or remove it.
 
 Hub saves favorites and the last launch in `origo-hub.json` beside the executable.
 Press **Enter** to repeat that launch, even after a fresh **F5**. If Hub cannot read the file,
 it preserves it. Move it aside to start fresh. Window placement lasts for one session.
+Settings with a Mesh launch or favorite use version 2. Each courtyard entry then
+names its `sceneProducer` explicitly. Older versions of Hub will ignore that file.
+Direct-only setups continue to use version 1.
 
 ## Returning from a console task
 

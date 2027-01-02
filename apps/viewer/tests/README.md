@@ -38,7 +38,7 @@ For a Windows engine build with Viewer, its window, tests and the Vulkan shader 
 build `origo-viewer-window-tests`. Run the CPU checks using the [build variables](#build-and-run).
 
 ~~~powershell
-ctest @tests -R '^origo-viewer-(graph-commands|window-settlement)$' --no-tests=error
+ctest @tests -R '^origo-viewer-(graph-commands|window-settlement|scene-consumption)$' --no-tests=error
 ~~~
 
 `origo-viewer-graph-commands` compares recorded arguments in memory and checks the Viewer
@@ -62,6 +62,39 @@ unknown kinds and mismatched payloads. The direct courtyard recipe and the froze
 section proof cannot establish an indirect draw. With Capture enabled, the window
 settlement test checks that the latter reports failed command evidence and recovers
 on a valid direct record. These checks do not enable mesh rendering.
+
+### Fixed view consumption
+
+The CPU test `origo-viewer-scene-consumption` uses the deployed programs and a
+scripted device. It records Direct, full Mesh and zero-capacity Mesh through
+the window output path, including skipped acquisition and recovery. It also
+checks damaged copies. These records do not establish device support or pixels.
+
+For a qualified adapter, save combined stdout and stderr and the exit status
+of each independent Viewer run. Use `--backend <backend> --adapter <id>
+--courtyard-shot overview` plus either `--capture-offscreen <fresh.ppm>` or
+`--window-diagnostics`. Close the window after presentation. Keep validation
+enabled. Check each complete native log offline with the original selector.
+
+~~~powershell
+python -B -E -S apps/viewer/tests/scene_consumption.py $log --host offscreen --backend $backend --adapter $id --producer mesh --strict-validation
+~~~
+
+Use `--host window` for window logs. Choose `direct` for the default lit view,
+`direct-unlit` for `--directional-light off` and `mesh` for `--scene-producer mesh`.
+Match `--mesh-capacity 0` with reader option `--capacity 0`. Add `--statistics`
+when the run requested Statistics with matching capacity. Compare unlit
+outputs using frozen inputs and keep the default lit control separately.
+Record qualification, image checks, layer reports and exact programs as
+separate evidence. Use the [Hub reader](../../hub/tests/README.md#checking-mesh-reentry)
+for a process containing several Viewer visits.
+
+The reader checks the Mesh argument, visibility attachment, resolve sampling,
+export producer and composite import. A submitted command leaves GPU group
+and triangle counts unknown. A zero-capacity clear has no recorded draw.
+The reader reports graph-local producer indices alongside scene and output
+points. It does not replace the external application's linear color and
+lease checks or the packaged Direct comparison.
 
 The `origo-capture-compare-courtyard` test also checks the packaged offscreen reader
 and graph comparison together. To run just that case from a clean checkout, set
@@ -196,8 +229,9 @@ tests. Use `ORIGO_BUILD_VIEWER_WINDOW=OFF` and `ORIGO_RHI_WINDOW=NONE` for
 a build without a window system.
 
 Check each fresh installation against the selected build output. Expect
-`origo-viewer.exe`, the nine scene and four detailed programs named by
-`ORIGO_SCENE_PROGRAMS` and `ORIGO_DETAILED_PROGRAMS` under `shaders/SceneShaders/`,
+`origo-viewer.exe`, the nine scene, four detailed and five Mesh programs named by
+`ORIGO_SCENE_PROGRAMS`, `ORIGO_DETAILED_PROGRAMS` and `ORIGO_SCENE_MESH_PROGRAMS`
+under `shaders/SceneShaders/`,
 and `shaders/DevtoolsOverlay/ImGui.orsc` only with a window. D3D12 adds
 `D3D12/D3D12Core.dll` and the debug layer DLL when requested. Rebuilding
 `origo-viewer` restores missing launch copies before a new installation.

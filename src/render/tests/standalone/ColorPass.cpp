@@ -196,6 +196,7 @@ namespace standalone
                                   << visibility->version << " sampled=" << input.input.resource
                                   << "/" << input.input.version << " producer=" << *visibilityPass
                                   << " resolve=" << *geometryPass
+                                  << " passCount=" << graph.passes.size()
                                   << " resolved=" << geometry->resource << "/" << geometry->version
                                   << " range=color:0+1:0+1\n";
                     }

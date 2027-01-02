@@ -2,6 +2,7 @@
 
 #include <origo/core/Require.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -17,7 +18,8 @@ namespace origo::hub
         using Json = nlohmann::json;
         using core::Require;
         constexpr auto kFile = "origo-hub.json";
-        constexpr int kVersion = 1;
+        constexpr int kLegacy = 1;
+        constexpr int kWithProducer = 2;
         constexpr size_t kMaxBytes = 1024 * 1024;
 
         constexpr std::pair<Choice, const char*> kChoices[] = {
@@ -48,7 +50,7 @@ namespace origo::hub
             return request;
         }
 
-        Json Encode(const Request& request)
+        Json Encode(const Request& request, bool withProducer)
         {
             Json result{{"backend", BackendName(request.backend)},
                         {"adapter", EncodeAdapter(request.adapter)}};
@@ -67,6 +69,11 @@ namespace origo::hub
             {
                 result["diagnostics"] = true;
             }
+            Require(!request.mesh || UsesCourtyard(request.choice), "Invalid Mesh launch mode");
+            if (withProducer && UsesCourtyard(request.choice))
+            {
+                result["sceneProducer"] = request.mesh ? "mesh" : "direct";
+            }
             if (request.work != WorkMode::None)
             {
                 result["geometryWork"] =
@@ -79,7 +86,7 @@ namespace origo::hub
             return result;
         }
 
-        Request Decode(const Json& value)
+        Request Decode(const Json& value, bool withProducer)
         {
             const auto& mode = value.at("mode").get_ref<const std::string&>();
             const auto& backend = value.at("backend").get_ref<const std::string&>();
@@ -99,6 +106,14 @@ namespace origo::hub
             }
             Require(selected.has_value(), "Unknown launch mode");
             Request request{*selected, kind, adapter};
+            Require(value.contains("sceneProducer") == (withProducer && UsesCourtyard(*selected)),
+                    "Unexpected or missing scene producer");
+            if (value.contains("sceneProducer"))
+            {
+                const auto& producer = value.at("sceneProducer");
+                Require(producer == "direct" || producer == "mesh", "Invalid scene producer");
+                request.mesh = producer == "mesh";
+            }
             request.diagnostics = diagnostics;
             Require(!diagnostics || !IsConsole(*selected), "Invalid diagnostics option");
             if (value.contains("geometryWork"))
@@ -143,15 +158,17 @@ namespace origo::hub
             std::ifstream input(path, std::ios::binary);
             Require(input.good(), "Cannot open settings");
             const auto json = Json::parse(input);
-            Require(json.at("version").is_number_integer() && json.at("version") == kVersion,
+            const auto& version = json.at("version");
+            Require(version.is_number_integer() && (version == kLegacy || version == kWithProducer),
                     "Unsupported settings version");
+            const bool withProducer = version == kWithProducer;
             Settings loaded;
-            loaded.last = Decode(json.at("last"));
+            loaded.last = Decode(json.at("last"), withProducer);
             loaded.otherAdapter = DecodeAdapter(json.at("otherAdapter"));
             Require(json.at("favorites").is_array(), "Expected a favorites list");
             for (const auto& value : json.at("favorites"))
             {
-                loaded.favorites.push_back(Decode(value));
+                loaded.favorites.push_back(Decode(value, withProducer));
             }
             saved = std::move(loaded);
         }
@@ -173,12 +190,15 @@ namespace origo::hub
         try
         {
             Json favorites = Json::array();
+            // An older Hub must reject a Mesh setup instead of launching it as Direct.
+            const bool withProducer =
+                saved.last.mesh || std::ranges::any_of(saved.favorites, &Request::mesh);
             for (const auto& request : saved.favorites)
             {
-                favorites.push_back(Encode(request));
+                favorites.push_back(Encode(request, withProducer));
             }
-            const Json json{{"version", kVersion},
-                            {"last", Encode(saved.last)},
+            const Json json{{"version", withProducer ? kWithProducer : kLegacy},
+                            {"last", Encode(saved.last, withProducer)},
                             {"otherAdapter", EncodeAdapter(saved.otherAdapter)},
                             {"favorites", std::move(favorites)}};
             const auto data = json.dump(2) + "\n";

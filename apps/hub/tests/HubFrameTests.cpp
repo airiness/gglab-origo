@@ -212,6 +212,13 @@ namespace origo::hub
             const auto expected = MakeCommand(shot).CopyText(preferences.directory);
             Require(input.clipboard == expected,
                     "Copy did not receive the standalone launch command");
+            input.Click("mesh");
+            input.Click("copy");
+            auto mesh = shot;
+            mesh.mesh = true;
+            Require(input.clipboard == MakeCommand(mesh).CopyText(preferences.directory),
+                    "Mesh selection missing from Copy");
+            input.Click("mesh");
             input.Click("work-statistics");
             input.Click("work-auto");
             input.Click("copy");
@@ -222,6 +229,7 @@ namespace origo::hub
             Require(input.clipboard.find("'--geometry-work' 'detailed:0'") != std::string::npos,
                     "switching inspection lost the explicit capacity");
             input.Click("console");
+            Require(!input.Visible("mesh"), "Mesh leaked into Console");
             input.Click("watch");
             input.Click("copy");
             Require(input.clipboard == MakeCommand({Choice::Watch}).CopyText(preferences.directory),
@@ -249,6 +257,7 @@ namespace origo::hub
             PanelInput input(shader, preferences);
             input.Draw();
             input.Draw();
+            Require(!input.Visible("mesh"), "Mesh leaked into Fixture");
             input.Enter();
             input.Click("run");
             input.Click("copy");
@@ -256,6 +265,13 @@ namespace origo::hub
                         input.launches.empty() && input.clipboard.empty(),
                     "invalid work capacity was exported or launched");
             input.Click("fixed-shot");
+            input.Click("mesh");
+            input.Click("run");
+            input.Click("copy");
+            Require(input.Visible("unavailable") && input.launches.empty() &&
+                        input.clipboard.empty(),
+                    "Mesh silently accepted a conflicting work capacity");
+            input.Click("mesh");
             input.Click("copy");
             input.Click("run");
             const Request shot{

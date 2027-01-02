@@ -45,6 +45,11 @@ namespace origo::hub
                choice == Choice::ReverseEdited;
     }
 
+    bool UsesCourtyard(Choice choice)
+    {
+        return choice == Choice::Courtyard || IsShot(choice);
+    }
+
     const char* Title(Choice choice)
     {
         switch (choice)
@@ -124,6 +129,10 @@ namespace origo::hub
             args.insert(args.end(), {"--console", ConsoleMode(request.choice)});
             return command;
         }
+        if (request.mesh)
+        {
+            args.insert(args.end(), {"--scene-producer", "mesh"});
+        }
         if (request.work != WorkMode::None)
         {
             args.emplace_back("--geometry-work");
@@ -139,6 +148,10 @@ namespace origo::hub
 
     std::string Command::Error() const
     {
+        if (request.mesh && !UsesCourtyard(request.choice))
+        {
+            return "Mesh requires a courtyard scene";
+        }
         if (request.choice == Choice::Storm)
         {
             return ORIGO_HUB_FOUNDRY ? "" : "Geometry Foundry is unavailable in this build";
@@ -172,6 +185,10 @@ namespace origo::hub
 
     app::RunResult Command::Run(const QuitQuery& consumeQuit) const
     {
+        if (request.mesh && !UsesCourtyard(request.choice))
+        {
+            throw std::logic_error(Error());
+        }
         if (IsConsole(request.choice))
         {
             return RunConsole(request, consumeQuit);

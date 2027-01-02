@@ -450,7 +450,8 @@ else()
 endif()
 
 set(viewerWindowTests tests/WindowOutputTests.cpp tests/GraphCommandTests.cpp
-    tests/GraphCommandTests.h tests/check_graph_commands.py)
+    tests/GraphCommandTests.h tests/check_graph_commands.py
+    tests/scene_consumption.py tests/test_scene_consumption.py)
 if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING
     AND TARGET origo_rhi_test_support
     AND "spirv_1_6" IN_LIST viewerProfiles AND NOT CMAKE_CROSSCOMPILING)
@@ -485,11 +486,14 @@ if(ORIGO_BUILD_VIEWER AND ORIGO_BUILD_VIEWER_WINDOW AND PROJECT_IS_TOP_LEVEL AND
         "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
     add_test(NAME origo-viewer-graph-commands COMMAND ${viewerPython}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_graph_commands.py" "$<TARGET_FILE:origo-viewer-window-tests>")
+    add_test(NAME origo-viewer-scene-consumption COMMAND ${viewerPython}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scene_consumption.py"
+        "$<TARGET_FILE:origo-viewer-window-tests>" "$<TARGET_FILE_DIR:origo-viewer>/shaders/SceneShaders")
     add_test(NAME origo-viewer-instance-identity COMMAND origo-viewer-window-tests --instance-identity)
     add_test(NAME origo-viewer-courtyard-assembly COMMAND origo-viewer-window-tests --courtyard-assembly)
     add_test(NAME origo-viewer-courtyard-animation COMMAND origo-viewer-window-tests --courtyard-animation)
     set_tests_properties(origo-viewer-window-settlement origo-viewer-graph-commands origo-viewer-instance-identity
-        origo-viewer-courtyard-assembly origo-viewer-courtyard-animation
+        origo-viewer-courtyard-assembly origo-viewer-courtyard-animation origo-viewer-scene-consumption
         PROPERTIES LABELS "core;viewer" TIMEOUT 15)
 else()
     origo_exclude_sources(${viewerWindowTests})
