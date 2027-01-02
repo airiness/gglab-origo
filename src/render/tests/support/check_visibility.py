@@ -186,6 +186,30 @@ def reference(scene, passing, capacity, *, colors=(RED, GREEN)):
     return choices
 
 
+def mixed_reference(instance, geometry, paints, *, capacity, passing=True, mapping_base=0):
+    """Predict the mixed grid from the creation plan, without consulting any GPU table."""
+    check(capacity >= 0 and mapping_base >= 0, "mixed dimensions")
+    check(len(paints) == 2 and paints[0] != paints[1], "mixed paints")
+    sections = ((0, 1, 0), (1, 33, 1), (34, 2, 0))
+    retained = sections[:capacity] if passing else ()
+    prefix = tuple(Binding(instance, geometry, i, mapping_base + i, paints[paint], first, count)
+                   for i, (first, count, paint) in enumerate(retained))
+    pixels = [((None, BLUE),)] * (SIZE * SIZE)
+    # The three vertices in each 8px cell are (0,0), (0,6), (5,0). Test pixel centers
+    # with doubled integers. The minimum distance to the diagonal is 0.5 / sqrt(61).
+    for binding in prefix:
+        rgba = (RED, GREEN)[sections[binding.section][2]]
+        for triangle in range(binding.first, binding.first + binding.count):
+            row, column = divmod(triangle, 6)
+            left, top = 8 + 8 * column, 8 + 8 * row
+            for y in range(6):
+                for x in range(5):
+                    if 6 * (2 * x + 1) + 5 * (2 * y + 1) < 2 * 5 * 6:
+                        index = (top + y) * SIZE + left + x
+                        pixels[index] = ((Hit(binding, triangle), rgba),)
+    return {prefix: tuple(pixels)}
+
+
 RIGHT_CAMERA = struct.Struct("<16f")
 WORLD_TO_CLIP = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, -0.26, 0.1, 2)
 RIGHT_PROBES = ((40, 32), (38, 32), (45, 32))
@@ -406,7 +430,188 @@ def version_keys(scene, cube_version=1, base_revision=1):
                          scene.paints[1]: ("override", 1)})
 
 
+def grid_storage():
+    # Unproject the submitted vertex recipe at depth 2. Each triangle has its own vertices.
+    vertices = bytearray()
+    for y in range(8, 56, 8):
+        for x in range(8, 56, 8):
+            for u, v in ((x, y), (x, y + 6), (x + 5, y)):
+                vertices.extend(struct.pack("<3f", (u - 32) / 16, (32 - v) / 16, 0))
+    indices = struct.pack("<108I", *range(108))
+    ranges = struct.pack("<6I", 0, 1, 1, 33, 34, 2)
+    block = vertices + indices + ranges
+    block += bytes(-len(block) % 16)
+    directory = struct.pack("<8I", 4, 32, len(block), 1, 0, len(vertices), 0,
+                            len(vertices) + len(indices))
+    return directory + block
+
+
+class MixedTrial:
+    """CPU wire samples. Generate pixels by scanline, independent of mixed_reference."""
+
+    def __init__(self, capacity=3, *, order=(0, 1, 2), passing=True, enabled=True, frame=FRAME):
+        self.frame = frame
+        self.capacity = capacity
+        self.passing = passing and enabled
+        self.group_capacity = 5 if capacity and enabled else 0
+        self.requested = 3 if self.passing else 0
+        retained = min(capacity, self.requested)
+        dropped = self.requested - retained
+        items = [(0, i, 7, 4) for i in range(retained)]
+        self.files = {"bucket.bin": rows([(self.requested, retained, dropped, int(dropped > 0))]),
+                      "items.bin": rows(items) + bytes(16 * (capacity - retained))}
+        image = bytearray(b"\xff" * SIZE * SIZE * 4)
+        colors = bytearray(BLUE * SIZE * SIZE)
+        if self.group_capacity:
+            matrix = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0 if passing else 7, 0, 0, 1)
+            self.files["instances.bin"] = struct.pack("<4I16f4I", 7, 0, 4, 1, *matrix, 2, 0, 0, 0)
+            self.files["geometries.bin"] = struct.pack("<4I8f", 4, 108, 36, 3,
+                                                        -1.5, -1.375, 0, 0, 1.3125, 1.5, 0, 0)
+            self.files["geometryData.bin"] = grid_storage()
+            self.files["materialMaps.bin"] = bytes(32) + rows([
+                (0, 3, 0, 0), (1, 9, 0, 0), (0, 3, 0, 0)])
+            self.files["materials.bin"] = (struct.pack("<I12x4f", 3, 1, 0, 0, 1)
+                                           + struct.pack("<I12x4f", 9, 0, 1, 0, 1))
+            # Independent known expansion. Only whole sections may move.
+            blocks = (((0, 0, 1, 0),),
+                      ((1, 0, 16, 0), (1, 16, 16, 0), (1, 32, 1, 0)),
+                      ((2, 0, 2, 0),))
+            records = [record for i in order if i < retained for record in blocks[i]]
+            q = len(records)
+            low, high = frame.publication & 0xffffffff, frame.publication >> 32
+            self.files["groups.bin"] = rows(records) + bytes(16 * (self.group_capacity - q))
+            self.files["header.bin"] = rows([(q, 0, low, high)])
+            self.files["arguments.bin"] = struct.pack("<3I", q, 1, 1)
+            markers = bytearray(SIZE * SIZE * 4)
+            for g, group in enumerate(records):
+                owner, offset, count, _ = group
+                struct.pack_into("<12I", markers, g * SIZE * 4, g + 1, *group,
+                                 *items[owner], q, low, high)
+                for j in range(count):
+                    triangle = (0, 1, 34)[owner] + offset + j
+                    row, column = divmod(triangle, 6)
+                    for y, width in enumerate((5, 4, 3, 2, 1)):
+                        start = ((8 + 8 * row + y) * SIZE + 8 + 8 * column) * 4
+                        image[start:start + width * 4] = WORD.pack((g << 7) | j) * width
+                        colors[start:start + width * 4] = (RED, GREEN, RED)[owner] * width
+            self.files["markers.rgba"] = bytes(markers)
+        self.files["visibility.rgba"] = bytes(image)
+        self.files["color.rgba"] = bytes(colors)
+        self.sources = {name: Source(i, 1, 0, len(raw))
+                        for i, (name, raw) in enumerate(self.files.items())}
+
+    def verify(self, *, markers=False, changes=None):
+        def read(name):
+            return self.frame, self.sources[name], (changes or {}).get(name, self.files[name])
+
+        instance, geometry = Handle(0, 7), Handle(0, 4)
+        paints = (Handle(0, 3), Handle(1, 9))
+        keys = CreationKeys({instance: "grid"}, {geometry: ("triangles", 1)},
+                            dict(zip(paints, ("red", "green"))))
+        references = mixed_reference(instance, geometry, paints, capacity=self.capacity,
+                                     passing=self.passing, mapping_base=2)
+        options = dict(capacity=self.capacity, requested=self.requested,
+                       group_capacity=self.group_capacity, references=references, keys=keys,
+                       material_colors=dict(zip(paints, (RED, GREEN))))
+        if markers:
+            return verify_group_markers(self.frame, self.sources, read, **options)
+        return verify_visibility(self.frame, self.sources, read, extent=(SIZE, SIZE), **options)
+
+
 class VisibilityTests(unittest.TestCase):
+    def test_mixed_sequence(self):
+        original = MixedTrial().verify()
+        for i, (capacity, q, triangles) in enumerate(((3, 5, 36), (2, 4, 34), (1, 1, 1),
+                                                      (0, 0, 0), (3, 5, 36))):
+            frame = FRAME._replace(publication=FRAME.publication + i, execution=15 + i,
+                                   submission=(1, 37 + i))
+            trial = MixedTrial(capacity, frame=frame)
+            hits = trial.verify()
+            self.assertEqual(len(hits), SIZE * SIZE)
+            self.assertEqual(sum(h is not None for h in hits.values()), triangles * 15)
+            if capacity:
+                self.assertEqual(len(trial.files["groups.bin"]), 80)
+                members = trial.verify(markers=True)
+                self.assertEqual(len(members), q)
+                self.assertEqual(sum(group[4] for group in members), triangles)
+            else:
+                self.assertNotIn("arguments.bin", trial.files)
+                self.assertNotIn("markers.rgba", trial.files)
+            if capacity >= 2:
+                self.assertEqual(hits[32, 48][2:], (1, 33, "green"))
+            if capacity == 3:
+                compare_runs(original, hits)
+                self.assertEqual(hits[40, 48][2:], (2, 34, "red"))
+            else:
+                self.assertIsNone(hits[40, 48])
+        culled = MixedTrial(passing=False)
+        self.assertEqual(culled.verify(markers=True), ())
+        self.assertEqual(set(culled.verify().values()), {None})
+        disabled = MixedTrial(enabled=False)
+        self.assertNotIn("arguments.bin", disabled.files)
+        self.assertNotIn("markers.rgba", disabled.files)
+        compare_runs(culled.verify(), disabled.verify())
+
+    def test_mixed_order(self):
+        full = MixedTrial()
+        expected = full.verify()
+        groups = full.verify(markers=True)
+        self.assertEqual([g[3:5] for g in groups], [(0, 1), (1, 16), (17, 16), (33, 1), (34, 2)])
+        for order in itertools.permutations(range(3)):
+            trial = MixedTrial(order=order)
+            compare_runs(expected, trial.verify())
+            compare_group_members(groups, trial.verify(markers=True))
+        reordered = MixedTrial(order=(2, 1, 0))
+        for markers, name, reason in ((True, "markers.rgba", "marker row"),
+                                      (False, "visibility.rgba", "identity")):
+            with self.assertRaisesRegex(ValueError, reason):
+                reordered.verify(markers=markers, changes={name: full.files[name]})
+        compare_runs(expected, reordered.verify())
+        compare_group_members(groups, reordered.verify(markers=True))
+
+    def test_mixed_tail(self):
+        trial = MixedTrial()
+        original = trial.verify()
+        markers = trial.verify(markers=True)
+        key = "visibility.rgba"
+        offset = (48 * SIZE + 32) * WORD.size
+        # j=1 after triangle 33 would alias a real triangle in the next section.
+        self.assertEqual(WORD.unpack_from(trial.files[key], offset)[0], 3 << LOCAL_BITS)
+        for code, reason in (((3 << LOCAL_BITS) | 1, "triangle outside group"),
+                             (4 << LOCAL_BITS, "identity"), (5 << LOCAL_BITS, "group outside")):
+            with self.assertRaisesRegex(ValueError, reason):
+                trial.verify(changes={key: replace_word(trial.files[key], offset, code)})
+        # Swap groups within a section, interleave a short section, overrun the last
+        # group, or stop its expansion early. Neither reader may accept these tables.
+        raw = trial.files["groups.bin"]
+        groups = [raw[i:i + 16] for i in range(0, len(raw), 16)]
+        for changes in (
+                {"groups.bin": b"".join(groups[i] for i in (0, 2, 1, 3, 4))},
+                {"groups.bin": b"".join(groups[i] for i in (0, 1, 4, 2, 3))},
+                {"groups.bin": replace_word(raw, 3 * 16 + 8, 2)},
+                {"header.bin": replace_word(trial.files["header.bin"], 0, 3)}):
+            for marked in (False, True):
+                with self.assertRaisesRegex(ValueError, "group [123]|short expansion"):
+                    trial.verify(markers=marked, changes=changes)
+        compare_runs(original, trial.verify())
+        compare_group_members(markers, trial.verify(markers=True))
+
+    def test_mixed_partition(self):
+        # Even C=1 must reject invalid sections outside the retained working prefix.
+        trial = MixedTrial(1)
+        key = "geometryData.bin"
+        data = trial.files[key]
+        # One directory record, 108 float3 vertices and 108 uint32 indices.
+        ranges = 32 + 108 * (12 + 4)
+        for section, start, count in ((0, 1, 1), (1, 0, 33), (1, 2, 32),
+                                      (1, 1, 0), (2, 34, 1), (2, 34, 3)):
+            wrong = bytearray(data)
+            struct.pack_into("<2I", wrong, ranges + section * 8, start, count)
+            with self.assertRaisesRegex(ValueError, "triangle range|section coverage"):
+                trial.verify(changes={key: bytes(wrong)})
+        self.assertEqual(len(trial.verify(markers=True)), 1)
+        self.assertEqual(trial.verify()[8, 8][2:], (0, 0, "red"))
+
     def test_group_markers(self):
         full = marker_trial()
         members = full.verify()
@@ -443,36 +648,42 @@ class VisibilityTests(unittest.TestCase):
         compare_group_members(expected, other.verify(keys=keys))
 
     def test_split_group_markers(self):
-        # A single retained section spanning two groups. Keep a nonzero standard triangle
-        # base so the group-local offset cannot be mistaken for the absolute triangle.
-        trial = marker_trial(capacity=1)
+        # The first section owns [0,3). The next spans two groups and starts at 3.
+        trial = marker_trial(capacity=2)
         first, count = 3, 17
-        binding = FIRST.binding(1, 0)._replace(first=first, count=count)
-        trial.options.update(requested=1, group_capacity=2, references={(binding,): ()})
+        prefix = (FIRST.binding(1, 0)._replace(count=first),
+                  FIRST.binding(1, 1)._replace(first=first, count=count))
+        trial.options.update(requested=2, group_capacity=3, references={prefix: ()})
         positions = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
         indices = struct.pack("<3I", 0, 1, 2) * (first + count)
-        block = positions + indices + struct.pack("<2I", first, count)
+        block = positions + indices + struct.pack("<4I", 0, first, first, count)
         block += bytes(-len(block) % 16)
         directory = struct.pack("<8I", 1, 32, len(block), 1, 0, len(positions), 0,
                                 len(positions) + len(indices))
         image = bytearray(SIZE * SIZE * 4)
-        for g, length in enumerate((16, 1)):
-            struct.pack_into("<12I", image, g * SIZE * 4, g + 1, 0, 16 * g, length, 0,
-                             1, 0, 1, 1, 2, FRAME.publication, 0)
+        groups = [(0, 0, 3, 0), (1, 0, 16, 0), (1, 16, 1, 0)]
+        for g, group in enumerate(groups):
+            struct.pack_into("<12I", image, g * SIZE * 4, g + 1, *group,
+                             1, group[0], 1, 1, 3, FRAME.publication, 0)
         for name, raw in (
-                ("bucket.bin", rows([(1, 1, 0, 0)])),
-                ("geometries.bin", struct.pack("<4I32x", 1, 3, first + count, 1)),
+                ("bucket.bin", rows([(2, 2, 0, 0)])),
+                ("instances.bin", replace_word(trial.files["instances.bin"], 12, 0)),
+                ("geometries.bin", struct.pack("<4I8f", 1, 3, first + count, 2,
+                                               0, 0, 0, 0, 1, 1, 0, 0)),
                 ("geometryData.bin", directory + block),
-                ("groups.bin", rows([(0, 0, 16, 0), (0, 16, 1, 0)])),
-                ("header.bin", rows([(2, 0, FRAME.publication, 0)])),
-                ("arguments.bin", struct.pack("<3I", 2, 1, 1)),
+                ("groups.bin", rows(groups)),
+                ("header.bin", rows([(3, 0, FRAME.publication, 0)])),
+                ("arguments.bin", struct.pack("<3I", 3, 1, 1)),
                 ("markers.rgba", bytes(image))):
             trial.files[name] = raw
             trial.sources[name] = trial.sources[name]._replace(size=len(raw))
         original = trial.verify()
-        self.assertEqual([member[3:5] for member in original], [(3, 16), (19, 1)])
-        with self.assertRaisesRegex(ValueError, "marker row 1 column 2"):
-            trial.verify(changes={"markers.rgba": replace_word(image, SIZE * 4 + 8, 19)})
+        self.assertEqual([member[3:5] for member in original], [(0, 3), (3, 16), (19, 1)])
+        with self.assertRaisesRegex(ValueError, "marker row 2 column 2"):
+            trial.verify(changes={"markers.rgba": replace_word(image, 2 * SIZE * 4 + 8, 19)})
+        ranges = len(directory) + len(positions) + len(indices)
+        with self.assertRaisesRegex(ValueError, "triangle range"):
+            trial.verify(changes={"geometryData.bin": replace_word(directory + block, ranges, 3)})
         self.assertEqual(trial.verify(), original)
 
     def test_marker_rows(self):

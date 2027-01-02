@@ -289,6 +289,7 @@ namespace origo::render::test::mesh
         if (name.empty())
         {
             Require(output.empty() || fs::create_directory(output), "Use a new script directory");
+            CheckMixedBudget(shaders);
             rhi::test::TestDevice script(kHeap, false, 64 * 1024, kLimits);
             auto& device = script.GetDevice();
             PublicPath(script, shaders);
@@ -299,6 +300,7 @@ namespace origo::render::test::mesh
             const auto marker = MarkerPipeline(device, probes);
             RunEvidence(device, shaders, probes, output.empty() ? output : output / "markers",
                         &script, marker.GetHandle());
+            RunMixed(device, shaders, probes, output, &script, marker.GetHandle());
             Require(!script.HasBackendViolations(), "Scripted device lifetime violation");
             return;
         }
@@ -352,6 +354,7 @@ namespace origo::render::test::mesh
         RunEvidence(device, shaders, probes, output, nullptr);
         CheckSession(device, shaders, nullptr);
         RunEvidence(device, shaders, probes, output / "markers", nullptr, marker.GetHandle());
+        RunMixed(device, shaders, probes, output, nullptr, marker.GetHandle());
     }
 }
 

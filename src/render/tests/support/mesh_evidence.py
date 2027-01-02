@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,11 @@ import struct
 import subprocess
 
 import check_visibility as oracle
-from mesh_audit import (CASES, EDIT, FRAME, LIMITS, MARKER_CASES, OFF, ORIGINAL, RIGHT, TICKETS, audit,
-                        check, rows, validation, view_size)
-from visibility_identity import (Frame, Handle, Source, compare_runs, verify_group_markers,
-                                 verify_visibility)
+from mesh_audit import (CASES, EDIT, FRAME, LIMITS, MARKER_CASES, MIXED_CASES, MIXED_GROUPS,
+                        MIXED_OFF, OFF, ORIGINAL, RIGHT, TICKETS, audit, check, mixed_order, rows,
+                        validation, view_size)
+from visibility_identity import (CreationKeys, Frame, Handle, Source, compare_group_members,
+                                 compare_runs, verify_group_markers, verify_visibility)
 
 
 SCENE = """ClearSceneTable ScatterSceneTable ProbeScene Geometry Composite ClearGeometry
@@ -94,9 +96,12 @@ def controls():
     verify()
 
 
-def provenance(directory, frame, capacity, draw, alignment, *, marked, command_file):
-    plan = audit(directory, frame, capacity, draw, alignment, marked=marked, command_file=command_file)
+def provenance(directory, frame, capacity, draw, alignment, *, marked, command_file, mixed=False):
+    plan = audit(directory, frame, capacity, draw, alignment, marked=marked, command_file=command_file,
+                 mixed=mixed)
     run = directory.parent.parent if marked else directory.parent
+    if mixed:
+        run = run.parent
     expected, actual = {}, {}
     for key, access in plan.items():
         version = access.version if access.output == "-" else int(access.output)
@@ -345,18 +350,188 @@ def verify_marked(output, log, alignment, public_end, previous, original_scene, 
             compare_runs(reference, hits)
             check((folder / "lease.rgba").read_bytes() == (root / "direct/lease.rgba").read_bytes(),
                   "marker color recovery")
+    return pos, previous, scene
 
 
-def verify(output, *, require_markers=False):
+def mixed_camera(folder):
+    expected = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1, 2)
+    projection = struct.unpack("<16f", (folder / "worldToClip.bin").read_bytes())
+    check(all(abs(a - b) < 1e-6 for a, b in zip(projection, expected)), "mixed camera")
+    return projection
+
+
+def grid_plane_maxima(projection, transform, minimum, maximum):
+    """Enumerate box corners independently of the shader's support-point calculation."""
+    def apply(matrix, point):
+        # Captured matrices store columns. Keep homogeneous coordinates through both products.
+        return tuple(sum(a * b for a, b in zip(matrix[row::4], point)) for row in range(4))
+
+    planes = []
+    for corner in itertools.product(*zip(minimum, maximum)):
+        x, y, z, w = apply(projection, apply(transform, (*corner, 1)))
+        # Left, top, right, bottom and near. Infinite reverse Z has no far plane.
+        planes.append((w + x, w - y, w - x, w + y, w - z))
+    return tuple(map(max, zip(*planes)))
+
+
+def mixed_bindings(captures, actor, grid, paints, projection, translation_x):
+    """Check every section and return the frustum result for the bound grid."""
+    instances = captures["instances.bin"][2]
+    instance = actor.slot * 96
+    check(struct.unpack_from("<4I", instances, instance) ==
+          (actor.generation, *grid, 1) and struct.unpack_from("<I", instances, instance+80) == (0,),
+          "grid instance")
+    transform = struct.unpack_from("<16f", instances, instance+16)
+    check(transform == (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, translation_x, 0, 0, 1),
+          "grid transform")
+    # GeometryRecord has two float4 bounds after the four integer fields. Only XYZ
+    # participates in culling. Cell extremes project to pixels (8,54) and (53,8).
+    layout = struct.Struct("<4I3f4x3f4x")
+    geometry = layout.unpack_from(captures["geometries.bin"][2], grid.slot * layout.size)
+    check(geometry[:4] == (grid.generation, 108, 36, 3), "grid geometry")
+    minimum, maximum = geometry[4:7], geometry[7:]
+    check(minimum == (-1.5, -1.375, 0) and maximum == (1.3125, 1.5, 0), "grid bounds")
+    storage = captures["geometryData.bin"][2]
+    generation, base, size, flags, positions, indices, _, ranges = struct.unpack_from(
+        "<8I", storage, grid.slot * 32)
+    check(generation == grid.generation and flags & 1 and base >= 32 and base % 16 == size % 16 == 0
+          and base + size <= len(storage), "grid block")
+    block = storage[base:base+size]
+    sections = struct.pack("<6I", 0, 1, 1, 33, 34, 2)
+    corners = struct.pack("<108I", *range(108))
+    check(block[ranges:ranges+len(sections)] == sections, "grid sections")
+    check(block[indices:indices+len(corners)] == corners, "grid indices")
+    for triangle in range(36):
+        y, x = divmod(triangle, 6)
+        for lane, (dx, dy) in enumerate(((0, 0), (0, 6), (5, 0))):
+            first = positions + (3 * triangle + lane) * 12
+            point = ((8*x + dx - 24) / 16, (24 - 8*y - dy) / 16, 0)
+            check(block[first:first+12] == struct.pack("<3f", *point), "grid positions")
+    for i, paint in enumerate((paints[0], paints[1], paints[0])):
+        check(struct.unpack_from("<2I", captures["materialMaps.bin"][2], i*16) == paint,
+              "grid material map")
+    # Both frozen poses have plane maxima well outside the shader's rounding margin.
+    return min(grid_plane_maxima(projection, transform, minimum, maximum)) >= 0
+
+
+def inspect_mixed(folder, frame, alignment, marked):
+    case = folder.name
+    capacity = MIXED_CASES[case]
+    enabled = case != "disabled"
+    draw = bool(capacity and enabled)
+    projection = mixed_camera(folder)
+    sources, captures = provenance(folder, frame, capacity, draw, alignment,
+                                   marked=marked, command_file=True, mixed=True)
+    # This scene creates a single instance and geometry in fresh tables.
+    actor = grid = Handle(0, 1)
+    paints = Handle(0, 1), Handle(1, 1)
+    keys = CreationKeys({actor: "A"}, {grid: "mixed grid"}, dict(zip(paints, ("red", "green"))))
+    # Static clears capture no geometry table for Mesh draw or resolve. Append work still binds it.
+    # Zero capacity requests three sections. Disabled instances return before reading geometry.
+    passing = case == "zero"
+    if draw:
+        passing = mixed_bindings(captures, actor, grid, paints, projection,
+                                 translation_x=8 if case == "empty" else 0)
+    requested = 3 if passing else 0
+    effective = min(requested, capacity)
+    check(struct.unpack("<4I", captures["counts.bin"][2]) ==
+          (int(enabled), int(passing), requested, 0), "mixed work counts")
+    # Cumulative (group, triangle) counts after retaining each complete section.
+    groups, triangles = ((0, 0), (1, 1), (4, 34), (5, 36))[effective]
+    if draw:
+        check(struct.unpack("<3I", captures["arguments.bin"][2]) == (groups, 1, 1),
+              "mixed indirect groups")
+    references = oracle.mixed_reference(actor, grid, paints, capacity=capacity, passing=passing)
+    palette = dict(zip(paints, (oracle.RED, oracle.GREEN)))
+    plan = dict(capacity=capacity, requested=requested, group_capacity=MIXED_GROUPS if draw else 0,
+                references=references, keys=keys, material_colors=palette if draw else None)
+    hits = verify_visibility(frame, sources, captures.__getitem__, extent=(SIDE, SIDE), **plan)
+    seen = {h[3] for h in hits.values() if h is not None}
+    check(len(hits) == SIDE * SIDE and seen == set(range(triangles)),
+          "mixed triangle coverage")
+    check(captures["color.rgba"][2] == (folder / "lease.rgba").read_bytes(), "mixed color handoff")
+    members = ()
+    if marked and draw:
+        members = verify_group_markers(frame, sources, captures.__getitem__, **plan)
+        check(len(members) == groups, "mixed marker count")
+    print("mixed", "marked" if marked else "plain", case, frame, "R/E/Q", requested, effective,
+          groups, "triangles", len(seen), "members", members)
+    return hits, members
+
+
+def verify_mixed(output, log, alignment, previous_run, original_scene, seen):
+    pos, previous, marker_scene = previous_run
+    scenes = {original_scene, marker_scene}
+    regular = {}
+    labels = []
+    for marked in (False, True):
+        root = output / "mixed"
+        if marked:
+            root /= "markers"
+        names = mixed_order(marked)
+        check({p.name for p in root.iterdir()} == set(names) | (set() if marked else {"markers"}),
+              "mixed frame set")
+        results = {}
+        scene = None
+        for number, name in enumerate(names, 1):
+            folder = root / name
+            row, = rows(folder / "frame.tsv", FRAME)
+            data = {k: int(v) for k, v in row.items()}
+            if scene is None:
+                scene = data["scene"]
+                check(scene > 0 and scene not in scenes, "mixed scene identity")
+                scenes.add(scene)
+            revision = {"empty": 5, "disabled": 6}.get(name, 4)
+            capacity = 0 if name == "direct" else MIXED_CASES[MIXED_OFF.get(name, name)]
+            indirect = int(capacity > 0 and name != "disabled")
+            execution = data["execution"]
+            check(data == dict(scene=scene, publication=number, revision=revision, point=previous+1,
+                               capacity=capacity, indirect=indirect, direct=3 if name == "direct" else 0,
+                               execution=execution), "mixed frame receipt")
+            frame = Frame(output.name, scene, number, revision, 1, execution, ("graphics", previous+1))
+            labels.append(("mixed marker frame " if marked else "mixed frame ") + name)
+            check(log[pos:pos+4] == [labels[-1],
+                  f"publication={number} revision={revision} point={previous+1}",
+                  f"scene={scene} execution={execution} capacity={capacity}", f"sample point={previous+2}"],
+                  "mixed execution sequence")
+            pos += 4
+            previous += 2
+            check((folder / "births.tsv").read_text().splitlines() ==
+                  ["red\t0\t1", "green\t1\t1", "grid\t0\t1", "A\t0\t1"], "mixed creation keys")
+            if name in MIXED_OFF:
+                mixed_camera(folder)
+            if name not in MIXED_CASES:
+                target = MIXED_OFF.get(name, "full")
+                check(not execution and {p.name for p in folder.iterdir()} ==
+                      {"frame.tsv", "lease.rgba", "births.tsv", "worldToClip.bin"} and
+                      (folder / "lease.rgba").read_bytes() == (root / target / "color.rgba").read_bytes(),
+                      "mixed Direct or observation-off control")
+                continue
+            check(execution > 0 and execution not in seen, "mixed graph execution")
+            seen.add(execution)
+            results[name] = inspect_mixed(folder, frame, alignment, marked)
+            if marked:
+                compare_runs(regular[name][0], results[name][0])
+        compare_runs(results["full"][0], results["restored"][0])
+        if marked:
+            compare_group_members(results["full"][1], results["restored"][1])
+        else:
+            regular = results
+    check([s for s in log if s.startswith("mixed ")] == labels, "mixed log order")
+
+
+def verify(output, *, require_markers=False, require_mixed=False):
     session, log, alignment = run_log(output)
     probes_ok(output)
     frames = ORIGINAL + (RIGHT + OFF + EDIT if session else ())
-    marked = (require_markers or (output / "markers").exists() or
+    mixed = require_mixed or (output / "mixed").exists() or any(s.startswith("mixed ") for s in log)
+    marked = (mixed or require_markers or (output / "markers").exists() or
               any(line.startswith("marker frame ") for line in log) or
               any((output / n / "draws.tsv").exists() for n in frames))
     check(not marked or session, "markers need a process session")
     check({p.name for p in output.iterdir() if p.is_dir()} ==
-          set(frames) | {"probe-empty", "probe-bytes"} | ({"markers"} if marked else set()),
+          set(frames) | {"probe-empty", "probe-bytes"} | ({"markers"} if marked else set()) |
+          ({"mixed"} if mixed else set()),
           "unexpected or missing frames")
     check([s for s in log if s.startswith("frame ")] == ["frame " + n for n in frames],
           "execution log sequence")
@@ -421,8 +596,12 @@ def verify(output, *, require_markers=False):
     check(public == [f"public sequence={i} point={previous+i} mesh={m} capacity={c} diagnostics={d}"
                      for i, (m, c, d) in enumerate(choices, 1)], "public session sequence")
     if marked:
-        verify_marked(output, log, alignment, public[-1], previous + len(public), scene, seen,
-                      results["full"])
+        last = verify_marked(output, log, alignment, public[-1], previous + len(public), scene,
+                             seen, results["full"])
+        if mixed:
+            verify_mixed(output, log, alignment, last, scene, seen)
+        else:
+            print("Earlier capture: no mixed-section execution evidence")
     else:
         print("Earlier capture: no isolated marker or command inventory evidence")
     # Substitute valid, completed earlier resources off device. Equal extents and even
@@ -449,10 +628,11 @@ def main():
     parser.add_argument("--adapter")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--require-markers", action="store_true", help="reject earlier captures")
+    parser.add_argument("--require-mixed", action="store_true", help="require both mixed sequences")
     args = parser.parse_args()
     controls()
     if args.mode == "verify":
-        verify(args.path, require_markers=args.require_markers)
+        verify(args.path, require_markers=args.require_markers, require_mixed=args.require_mixed)
         return
     exe, programs, probes, hashes = preflight(args.path)
     print(json.dumps(hashes, indent=2), flush=True)
@@ -474,7 +654,7 @@ def main():
     run_checked([exe, "vulkan", programs, probes, args.output, args.adapter], env,
                 args.output.with_name(args.output.name + ".validation.log"), confirm)
     check(preflight(args.path)[3] == hashes, "program drift")
-    verify(args.output, require_markers=True)
+    verify(args.output, require_mixed=True)
 
 
 if __name__ == "__main__":

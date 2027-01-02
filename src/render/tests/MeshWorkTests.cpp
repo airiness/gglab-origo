@@ -70,6 +70,39 @@ namespace
         Require(tail.groups == 3, "The last partial group is required");
     }
 
+    void CheckMixedBudget()
+    {
+        MeshDemand demand;
+        demand.Include(
+            std::array{GeometrySection{0, 1}, GeometrySection{1, 33}, GeometrySection{34, 2}});
+        constexpr uint32_t groups = 1 + 3 + 1;
+        constexpr uint64_t bytes = groups * 16;
+        Require(demand.sections == 3 && demand.groups == groups, "Mixed section demand");
+        for (const auto capacity : {3u, 2u, 1u})
+        {
+            const GeometryWorkPlan work{.maps = 3, .capacity = capacity};
+            const auto plan = [&](uint64_t buffer, uint64_t storage)
+            { return PlanMeshWork(demand, work, {64, 64}, kLimits, 65535, buffer, storage); };
+            const auto accept = [&]
+            {
+                const auto p = std::get<MeshPlan>(plan(bytes, bytes));
+                Require(p.groupCapacity == groups && p.mayTruncate == (capacity < 3),
+                        "Truncation changed the worst-case group budget");
+            };
+            accept();
+            for (const bool storage : {false, true})
+            {
+                const auto error = std::get<GeometryWorkError>(storage ? plan(bytes, bytes - 1)
+                                                                       : plan(bytes - 1, bytes));
+                Require(error.resource == "meshGroups" && error.actual == bytes &&
+                            error.expected == bytes - 1 &&
+                            error.field == (storage ? "maxStorageRangeBytes" : "maxBufferBytes"),
+                        "One byte short must reject the entire expansion");
+                accept();
+            }
+        }
+    }
+
     void CheckLimits()
     {
         Require(!CheckMeshShader(kLimits), "Minimal local shape rejected");
@@ -146,6 +179,7 @@ int main()
     try
     {
         CheckGroups();
+        CheckMixedBudget();
         CheckLimits();
         std::cout << "Mesh demand, capacity, dispatch and output limits passed\n";
         return 0;

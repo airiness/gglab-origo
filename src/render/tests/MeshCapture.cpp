@@ -2,7 +2,9 @@
 #include <origo/core/Bytes.h>
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <set>
+#include <type_traits>
 
 namespace origo::rendergraph::detail
 {
@@ -214,7 +216,7 @@ namespace origo::render::detail
 {
     struct SceneGpuTestAccess
     {
-        static void BuildMarked(SceneGpu::Work& work, uint32_t capacity,
+        static void BuildMarked(SceneGpu::Work& work, uint32_t capacity, uint32_t groups,
                                 rhi::MeshPipelineHandle pipeline)
         {
             std::unique_ptr<SceneGpu::FrameGraph> frame;
@@ -226,7 +228,7 @@ namespace origo::render::detail
                                    {input("Mesh arguments"), input("Compact work"),
                                     input("Work bucket"), input("Mesh groups"),
                                     input("Mesh draw header")},
-                                   capacity, pipeline);
+                                   capacity, groups, pipeline);
             test::mesh::Take(work.Compile(std::move(frame)));
         }
 
@@ -257,19 +259,20 @@ namespace origo::render::detail
         }
 
         static void Record(SceneGpu::Work& work, rendergraph::CapturePool& pool,
-                           test::mesh::Copies& copies, uint32_t capacity, bool draw, bool marked)
+                           test::mesh::Copies& copies, uint32_t capacity, uint32_t groups,
+                           bool marked)
         {
             copies.scene = work.m_Gpu.m_Scene.id;
             copies.publication = work.m_Sequence;
             copies.revision = work.m_Revision;
-            copies.Select(work.m_Graph->graph, *work.m_Plan, capacity, draw, marked);
+            copies.Select(work.m_Graph->graph, *work.m_Plan, capacity, groups != 0, marked);
             test::mesh::Take(work.Record(&pool, copies.requests, nullptr, nullptr, true));
             // Real views, access indices and visible ranges are known before enqueue.
             const auto& batch = *work.m_Batch;
             test::mesh::CheckBindings(
                 {rendergraph::SnapshotGraph(*work.m_Plan, batch.GetSynchronization()),
                  batch.GetRunRecord()},
-                capacity, draw ? 12 : 0, false, marked);
+                capacity, groups, false, marked);
         }
     };
 }
@@ -402,7 +405,8 @@ namespace origo::render::test::mesh
             Require(std::ranges::count(run.allocations, source.resource, resource) == 1,
                     "Missing or ambiguous argument allocation");
             const auto& buffer = *std::ranges::find(run.allocations, source.resource, resource);
-            Require(buffer.name == "Mesh arguments" &&
+            Require(buffer.name == "Mesh arguments" && buffer.allocation > 0 &&
+                        buffer.allocation < std::numeric_limits<uint64_t>::max() &&
                         std::get<rhi::BufferDesc>(buffer.spec).sizeBytes ==
                             sizeof(rhi::MeshIndirectRecord),
                     "Wrong indirect allocation");
@@ -416,13 +420,14 @@ namespace origo::render::test::mesh
         out.close();
     }
 
-    void SaveFrame(const fs::path& directory, const Cubes& cubes,
+    template <typename Fixture>
+    void SaveFrame(const fs::path& directory, const Fixture& sample,
                    const detail::SceneSubmission& frame, uint64_t execution, bool scripted)
     {
         std::ofstream out(directory / "frame.tsv");
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out << "scene\tpublication\trevision\tpoint\tcapacity\tindirect\tdirect\texecution\n"
-            << cubes.a.GetSceneId() << '\t' << frame.sequence << '\t' << frame.revision << '\t'
+            << sample.a.GetSceneId() << '\t' << frame.sequence << '\t' << frame.revision << '\t'
             << frame.point.GetValue() << '\t' << (frame.mesh ? frame.mesh->capacity : 0) << '\t'
             << (frame.mesh ? frame.mesh->indirectDraws : 0) << '\t' << frame.raster.draws << '\t'
             << execution << '\n';
@@ -435,39 +440,45 @@ namespace origo::render::test::mesh
         keys.exceptions(std::ios::badbit | std::ios::failbit);
         const auto key = [&](const char* name, const auto id)
         { keys << name << '\t' << id.GetSlot() << '\t' << id.GetGeneration() << '\n'; };
-        key("red", cubes.red);
-        key("green", cubes.green);
-        key("cube", cubes.geometry);
-        key("A", cubes.a);
-        key("B", cubes.b);
+        key("red", sample.red);
+        key("green", sample.green);
+        if constexpr (std::is_same_v<Fixture, Cubes>)
+        {
+            key("cube", sample.geometry);
+            key("A", sample.a);
+            key("B", sample.b);
+        }
+        else
+        {
+            key("grid", sample.geometry);
+            key("A", sample.a);
+        }
         keys.close();
         Save(directory / "worldToClip.bin", core::Bytes(frame.data->worldToClip));
     }
 
-    void RunEvidence(rhi::Device& device, const SceneShaderArtifacts& shaders,
-                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
-                     std::optional<rhi::MeshPipelineHandle> marker)
+    template <typename Fixture, typename Sequence>
+    void CaptureFrames(rhi::Device& device, const SceneShaderArtifacts& shaders,
+                       const fs::path& probes, const fs::path& output,
+                       rhi::test::TestDevice* script, std::optional<rhi::MeshPipelineHandle> marker,
+                       Fixture& sample, std::string_view label, Sequence run)
     {
         const bool persist = !output.empty();
-        if (marker)
-        {
-            Require(!persist || fs::create_directory(output), "Reused marker directory");
-        }
-        Cubes cubes;
-        auto gpu = detail::SceneGpuTestAccess::Create(cubes.scene, device, shaders);
+        auto gpu = detail::SceneGpuTestAccess::Create(sample.scene, device, shaders);
         const auto linear = LinearColor(device, probes);
         rg::CapturePool pool(device, {32, 4 * 1024 * 1024});
         uint64_t sequence = 0;
-        const auto frame = [&](const char* name, uint32_t capacity = 12, bool observe = true,
-                               bool direct = false, bool enabled = true)
+        const auto frame = [&](const char* name, uint32_t capacity = Fixture::kSections,
+                               bool observe = true, bool direct = false, bool enabled = true)
         {
-            std::cout << (marker ? "marker frame " : "frame ") << name << '\n';
+            std::cout << label << name << '\n';
             const auto directory = output / name;
             Require(!persist || fs::create_directory(directory), "Reused frame directory");
             const bool draw = enabled && capacity && !direct;
             const bool marked = marker && draw;
-            auto view = direct ? detail::SceneGpuView{cubes.view}
-                               : View(*gpu, device, cubes.view, capacity);
+            const auto groups = draw ? Fixture::kGroups : 0u;
+            auto view = direct ? detail::SceneGpuView{sample.view}
+                               : View(*gpu, device, sample.view, capacity);
             if (observe && !direct)
             {
                 view.desc.colorPass = linear.GetHandle();
@@ -479,7 +490,7 @@ namespace origo::render::test::mesh
             {
                 if (marked)
                 {
-                    detail::SceneGpuTestAccess::BuildMarked(*work, capacity, *marker);
+                    detail::SceneGpuTestAccess::BuildMarked(*work, capacity, groups, *marker);
                 }
                 else
                 {
@@ -487,7 +498,8 @@ namespace origo::render::test::mesh
                 }
                 if (capture)
                 {
-                    detail::SceneGpuTestAccess::Record(*work, pool, copies, capacity, draw, marked);
+                    detail::SceneGpuTestAccess::Record(*work, pool, copies, capacity, groups,
+                                                       marked);
                 }
                 else
                 {
@@ -508,13 +520,13 @@ namespace origo::render::test::mesh
             Complete(device, receipt.point, script);
             Require(receipt.sequence == ++sequence && receipt.mesh.has_value() != direct &&
                         receipt.color &&
-                        (direct ? receipt.raster.draws == 12
+                        (direct ? receipt.raster.draws == Fixture::kSections
                                 : (receipt.mesh->indirectDraws == uint32_t(draw) &&
                                    !receipt.raster.draws)),
                     "Unexpected publication or execution path");
             std::cout << "publication=" << sequence << " revision=" << receipt.revision
                       << " point=" << receipt.point.GetValue() << '\n';
-            std::cout << "scene=" << cubes.a.GetSceneId() << " execution=" << copies.execution
+            std::cout << "scene=" << sample.a.GetSceneId() << " execution=" << copies.execution
                       << " capacity=" << (receipt.mesh ? receipt.mesh->capacity : 0) << '\n';
             if (capture)
             {
@@ -527,7 +539,7 @@ namespace origo::render::test::mesh
                     SaveBindings(directory, diagnostics);
                     SaveDraws(directory, diagnostics, copies);
                 }
-                CheckBindings(diagnostics, capacity, draw ? 12 : 0, true, marked);
+                CheckBindings(diagnostics, capacity, groups, true, marked);
                 copies.Read(receipt, directory, script != nullptr);
             }
             else
@@ -537,68 +549,131 @@ namespace origo::render::test::mesh
             }
             if (persist)
             {
-                SaveFrame(directory, cubes, receipt, copies.execution, script != nullptr);
+                SaveFrame(directory, sample, receipt, copies.execution, script != nullptr);
             }
             auto pixels = ReadColor(device, *receipt.color, shaders.composite, script, directory);
             Take(gpu->CollectCompleted());
             return pixels;
         };
-        const auto reference = frame("direct", 12, false, true);
-        if (marker)
+        run(frame);
+        Require(!gpu->Close(), "Capture session still busy");
+    }
+
+    void RunEvidence(rhi::Device& device, const SceneShaderArtifacts& shaders,
+                     const fs::path& probes, const fs::path& output, rhi::test::TestDevice* script,
+                     std::optional<rhi::MeshPipelineHandle> marker)
+    {
+        Cubes cubes;
+        Require(!marker || output.empty() || fs::create_directory(output),
+                "Reused marker directory");
+        const auto run = [&](const auto& frame)
         {
-            Require(frame("full") == reference, "Marker changed the visibility result");
+            const auto reference = frame("direct", 12, false, true);
+            if (marker)
+            {
+                Require(frame("full") == reference, "Marker changed the visibility result");
+                frame("half", 6);
+                frame("cut", 8);
+                frame("zero", 0);
+                Require(frame("restored") == reference, "Marker capacity recovery mismatch");
+                cubes.Place(7, 8);
+                frame("empty", 6);
+                Require(!cubes.scene.SetRasterEnabled(cubes.a, false) &&
+                            !cubes.scene.SetRasterEnabled(cubes.b, false),
+                        "Marker disable failed");
+                frame("disabled", 12, true, false, false);
+                return;
+            }
+            for (const auto* name : {"full", "unobserved"})
+            {
+                Require(frame(name, 12, std::string_view(name) == "full") == reference,
+                        "Mesh differs from Direct");
+            }
             frame("half", 6);
             frame("cut", 8);
             frame("zero", 0);
-            Require(frame("restored") == reference, "Marker capacity recovery mismatch");
+            Require(frame("restored") == reference, "Capacity recovery mismatch");
+            cubes.Place(-0.625f, 8);
+            frame("left", 6);
+            cubes.Place(7, 0.625f);
+            frame("right", 6);
             cubes.Place(7, 8);
             frame("empty", 6);
             Require(!cubes.scene.SetRasterEnabled(cubes.a, false) &&
                         !cubes.scene.SetRasterEnabled(cubes.b, false),
-                    "Marker disable failed");
+                    "Disable failed");
             frame("disabled", 12, true, false, false);
-            Require(!gpu->Close(), "Marker session still busy");
-            return;
-        }
-        for (const auto* name : {"full", "unobserved"})
+            Require(!cubes.scene.SetRasterEnabled(cubes.a, true) &&
+                        !cubes.scene.SetRasterEnabled(cubes.b, true),
+                    "Enable failed");
+            cubes.Place(-0.625f, 0.625f);
+            Require(frame("reenabled") == reference &&
+                        frame("direct-after", 12, false, true) == reference,
+                    "Scene recovery mismatch");
+            // One SceneGpu, revision and camera across both right-only sweeps.
+            cubes.Place(7, 0.625f);
+            const auto full = frame("right-full");
+            const auto limited = frame("right-limited", 2);
+            Require(frame("right-restored") == full && frame("right-off", 12, false) == full &&
+                        frame("right-off-limited", 2, false) == limited &&
+                        frame("right-off-restored", 12, false) == full,
+                    "Right view changed with observation or did not recover");
+            Require(!cubes.scene.SetMaterialColor(cubes.green, {0, 1, 1, 1}), "Cannot recolor");
+            const auto edited = frame("right-cyan");
+            Require(script || edited != full, "Same-generation material edit was not visible");
+            Require(!cubes.scene.SetMaterialColor(cubes.green, {0, 1, 0, 1}), "Cannot restore");
+            Require(frame("right-green") == full, "Material did not recover");
+        };
+        CaptureFrames(device, shaders, probes, output, script, marker, cubes,
+                      marker ? "marker frame " : "frame ", run);
+    }
+
+    void RunMixed(rhi::Device& device, const SceneShaderArtifacts& shaders, const fs::path& probes,
+                  const fs::path& output, rhi::test::TestDevice* script,
+                  rhi::MeshPipelineHandle marker)
+    {
+        for (const bool isolated : {false, true})
         {
-            Require(frame(name, 12, std::string_view(name) == "full") == reference,
-                    "Mesh differs from Direct");
+            fs::path root;
+            if (!output.empty())
+            {
+                root = output / "mixed";
+                if (isolated)
+                {
+                    root /= "markers";
+                }
+                Require(fs::create_directory(root), "Reused mixed directory");
+            }
+            MixedSections sample;
+            const auto run = [&](const auto& frame)
+            {
+                constexpr auto all = MixedSections::kSections;
+                const auto direct = frame("direct", all, false, true);
+                Require(frame("full") == direct, "Mixed visibility differs from Direct");
+                const auto two = frame("two", 2);
+                const auto one = frame("one", 1);
+                const auto zero = frame("zero", 0);
+                Require(script || (direct != two && two != one && one != zero),
+                        "Missing mixed capacity transition");
+                Require(frame("restored") == direct, "Mixed recovery mismatch");
+                if (!isolated)
+                {
+                    Require(frame("off", all, false) == direct &&
+                                frame("off-two", 2, false) == two &&
+                                frame("off-restored", all, false) == direct,
+                            "Mixed result changed with observation");
+                }
+                glm::mat4 outside(1);
+                outside[3].x = 8;
+                Require(!sample.scene.SetTransform(sample.a, outside), "Cannot move grid");
+                Require(frame("empty") == zero, "Culled mixed geometry was drawn");
+                Require(!sample.scene.SetRasterEnabled(sample.a, false), "Cannot disable grid");
+                Require(frame("disabled", all, true, false, false) == zero,
+                        "Disabled grid was drawn");
+            };
+            CaptureFrames(device, shaders, probes, root, script,
+                          isolated ? std::optional{marker} : std::nullopt, sample,
+                          isolated ? "mixed marker frame " : "mixed frame ", run);
         }
-        frame("half", 6);
-        frame("cut", 8);
-        frame("zero", 0);
-        Require(frame("restored") == reference, "Capacity recovery mismatch");
-        cubes.Place(-0.625f, 8);
-        frame("left", 6);
-        cubes.Place(7, 0.625f);
-        frame("right", 6);
-        cubes.Place(7, 8);
-        frame("empty", 6);
-        Require(!cubes.scene.SetRasterEnabled(cubes.a, false) &&
-                    !cubes.scene.SetRasterEnabled(cubes.b, false),
-                "Disable failed");
-        frame("disabled", 12, true, false, false);
-        Require(!cubes.scene.SetRasterEnabled(cubes.a, true) &&
-                    !cubes.scene.SetRasterEnabled(cubes.b, true),
-                "Enable failed");
-        cubes.Place(-0.625f, 0.625f);
-        Require(frame("reenabled") == reference &&
-                    frame("direct-after", 12, false, true) == reference,
-                "Scene recovery mismatch");
-        // One SceneGpu, revision and camera across both right-only sweeps.
-        cubes.Place(7, 0.625f);
-        const auto full = frame("right-full");
-        const auto limited = frame("right-limited", 2);
-        Require(frame("right-restored") == full && frame("right-off", 12, false) == full &&
-                    frame("right-off-limited", 2, false) == limited &&
-                    frame("right-off-restored", 12, false) == full,
-                "Right view changed with observation or did not recover");
-        Require(!cubes.scene.SetMaterialColor(cubes.green, {0, 1, 1, 1}), "Cannot recolor");
-        const auto edited = frame("right-cyan");
-        Require(script || edited != full, "Same-generation material edit was not visible");
-        Require(!cubes.scene.SetMaterialColor(cubes.green, {0, 1, 0, 1}), "Cannot restore");
-        Require(frame("right-green") == full, "Material did not recover");
-        Require(!gpu->Close(), "Capture session still busy");
     }
 }

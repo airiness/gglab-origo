@@ -39,11 +39,11 @@ namespace origo::render::test::mesh
     }
 
     void AddMarkers(rg::Graph& graph, detail::ScenePasses& passes, const MarkerInputs& inputs,
-                    uint32_t capacity, rhi::MeshPipelineHandle pipeline)
+                    uint32_t capacity, uint32_t groups, rhi::MeshPipelineHandle pipeline)
     {
-        constexpr uint32_t groups = 12; // Two cubes with one group per face.
-        static_assert(groups <= kSide && kSide == 64);
-        Require(capacity && capacity <= groups, "Invalid marker fixture capacity");
+        static_assert(kSide == 64);
+        Require(capacity && capacity <= groups && groups <= kSide,
+                "Invalid marker fixture capacity");
         const auto pass = graph.AddPass("Mark mesh groups", rg::PassKind::Graphics);
         const auto texture =
             graph.CreateTexture("Group markers", {kSide, kSide, rhi::TextureFormat::Rgba8Unorm,

@@ -63,18 +63,36 @@ namespace origo::render::test::mesh
     }
 
     // The CPU and device paths use the same public scene edits and independent checks.
-    struct Cubes
+    struct EvidenceScene
     {
         RenderScene scene = Take(RenderScene::Create(kScene));
         MaterialId red = Take(scene.CreateMaterial({{1, 0, 0, 1}}));
         MaterialId green = Take(scene.CreateMaterial({{0, 1, 0, 1}}));
         GeometryId geometry;
-        InstanceId a, b;
+        InstanceId a;
         SceneViewDesc view{.extent = {kSide, kSide}, .clearColor = {0, 0, 1, 1}};
+    };
 
+    struct Cubes : EvidenceScene
+    {
+        static constexpr uint32_t kSections = 12;
+        static constexpr uint32_t kGroups = 12;
+        InstanceId b;
         Cubes();
         void Place(float left, float right);
     };
+
+    struct MixedSections : EvidenceScene
+    {
+        static constexpr uint32_t kSections = 3;
+        static constexpr uint32_t kGroups = 5;
+        MixedSections();
+    };
+
+    void CheckMixedBudget(const SceneShaderArtifacts& shaders);
+    void RunMixed(rhi::Device& device, const SceneShaderArtifacts& shaders, const fs::path& probes,
+                  const fs::path& output, rhi::test::TestDevice* script,
+                  rhi::MeshPipelineHandle marker);
 
     struct MarkerInputs
     {
@@ -82,7 +100,7 @@ namespace origo::render::test::mesh
     };
     rhi::OwnedMeshPipeline MarkerPipeline(rhi::Device& device, const fs::path& probes);
     void AddMarkers(rg::Graph& graph, detail::ScenePasses& passes, const MarkerInputs& inputs,
-                    uint32_t capacity, rhi::MeshPipelineHandle pipeline);
+                    uint32_t capacity, uint32_t groups, rhi::MeshPipelineHandle pipeline);
     void CheckBindings(const SceneGraphDiagnostics& snapshot, uint32_t capacity, uint32_t groups,
                        bool submitted = true, bool marked = false);
     void CheckBindingFaults(const SceneGraphDiagnostics& snapshot);

@@ -162,7 +162,7 @@ else()
         tests/support/visibility_identity.py tests/support/mesh_evidence.py
         tests/support/mesh_audit.py tests/support/check_mesh_audit.py
         tests/MeshEvidence.h tests/MeshBindings.cpp tests/MeshConsumptionTests.cpp
-        tests/MeshQualification.cpp tests/MeshCapture.cpp tests/MeshMarkers.cpp
+        tests/MeshQualification.cpp tests/MeshCapture.cpp tests/MeshMarkers.cpp tests/MeshMixedSections.cpp
         tests/shaders/MeshGroupMarkers.slang tests/shaders/MeshProbeLayout.h
         tests/shaders/ProbeMeshArguments.slang tests/shaders/ProbeMeshBytes.slang tests/shaders/ProbeLinearColor.slang
         tests/consumer/GeometryFixture.h tests/consumer/GeometryStorageTests.cpp tests/consumer/GeometryResidencyTests.cpp

@@ -27,6 +27,40 @@ Objects: 1
 
 
 class Checks(unittest.TestCase):
+    def test_grid_planes(self):
+        projection = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1, 2)
+        minimum, maximum = (-1.5, -1.375, 0), (1.3125, 1.5, 0)
+
+        def maxima(x, lower=minimum):
+            pose = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1)
+            return evidence.grid_plane_maxima(projection, pose, lower, maximum)
+
+        self.assertEqual(maxima(0), (3.3125, 3.375, 3.5, 3.5, 1.9))
+        outside = (11.3125, 3.375, -4.5, 3.5, 1.9)
+        self.assertEqual(maxima(8), outside)
+        # Expanding only min X still encloses every vertex, but now passes all five planes.
+        self.assertEqual(maxima(8, (-8, -1.375, 0)), (11.3125, 3.375, 2, 3.5, 1.9))
+        self.assertEqual(maxima(8), outside)
+
+    def test_indirect_allocation_bounds(self):
+        frame = Frame("run", 12, 3, 9, 1, 7, ("graphics", 11))
+        passes = {label: {audit.ARGS: audit.Access(i, 1, 5, audit.ARGS, 1, "-", 12,
+                                                   audit.READ, audit.INDIRECT, 0)}
+                  for i, label in enumerate((audit.DRAW, audit.MARK))}
+
+        def check_both(allocation):
+            # Mutate both records identically so equality cannot hide an invalid allocation.
+            records = [dict(zip(audit.DRAWS.split(),
+                                map(str, (i, i, 1, 5, 1, 0, 12, allocation, 11, 12, 3, 9, 7))))
+                       for i in range(2)]
+            audit.indirect(records, passes, frame)
+
+        maximum = (1 << 64) - 1
+        for invalid in (-1, 0, maximum, maximum+1):
+            with self.assertRaisesRegex(ValueError, "invalid indirect allocation"):
+                check_both(invalid)
+            check_both(maximum-1)
+
     def test_enabled_settings(self):
         for reason, invalid in (
                 ("validation layer", ""),
@@ -385,13 +419,98 @@ def marker_controls(run, alignment, *, scripted=False):
     reject("restored", lambda d: (d / "markers.rgba").write_bytes(image), "marker row")
 
 
+def mixed_controls(run, alignment, *, scripted=False):
+    """Separate command and source mutations from the independent pixel oracle."""
+    root = run / "mixed"
+
+    def inspect(folder, marked):
+        row, = audit.rows(folder / "frame.tsv", audit.FRAME)
+        data = {k: int(v) for k, v in row.items()}
+        frame = Frame(run.name, data["scene"], data["publication"], data["revision"], 1,
+                      data["execution"], ("graphics", data["point"]))
+        capacity = audit.MIXED_CASES[folder.name]
+        draw = bool(capacity and folder.name != "disabled")
+        audit.check(data["capacity"] == capacity and data["indirect"] == int(draw) and
+                    not data["direct"] and frame.execution > 0, "mixed path")
+        if scripted:
+            audit.audit(folder, frame, capacity, draw, alignment, marked=marked, mixed=True)
+        else:
+            with contextlib.redirect_stdout(io.StringIO()):
+                evidence.inspect_mixed(folder, frame, alignment, marked)
+
+    for marked in (False, True):
+        parent = root / "markers" if marked else root
+        for name in audit.MIXED_CASES:
+            inspect(parent / name, marked)
+
+        def reject(name, fault, expected):
+            with tempfile.TemporaryDirectory() as tmp:
+                copy = shutil.copytree(parent / name, Path(tmp) / run.name / parent.relative_to(run) / name)
+                inspect(copy, marked)
+                fault(copy)
+                evidence.reject(lambda: inspect(copy, marked), expected)
+            inspect(parent / name, marked)
+            print("mixed rejected and restored", marked, name, expected)
+
+        def allocation(folder):
+            for row in audit.rows(folder / "draws.tsv", audit.DRAWS):
+                mutate(folder, "draws.tsv", {"pass": row["pass"]}, {"allocation": str((1 << 64)-1)})
+
+        reject("full", allocation, "invalid indirect allocation")
+        target = "9" if marked else "6"
+        reject("two", lambda d: mutate(d, "bindings.tsv", {"pass": target, "field": "groups"},
+                                       {"size": "64"}), "binding")
+        reject("one", lambda d: mutate(d, "bindings.tsv", {"pass": target, "field": "groupCapacity"},
+                                       {"value_or_access": "1"}), "scalar")
+        reject("restored", lambda d: mutate(d, "draws.tsv", {"pass": target}, {"point": "1"}),
+               "indirect source")
+        reject("empty", lambda d: mutate(d, "draws.tsv", {"pass": "7"}, None), "command count")
+        if scripted:
+            continue
+
+        def replace_float(folder, name, offset, value):
+            path = folder / name
+            raw = bytearray(path.read_bytes())
+            audit.check(struct.unpack_from("<f", raw, offset)[0] != value, "unchanged control")
+            struct.pack_into("<f", raw, offset, value)
+            path.write_bytes(raw)
+
+        # The first edit changes the culling decision. The other five still reject
+        # the box, so the exact six frozen coordinates must also be checked.
+        for offset, value in ((16, -8), (20, -2), (24, -1), (32, 2), (36, 2), (40, 1)):
+            reject("empty", lambda d: replace_float(d, "geometries.bin", offset, value), "grid bounds")
+        reject("one", lambda d: replace_float(d, "geometries.bin", 16, -8), "grid bounds")
+        reject("empty", lambda d: replace_float(d, "instances.bin", 16 + 12 * 4, 0), "grid transform")
+        reject("empty", lambda d: replace_float(d, "worldToClip.bin", 15 * 4, 8), "mixed camera")
+        reject("one", lambda d: mutate(d, "sources.tsv", {"file": "groups.bin"}, {"size": "16"}),
+               "source or size")
+        reject("two", lambda d: (d / "arguments.bin").write_bytes(struct.pack("<3I", 2, 1, 1)),
+               "mixed indirect groups")
+        reject("full", lambda d: (d / "groups.bin").write_bytes((parent / "two/groups.bin").read_bytes()),
+               "group")
+
+        def edit_last_section(folder):
+            path = folder / "geometryData.bin"
+            raw = bytearray(path.read_bytes())
+            _, base, *_, ranges = struct.unpack_from("<8I", raw)
+            struct.pack_into("<I", raw, base + ranges + 16, 33)
+            path.write_bytes(raw)
+
+        reject("one", edit_last_section, "grid sections")
+        if marked:
+            reject("restored", lambda d: (d / "markers.rgba").write_bytes(
+                (parent / "full/markers.rgba").read_bytes()), "marker row")
+
+
 def capture_controls(run):
-    """Exercise the same offline reader on isolated copies of a completed two-cube run."""
+    """Exercise the same offline reader on isolated copies of a completed run."""
     evidence.verify(run)
     original = run / "full"
     _, _, alignment = evidence.run_log(run)
     if (run / "markers").exists():
         marker_controls(run, alignment)
+    if (run / "mixed").exists():
+        mixed_controls(run, alignment)
     history_controls(run, alignment)
     record, = audit.rows(original / "frame.tsv", audit.FRAME)
     receipt = {k: int(v) for k, v in record.items()}
@@ -488,6 +607,7 @@ if __name__ == "__main__":
             output = Path(tmp) / "scripted"
             subprocess.run([exe, "scripted", programs, probes, output], check=True)
             marker_controls(output, 512, scripted=True)
+            mixed_controls(output, 512, scripted=True)
     elif args.capture:
         capture_controls(args.capture)
     elif args.scripted_graphs:
@@ -495,5 +615,7 @@ if __name__ == "__main__":
         history_controls(args.scripted_graphs, 512, scripted=True)
         if (args.scripted_graphs / "markers").exists():
             marker_controls(args.scripted_graphs, 512, scripted=True)
+        if (args.scripted_graphs / "mixed").exists():
+            mixed_controls(args.scripted_graphs, 512, scripted=True)
     else:
         unittest.main(argv=[sys.argv[0]])

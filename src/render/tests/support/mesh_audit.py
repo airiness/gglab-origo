@@ -1,4 +1,4 @@
-"""Independent contracts for the fixed two-cube mesh evidence run. No device access."""
+"""Independent graph contracts for the cube and mixed-section fixtures. No device access."""
 
 from collections import defaultdict
 import csv
@@ -167,9 +167,19 @@ CASES.update({key: (12, (1,), 2) for key in EDIT})
 ORIGINAL = ("direct", "full", "unobserved", "half", "cut", "zero", "restored", "left",
             "right", "empty", "disabled", "reenabled", "direct-after")
 MARKER_CASES = ("direct", "full", "half", "cut", "zero", "restored", "empty", "disabled")
+MIXED_GROUPS = 5
+MIXED_CASES = {"full": 3, "two": 2, "one": 1, "zero": 0, "restored": 3, "empty": 3, "disabled": 3}
+MIXED_OFF = {"off": "full", "off-two": "two", "off-restored": "restored"}
 
 
-def scatter(case, marked=False):
+def mixed_order(marked):
+    return ("direct", "full", "two", "one", "zero", "restored",
+            *(() if marked else MIXED_OFF), "empty", "disabled")
+
+
+def scatter(case, marked=False, mixed=False):
+    if mixed and case in ("empty", "disabled"):
+        return "instances", 16 + SCENE_BYTES["instances"] // 2
     instances = {"left": 1, "right": 2, "empty": 2 if marked else 1, "disabled": 2,
                  "reenabled": 2, "right-full": 1}
     if case in instances:
@@ -194,10 +204,12 @@ def view_size(alignment, limit=MAX_CONSTANT_BYTES):
     return size
 
 
-def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False):
+def graph(records, frame, capacity, draw, edit, scatter_bytes, alignment, marked=False, mixed=False):
     ids, versions, passes = {}, defaultdict(int), {}
     sizes = dict(SCENE_BYTES, **{"Scene scatter input": scatter_bytes, ITEMS: max(1, capacity) * 16})
     sizes[ROOT[0]] = view_size(alignment)
+    if mixed:
+        sizes[GROUPS] = MIXED_GROUPS * 16
     current = iter(records)
     for index, (label, names, writes) in enumerate(schedule(draw, edit, marked)):
         accesses = passes[label] = {}
@@ -240,9 +252,10 @@ def check_binding(row, a, field):
           f"binding {a.index}.{field} expected {a.name} token {a.slot} range [0,{size})")
 
 
-def bindings(records, passes, capacity, draw):
+def bindings(records, passes, capacity, draw, mixed=False):
     expected = {}
-    values = {"capacity": capacity, "frustumCulling": 1, "groupCapacity": 12}
+    values = {"capacity": capacity, "frustumCulling": 1,
+              "groupCapacity": MIXED_GROUPS if mixed else 12}
     for label, (program, views, scalars) in PROGRAMS.items():
         if label == MARK and MARK not in passes:
             continue
@@ -284,7 +297,7 @@ def shader_readers(stages):
     return "ShaderRead@" + "|".join(stage for stage in order if stage in stages)
 
 
-def resources(capacity, draw, observed):
+def resources(capacity, draw, observed, mixed=False):
     # Every transient here is a GPU-only UAV. GeometryWork and MeshWork allocate in
     # this order. Capture adds CopySource only to the resources actually requested.
     yield ITEMS, max(1, capacity) * 16, True, observed
@@ -293,12 +306,12 @@ def resources(capacity, draw, observed):
     yield BUCKET, 16, True, True
     if draw:
         yield COUNTER, 16, True, False
-        yield GROUPS, SCENE_BYTES[GROUPS], True, observed
+        yield GROUPS, MIXED_GROUPS * 16 if mixed else SCENE_BYTES[GROUPS], True, observed
         yield HEADER, 16, True, observed
         yield ARGS, SCENE_BYTES[ARGS], False, observed
 
 
-def prior_readers(target, marked=False):
+def prior_readers(target, marked=False, mixed=False):
     """Replay the fixed requests, including uncaptured frames, without reading a trace.
 
     Each frame completes before the next acquisition. The nth allocation with the
@@ -307,18 +320,22 @@ def prior_readers(target, marked=False):
     """
     slots = {}
     tables = {name: set() for name in ROOT[1:] + (GEOMETRY,)}
-    for case in (MARKER_CASES if marked else ORIGINAL + RIGHT + OFF + EDIT):
+    order = MARKER_CASES if marked else ORIGINAL + RIGHT + OFF + EDIT
+    for case in (mixed_order(marked) if mixed else order):
         if case in ("direct", "direct-after"):
             for stages in tables.values():
                 stages.add("Vertex")
             continue
-        if case in CASES:
+        if mixed:
+            capacity = MIXED_CASES[MIXED_OFF.get(case, case)]
+            enabled = case != "disabled"
+        elif case in CASES:
             capacity, _, enabled = CASES[case]
         else:
             capacity = 12 if case == "unobserved" else LIMITS[OFF.index(case)]
             enabled = 2
         draw = bool(capacity and enabled)
-        edit, _ = scatter(case, marked)
+        edit, _ = scatter(case, marked, mixed)
         previous = {name: shader_readers(stages) if stages else None
                     for name, stages in tables.items()}
         if edit:
@@ -336,7 +353,8 @@ def prior_readers(target, marked=False):
         for name in tables:
             tables[name].update(readers[name])
         ordinal = defaultdict(int)
-        for name, size, srv, copy in resources(capacity, draw, case in CASES):
+        observed = case in (MIXED_CASES if mixed else CASES)
+        for name, size, srv, copy in resources(capacity, draw, observed, mixed):
             spec = (size, srv, copy, name == ARGS)
             key = spec, ordinal[spec]
             ordinal[spec] += 1
@@ -468,11 +486,11 @@ class Synchronization:
         return restore
 
 
-def synchronize(lines, passes, tickets, case, marked=False):
+def synchronize(lines, passes, tickets, case, marked=False, mixed=False):
     accesses = [a for group in passes.values() for a in group.values()]
     resident = case != "disabled"
     sync = Synchronization(lines, accesses, idle_geometry=resident and EXPAND not in passes)
-    previous, readers = prior_readers(case, marked)
+    previous, readers = prior_readers(case, marked, mixed)
     writers = {}
     first = {}
     for a in accesses:
@@ -529,20 +547,20 @@ def indirect(records, passes, frame):
     for row, access in zip(records, commands):
         if allocation is None:
             allocation = int(row["allocation"])
-            check(allocation > 0, "invalid indirect allocation")
+            check(0 < allocation < (1 << 64) - 1, "invalid indirect allocation")
         expected = (access.index, access.index, access.slot, access.resource, access.version,
                     0, 12, allocation, frame.submission[1], frame.scene, frame.publication,
                     frame.revision, frame.execution)
         check(list(row.values()) == list(map(str, expected)), "indirect source, range or submission")
 
 
-def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_file=False):
+def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_file=False, mixed=False):
     case = directory.name
-    edit, size = scatter(case, marked)
+    edit, size = scatter(case, marked, mixed)
     passes = graph(rows(directory / "graph.tsv", GRAPH), frame, capacity, draw, edit, size, alignment,
-                   marked)
-    bindings(rows(directory / "bindings.tsv", INPUTS, short=True), passes, capacity, draw)
-    if marked or command_file or (directory / "draws.tsv").exists():
+                   marked, mixed)
+    bindings(rows(directory / "bindings.tsv", INPUTS, short=True), passes, capacity, draw, mixed)
+    if marked or mixed or command_file or (directory / "draws.tsv").exists():
         indirect(list(rows(directory / "draws.tsv", DRAWS)), passes, frame)
 
     # Independent ticket plan. Derive the source from the checked producer (or the actual
@@ -562,5 +580,5 @@ def audit(directory, frame, capacity, draw, alignment, *, marked=False, command_
         plan.append((MARK, MARKERS, "markers.rgba"))
     tickets = [passes[label][name] for label, name, _ in plan]
     synchronize((directory / "sync.txt").read_text(encoding="utf-8").splitlines(),
-                passes, tickets, case, marked)
+                passes, tickets, case, marked, mixed)
     return {file: a for (_, _, file), a in zip(plan, tickets)}

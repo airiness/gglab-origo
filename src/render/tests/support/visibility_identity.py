@@ -105,9 +105,15 @@ def geometry_section(storage, geometry, handle, section):
         check(offset % WORD.size == 0 and end <= length, name)
         return memoryview(storage)[base + offset:base + end]
 
-    first, count = element(stream(ranges, SECTION, sections, "section range"), SECTION,
-                           section, "section")
-    check(count and first + count <= triangles, "triangle range")
+    # The published geometry must be fully partitioned, even if the working prefix
+    # stops before the last section or the caller requests a later section first.
+    partitions = stream(ranges, SECTION, sections, "section range")
+    cursor = 0
+    for start, span in SECTION.iter_unpack(partitions):
+        check(start == cursor and span and start + span <= triangles, "triangle range")
+        cursor += span
+    match(cursor, triangles, "section coverage")
+    first, count = element(partitions, SECTION, section, "section")
     vertex_data = stream(positions, POSITION, vertices, "positions")
     index_data = stream(indices, WORD, triangles * 3, "indices")
     for corner in range(3 * first, 3 * (first + count)):
