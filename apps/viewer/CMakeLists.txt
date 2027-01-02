@@ -514,7 +514,7 @@ endif()
 if(WIN32 AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE AND PROJECT_IS_TOP_LEVEL
     AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     add_executable(origo-viewer-live-tests tests/LiveCaptureTests.cpp tests/check_live.py
-        tests/check_live_window.py tests/check_handoff.py)
+        tests/check_live_window.py tests/check_handoff.py tests/check_capture_handoff.py)
     target_compile_definitions(origo-viewer-live-tests PRIVATE ${viewerProfilingDefinitions})
     target_link_libraries(origo-viewer-live-tests PRIVATE origo::viewer origo::graph_capture
         origo::render_session nlohmann_json::nlohmann_json)
@@ -529,6 +529,13 @@ if(WIN32 AND ORIGO_BUILD_VIEWER_WINDOW AND ORIGO_BUILD_CAPTURE AND PROJECT_IS_TO
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_live.py" "$<TARGET_FILE:origo-viewer-live-tests>"
         "${viewerLive}")
     set_tests_properties(origo-viewer-live-evidence PROPERTIES LABELS "core;viewer;capture" TIMEOUT 15)
+    if(ORIGO_BUILD_CAPTURE_IO AND NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+        add_test(NAME origo-viewer-capture-handoff COMMAND "${Python3_EXECUTABLE}" -B -E -S
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_capture_handoff.py" test
+            "$<TARGET_FILE:origo-snapshot-tests>" "$<TARGET_FILE:origo-capture>"
+            "${PROJECT_BINARY_DIR}/capture-reader.pyz" "${PROJECT_BINARY_DIR}/capture-mcp.pyz")
+        set_tests_properties(origo-viewer-capture-handoff PROPERTIES LABELS "core;viewer;capture" TIMEOUT 45)
+    endif()
     set_tests_properties(origo-viewer-live-pipe PROPERTIES LABELS "extended;viewer;capture" TIMEOUT 45)
 else()
     origo_exclude_sources(tests/LiveCaptureTests.cpp)

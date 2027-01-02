@@ -165,6 +165,93 @@ foreach ($version in "timing-a", "timing-b") {
 The [archive checks](../../../src/devtools/capture/tests/README.md#frozen-executions)
 also cover nonempty ranges, independent graphs, relocation and tampered origins.
 
+### Correlating saved host and reader records
+
+[check_capture_handoff.py](check_capture_handoff.py) reads saved records only.
+Run it from the repository root with a trusted reader built from the same source.
+Keep each process in a separate directory. A Run, operation, graph, submission,
+scene or color number can recur in another process. Keep full decimal identities
+and save the command, process ID, backend, deployed program hashes, diagnostics
+and exit status alongside each record.
+
+For the fixed overview use `--execution-receipts --courtyard-shot overview`
+with `--capture-offscreen`. Match the chosen producer and observation options.
+The default Mesh capacity is the full map count. Add `--capacity 0` for
+`--mesh-capacity 0`, or `--statistics` for Statistics at the selected capacity.
+
+```powershell
+$check = "apps/viewer/tests/check_capture_handoff.py"
+python -E -B -S $check receipts $log --backend $backend --adapter $adapter --producer mesh --strict-validation
+if ($LASTEXITCODE) { throw "Viewer receipts failed" }
+```
+
+Each publication must match both execution receipts and the scene and composite
+graphs. The color export's producer pass is local to the scene graph. An output
+dependency identifies the primary execution. Neither establishes a GPU group
+count. Use [the Hub reader](../../hub/tests/check_mesh_handoff.py) on the whole
+Hub log to keep each visit and its releases separate.
+
+Keep the native runtime details. Vulkan requires the loader and device API
+versions. For D3D12, save the original command as a JSON argument array next
+to the log (for example `mesh.command.json` for `mesh.log`) or pass the original
+absolute executable path with `--viewer`. The requested and loaded SDK versions
+must agree. The reader compares the recorded core path to the executable's
+`D3D12/D3D12Core.dll` using Windows path rules, even after relocation. Verify
+the original files separately against the run's deployment hashes.
+
+Window submission evidence requires Direct. The window argument tests exercise
+the rejection of Mesh with `--capture-submissions` before device setup. For a
+lit Direct courtyard with automatic Statistics and authorized live export, retain these
+files in `$records` from one explicitly selected process.
+
+| File | Source |
+| --- | --- |
+| `host.json` | Launched process integer `pid`, `backend` and exact emitted `endpoint` |
+| `status.json`, `show.json` | Live CLI JSON for that endpoint and chosen primary operation and submission |
+| `mcp.json` | Read-only MCP `show_submission` structured result for that same pair |
+| `online.json`, `offline.json` | Negotiated MCP tool names in a `tools` array per session |
+| `unshared.json` | MCP `shared_selection` result with status `not-found` for the private panel |
+| `freeze.json`, `export.json` | Completed live job replies for that submission and frozen ID |
+| `selection.json` | Saved reference or an explicitly labeled local lookup reference for the exported pair |
+| `inspect.log`, `reader.json` | Successful `origo-capture inspect` and `capture-reader.pyz` output on the exported package |
+| `opened.json` | Read-only MCP `open_snapshot` structured result, omitting the opaque handle |
+
+Use just the live query and freeze/export capabilities, without Detailed or
+report access. Select a settled pair while it is still retained. Live query
+cutoffs can advance independently of the frozen cutoff. A local reference does
+not establish that anyone shared a selection from the panel.
+
+History positions count notifications. The reader walks the native publication,
+output and Work events in order. Each append and eviction advances the position.
+An acquire skip updates the row once. A submitted output updates it at binding
+and again at presentation, which can follow a retry. Work updates a retained row
+when delivered. A delivery after eviction may still update a held copy.
+
+Live snapshots are published between ticks. Without timing tickets the next
+tick drains every settled row before polling or submitting more work. A missing
+drain can therefore rule out an intermediate position. Deliveries pending at
+shutdown count toward final settlement after live access has been revoked.
+The reader checks each reported eviction watermark, the final position and
+the notifications possible between reads. A successful query and freeze must
+see the settled pair before eviction. A private panel reply describes only its
+own head. With additional profile projection the reader checks necessary lower
+bounds. It does not reconstruct unreported profile activity or exact timestamps.
+
+```powershell
+$reader = "$build/capture-reader.pyz"
+python -E -B -S $check direct $package $records $log --reader $reader --backend $backend --adapter $adapter --strict-validation
+if ($LASTEXITCODE) { throw "Direct handoff failed" }
+python -E -B -S $check snapshot $package $records --reader $reader
+if ($LASTEXITCODE) { throw "Offline handoff failed" }
+```
+
+The snapshot check only needs the last three rows of files. It checks agreement
+with the frozen evidence even when presentation failed. Neither check samples
+screen pixels. In a top-level Windows engine build with Viewer window, Capture,
+Capture IO and testing enabled, build `origo-snapshot-tests` and run CTest
+`origo-viewer-capture-handoff` for CPU controls. This uses the packaged MCP
+operation without SDK transport or a running Viewer.
+
 ## Investigation panel
 
 Use both Capture options and the [selected device](README.md#select-a-device).
