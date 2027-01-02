@@ -13,6 +13,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_replay import MAPS, RUNS, check, decoded_work, prepare, run, verify as verify_run, workload
 from mesh_reader import SCRIPTED, compare, decoded, digest, foundry, scripted_inputs
+from mesh_submission_cases import script_controls
 from visibility_cases import ALL, CUBES, make_work, raster, scene_views
 from visibility_reference import BLUE
 from check_pressure import execution, floats, positions, schedule, transform
@@ -355,6 +356,8 @@ def exercise(record, shaders, reader, root):
     clear_controls(root, report)
     (root / "checked.json").write_text(json.dumps(report, indent=2), encoding="ascii")
     reader_controls(root, reader, report)
+    for name in ("full", "culled", "zero", "cut"):
+        script_controls(root / name, reader)
     comparison_controls(root, report)
     controls(root)
     plain = plans[1]

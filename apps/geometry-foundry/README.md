@@ -678,6 +678,45 @@ same-color surface changes. Older Render sets lack a process key and that
 sweep. None of these comparisons fills a missing Foundry capture or proves
 that separate host processes shared a session.
 
+#### Check a Foundry producer submission
+
+Use this separate entry for the two-cube **Detailed** Mesh captures made with
+a controlled observer. Ordinary replays have no producer tickets. Run the
+preceding reader for those, including Direct, plain and Statistics controls.
+The normal host does not request extra readbacks or deploy an observer.
+
+Keep `<case>/mesh/submission.json` and the files it names alongside the
+original `replay.json`, recipe, snapshots and final `color.rgba`. Supply a
+trusted, separately frozen launch record `<case>.pin.json` with `case`, integer
+`run`, `kind` and the `digest` of the whole case directory. Keep the launcher,
+validation log, executable and shader identities with that record. Recomputing
+a pin from an untrusted package cannot establish its origin. The reader never
+launches the host. Use the trusted Capture reader and matching Render
+`check_visibility.py` and `visibility_identity.py` from the source revision.
+
+```powershell
+python -I -B -S "$app/tests/mesh_submission.py" "$runs/full" "$runs/full.pin.json" $reader $support
+if ($LASTEXITCODE) { throw "Producer submission rejected" }
+python -I -B -S "$app/tests/mesh_submission_cases.py" $runs $reader $support
+if ($LASTEXITCODE) { throw "Submission controls failed" }
+```
+
+The second command expects `full`, `cut`, `restore`, `culled`, `zero`,
+`right-six` and `right-cut` from distinct launches. It changes temporary
+copies, refreshes their hashes and checks rejection and recovery. At (38, 32)
+the right-hand cube changes from triangle 11 to 0 while remaining red.
+
+Schema 1 distinguishes a `scripted-plan` (ticket metadata only) from a
+`foundry-device` record. The latter joins the graph and publication to copies
+on the producer point, verifies the original Work order, dispatch arguments,
+groups, scene tables and visibility against independent rays, then compares
+the producer color with the later composite readback byte for byte.
+The report keeps the original replay projection under `replay` and measured
+records under `consumption`. A zero-capacity view has no argument record.
+Its empty list is derived from the physical placeholder. An all-culled view
+still has a measured (0, 1, 1) command. The data does not measure shader
+invocations for groups with no visible pixels.
+
 ### Capacity and dispatch boundaries
 
 The same console host supports the following independent one-tick inputs.

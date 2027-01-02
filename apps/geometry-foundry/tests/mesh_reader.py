@@ -156,9 +156,14 @@ def measured(captures):
 
 def consumption(folder, capacity, scene, records, captures, hits, canonical, data):
     """Recheck the scoped Render bytes with Foundry's independent Work and ray oracles."""
-    header, arguments = records["header"], records["arguments"]
-    instances = captures["instances.bin"][2] if header else None
+    instances = captures["instances.bin"][2] if records["header"] else None
     ordered = logical_items(folder, records["items"], records["bucket"][1], instances, data["edits"])
+    return check_consumption(capacity, scene, records, captures, hits, canonical, data, ordered)
+
+
+def check_consumption(capacity, scene, records, captures, hits, canonical, data, ordered):
+    """Compare the verified logical order, actual groups and decoded hits to independent rays."""
+    header, arguments = records["header"], records["arguments"]
     work = dict(bucket=records["bucket"], items=ordered, groups=records["groups"] or [],
                 count=header[0] if header else 0, commands=[arguments] if arguments else [])
     triangles, passing, _, rays = scene_views(scene)
@@ -170,7 +175,7 @@ def consumption(folder, capacity, scene, records, captures, hits, canonical, dat
         mask = ALL
     compare_visibility(captures["visibility.rgba"][2], work, wanted, mask)
     compare_pixels(captures["color.rgba"][2], wanted, mask)
-    # Compare logical surface keys with the Foundry ray result for this Render prefix.
+    # Compare logical surface keys with the Foundry ray result for this retained prefix.
     # An object's slot or its material's color alone cannot identify the hit.
     keys = canonical.keys()
     for i in mask:
@@ -181,7 +186,7 @@ def consumption(folder, capacity, scene, records, captures, hits, canonical, dat
             birth = tuple(data["births"][surface.slot][2:])
             expected = (birth, keys.geometries[canonical.cube], surface.section,
                         surface.triangle, keys.materials[canonical.paints[surface.material]])
-        check(xy in hits and hits[xy] == expected, f"cross-run reference identity {xy}")
+        check(xy in hits and hits[xy] == expected, f"reference identity {xy}")
     return dict(logicalPrefix=prefix, stablePixels=len(mask),
                 stableHits=sum(wanted[i] is not None for i in mask))
 
