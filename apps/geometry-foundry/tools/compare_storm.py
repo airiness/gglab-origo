@@ -1,4 +1,4 @@
-"""Compare completed Geometry Foundry window recordings."""
+"""Compare completed Geometry Foundry recordings, including pressure replay."""
 
 import argparse
 from collections import Counter
@@ -123,16 +123,19 @@ def read(directory, *, hidden=False):
     meta, *records, close = map(json.loads, rows)
     require(meta["capacity"] == int(capacity) and meta["run"], "Start")
     require(meta.get("hideControls", False) is hidden, "Unexpected controls setting")
-    if hidden:
+    if "pressure" in meta:
+        require(meta["pressure"].get("version") in (1, 2), "Unknown pressure version")
+    if hidden and meta.get("pressure", {}).get("version") != 2:
         require(meta.get("mode") in ("perTick", "scheduled") and
                 not {"pressure", "frustum", "study"}.intersection(meta), "Expected a Storm replay")
     if "pressure" in meta or "frustum" in meta:
         require(not ("pressure" in meta and "frustum" in meta), "Conflicting experiments")
         if "frustum" in meta:
             from frustum_window import verify_history, verify_schedule
+            views, work = verify_history(meta, records, close, text, objects)
         else:
             from pressure_window import verify_history, verify_schedule
-        views, work = verify_history(meta, records, close, text, objects)
+            views, work = verify_history(meta, records, close, text, objects, directory)
         check_schedule(directory, meta, close, views, text, int(end), f'run {meta["run"]}')
         verify_schedule(meta, views, json.loads((directory / "recording.txt.views").read_bytes()))
         return dict(meta, text=text, objects=objects, steps=checkpoints, views=views, work=work)
@@ -260,7 +263,10 @@ def compare(left, right, allow_disabled=False, prefix=None):
     pressure = "pressure" in left
     spatial = "frustum" in left
     require(left.get("frustum") == right.get("frustum"), f"{runs} spatial experiment")
-    require(left.get("pressure") == right.get("pressure"), f"{runs} experiment or budget")
+    require(pressure == ("pressure" in right), f"{runs} experiment")
+    if pressure:
+        for key in ("budget", "maps", "version"):
+            require(left["pressure"][key] == right["pressure"][key], f"{runs} pressure {key}")
     coverage = Counter()
     if pressure:
         from pressure_window import compare_view, verify_schedule
@@ -285,6 +291,8 @@ def compare(left, right, allow_disabled=False, prefix=None):
                 require(x[key] == y[key], f"{at}: plan.{key} {x[key]} vs {y[key]}")
         for key in ("tick", "extent", "revision", "live", "peak", "edits", "tables", "upload",
                     "draws", "lastEmission", "drained", "recovery"):
+            if key == "draws" and pressure and left["pressure"].get("path") != right["pressure"].get("path"):
+                continue  # Direct and Mesh have separate, already verified draw contracts.
             require(a.get(key) == b.get(key), f"{at}: {key}")
         if pressure or spatial:
             coverage[compare_view(a, b, left, right, observe, at)] += 1
@@ -292,6 +300,10 @@ def compare(left, right, allow_disabled=False, prefix=None):
             for key in ("capacity", "tested", "passed", "requested", "effective", "items"):
                 require(left["work"][seq][key] == right["work"][seq][key], f"{at}: Work {key}")
     if pressure or spatial:
+        if pressure:
+            runs += " " + " vs ".join(
+                f'{h.get("target", "window")}/{h.get("path", "legacy Direct")}'
+                for h in (left["pressure"], right["pressure"]))
         return f'{runs}: {len(views)} publications, Work coverage {dict(coverage)}'
     return f'{runs}: {len(views)} publications, Work {"matched" if observe else "omitted"}'
 
@@ -303,7 +315,8 @@ if __name__ == "__main__":
     parser.add_argument("left", type=Path)
     parser.add_argument("right", type=Path)
     parser.add_argument("--allow-disabled", action="store_true")
+    parser.add_argument("--hidden-left", action="store_true", help="Left replay has no UI")
     parser.add_argument("--hidden-right", action="store_true", help="Right Storm replay used --hide-controls")
     parser.add_argument("--prefix", type=Path, help="Saved .views before extra paused frames at the same tick")
     args = parser.parse_args()
-    print(compare(read(args.left), read(args.right, hidden=args.hidden_right), args.allow_disabled, args.prefix))
+    print(compare(read(args.left, hidden=args.hidden_left), read(args.right, hidden=args.hidden_right), args.allow_disabled, args.prefix))

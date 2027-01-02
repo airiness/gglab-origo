@@ -777,7 +777,7 @@ a fresh output path per launch and keep the normal 1024 × 640 client size.
 
 The start matches `recipes/two-cubes.txt`. Two stationary half-metre cubes share
 one six-section mesh, without frustum culling. B overrides the second face with
-green. Both are drawn directly. The fixed camera, two-slot pool, map capacity
+green. Direct with lighting is the default. The fixed camera, two-slot pool, map capacity
 M = 12 and palette belong to pressure plan version 1. The CPU world stays at
 tick 1. Each successful view has its own publication, including idle repeats.
 
@@ -818,7 +818,68 @@ the new interval.
 At C = 8 expect two tested and passed, 12 requested, eight retained and four
 lost. Either cube may contribute the first six. Statistics supplies counts only.
 Off omits the request. A pending group, a full budget and a failed read are
-separate states. The projection never changes the direct drawing.
+separate states. Inspection choices do not select the rendering path.
+
+### Mesh in the window and file replay
+
+Choose `--mesh` with an explicit UUID or LUID at launch for Work Under
+Pressure. The host requires one matching Mesh adapter and validates the
+deployed programs. Failure stops the run. The view uses a single bucket,
+no frustum culling and no directional light. Mesh clears to linear RGBA8
+(2, 3, 6, 255) before sRGB encoding. C now limits both rendering
+and Work. C = M uses full capacity. Smaller C deliberately permits
+truncation, and C = 0 records no indirect draw. A recorded indirect draw
+does not tell you the GPU group count. `--no-work` disables inspection
+without changing the rendering choice.
+
+Use the same window executable for `--offscreen`. This option needs a
+pressure recording, its sidecar and a fresh output directory. It creates
+no window or swapchain. The separate `origo-foundry-offscreen` experiments
+keep their own command line. For example, run the following with a matched
+adapter and the window build described below. Change B's binding, try a
+deferred pair and restore B before closing the first run.
+
+```powershell
+$f = "apps/geometry-foundry"
+& $exe --backend vulkan --adapter $adapter --pressure --mesh --out "$b/edit"
+$plan = @("--backend","vulkan","--adapter",$adapter,"--replay","$b/edit/recording.txt")
+& $exe @plan --mesh --exit-at-end --window-diagnostics --out "$b/repeat"
+& $exe @plan --mesh --offscreen --out "$b/image"
+& $exe @plan --mesh --offscreen --no-work --out "$b/unobserved"
+& $exe @plan --offscreen --out "$b/direct"
+python -I -B -S "$f/tools/compare_storm.py" "$b/edit" "$b/repeat"
+python -I -B -S "$f/tools/compare_storm.py" "$b/repeat" "$b/image" --hidden-right
+python -I -B -S "$f/tools/compare_storm.py" "$b/repeat" "$b/unobserved" --hidden-right --allow-disabled
+python -I -B -S "$f/tools/compare_storm.py" "$b/repeat" "$b/direct" --hidden-right
+```
+
+The shared plan stays at version 1. Each launch independently selects
+its rendering path and destination. **Save + replay** preserves the live
+path. Pressure journal version 2 binds each scene and composite to a Run,
+operation, graph, submission and queue point. A skipped acquisition publishes
+nothing. A rejected Present retries the same image. The reader requires
+one output per publication, a completed run and, for windows, a Presented
+result. It checks the original Work order, camera, light selection, capacity,
+recorded draws, producer point and leased color revision. A window supplies
+no pixel bytes. File replay writes tightly packed sRGB RGBA8
+`color-<sequence>.rgba` images and SHA-256 digests with no presentation
+result. For Mesh the reader tests stable pixel centers against the two
+rotated cubes, using the run's own Detailed prefix when available. Otherwise
+a single legal prefix must explain the samples. Direct images have size and
+digest checks only. The comparison covers the shared plan and observations,
+not equality of image bytes or GPU execution identities across runs.
+Keep the original run directories and external digests together. The journal
+alone cannot authenticate a rewritten package, recover GPU parameters,
+group tables or visibility, or prove what reached the display.
+Old pressure journals retain their Direct checks without version 2 claims.
+Unknown versions fail.
+
+For CPU coverage build `origo-foundry-pressure-record` in a testing window
+build with Vulkan and SPIR-V. Run `ctest --test-dir $b -C Release -R
+'^origo-foundry-pressure-replay$' --output-on-failure`. The test drives the
+host on TestDevice with scripted readbacks, acquisition and presentation.
+It does not start a GPU or desktop window. It also exercises cancellation,
+output rejection, invalid deployment, mismatched source identities and recovery.
 
 ### Repeat
 
@@ -1253,8 +1314,8 @@ For an unobstructed Geometry Storm replay use `--hide-controls` with `--replay`
 and `--exit-at-end`. The same camera, scene submissions, Work plan, composite
 and presentation run without the control panels, grid or selection overlay.
 The window still initializes its UI resources. Closing the window early cancels
-the replay as usual. Live input, paused starts, Pressure, Frustum and the joint
-investigation require their controls.
+the replay as usual. Automatic Pressure replay also accepts this option. Live input, paused starts,
+Frustum and the joint investigation require their controls.
 
 ```powershell
 & $exe --backend $api --adapter $adapter --replay "$original/recording.txt" `

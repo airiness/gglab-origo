@@ -75,6 +75,7 @@ def controls(live, source, root):
     check_pairs(live, 1824)
     original = rows(source)
     first = next(i for i, r in enumerate(original) if r.get("work") == 1)
+    view = next(i for i, r in enumerate(original) if r.get("sequence") == 1)
     full = next(r["result"] for r in original if "work" in r and
                 r["result"]["statistics"]["effective"] == 12)
     # Same frozen scene, before any rebind. Synthetic cards only. The full
@@ -120,15 +121,15 @@ def controls(live, source, root):
         elif label == "rebound":
             expired = next(r["pressure"] for r in data if "pressure" in r and
                            r["pressure"].get("proof", False) is None)
-            expired["proof"] = data[1]["pressure"]["proof"]
+            expired["proof"] = data[view]["pressure"]["proof"]
         elif label == "gap":
             next(r for r in data if r.get("workStatus") == 2)["workStatus"] = 1
         elif label == "proof":
-            data[1]["pressure"]["proof"]["matrix"][0] ^= 1
+            data[view]["pressure"]["proof"]["matrix"][0] ^= 1
         elif label == "failure":
             data[first]["result"]["failure"] = "synthetic read failure"
         else:
-            data[1]["pressure"]["required"] += 1
+            data[view]["pressure"]["required"] += 1
         variant(source, root / label, data)
         rejected(root / label, reason)
     print("restored", compare(live, read(source)))

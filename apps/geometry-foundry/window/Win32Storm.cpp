@@ -1,11 +1,11 @@
 #include "Storm.h"
 
-#include <origo/geometry-foundry/Run.h>
 #include <origo/core/BinaryFile.h>
 #include <SceneRasterPrograms.h>
 #include <FoundryWorkPrograms.h>
 #include <ImGuiProgram.h>
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <thread>
@@ -65,98 +65,92 @@ namespace origo::foundry
                 std::rethrow_exception(failed);
             Require(!result.cleanupFailed, "Storm shutdown failed");
         }
+    }
 
-        void Present(Storm& storm, app::Window& window, rhi::Device& device, rhi::Swapchain& chain,
-                     app::RunResult& result)
+    void RunSession(Storm& storm, rhi::Device& device, const fs::path& root, app::RunResult& result,
+                    const std::function<void(render::SceneSession&)>& body)
+    {
+        result.stage = "programs";
+        const auto load = [&](const auto& programs)
         {
-            result.stage = "programs";
-            std::array<wchar_t, 32768> path{};
-            const auto size =
-                GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-            Require(size && size < path.size(), "Missing executable directory");
-            const auto root = fs::path(path.data()).parent_path();
-            auto overlay = app::ReadImGuiShader(root / app::kImGuiProgram, "Storm");
-            Verify(overlay, app::kImGuiSha256);
-            const auto load = [&](const auto& programs)
+            std::array<Bytes, std::tuple_size_v<std::remove_cvref_t<decltype(programs)>>> bytes;
+            for (size_t i = 0; i < programs.size(); ++i)
             {
-                std::array<Bytes, std::tuple_size_v<std::remove_cvref_t<decltype(programs)>>> bytes;
-                for (size_t i = 0; i < programs.size(); ++i)
-                {
-                    const auto source = root / "SceneShaders" / programs[i].filename;
-                    Require(fs::is_regular_file(source), "Missing " + source.string());
-                    bytes[i] = Check(core::ReadBinaryFile(source));
-                    Verify(bytes[i], programs[i].sha256);
-                }
-                return bytes;
-            };
-            auto [clear, scatter, probe, geometry, composite, clearGeometry] =
-                load(render::kSceneRasterPrograms);
-            auto [compact, append, finalize, fixed, build, checks, consume] = load(kWorkPrograms);
-            render::SceneShaderArtifacts programs{
-                clear,
-                scatter,
-                probe,
-                geometry,
-                composite,
-                clearGeometry,
-                render::CompactWorkShaders{
-                    compact, append, finalize,
-                    render::DetailedWorkShaders{fixed, build, checks, consume}}};
-            result.stage = "scene";
-            app::ImGuiSession ui(device, overlay);
-            ui.UploadFont();
-            constexpr uint64_t kGeometryBytes = 8 * 1024 * 1024;
-            constexpr uint64_t kInspectionBytes = 64 * 1024 * 1024;
-            auto session = Check(
-                render::SceneSession::Create(device, storm.stage->scene, programs, kGeometryBytes,
-                                             {storm.study      ? storm.options.budget
-                                              : storm.pressure ? storm.pressure->budget
-                                                               : kInspectionBytes,
-                                              2}));
-            std::exception_ptr failed;
+                const auto source = root / "SceneShaders" / programs[i].filename;
+                Require(fs::is_regular_file(source), "Missing " + source.string());
+                bytes[i] = Check(core::ReadBinaryFile(source));
+                Verify(bytes[i], programs[i].sha256);
+            }
+            return bytes;
+        };
+        auto [clear, scatter, probe, geometry, composite, clearGeometry] =
+            load(render::kSceneRasterPrograms);
+        auto [compact, append, finalize, fixed, build, checks, consume] = load(kWorkPrograms);
+        render::SceneShaderArtifacts programs{
+            clear,
+            scatter,
+            probe,
+            geometry,
+            composite,
+            clearGeometry,
+            render::CompactWorkShaders{compact, append, finalize,
+                                       render::DetailedWorkShaders{fixed, build, checks, consume}}};
+        std::array<Bytes, kMeshPrograms.size()> mesh;
+        if (storm.options.mesh)
+        {
+            mesh = load(kMeshPrograms);
+            programs.mesh = render::SceneMeshShaders{mesh[0], mesh[1], mesh[2], mesh[3], mesh[4]};
+            for (const auto& program : kMeshPrograms)
+                std::cout << program.filename << " sha256=" << program.sha256 << '\n';
+        }
+        result.stage = "scene";
+        constexpr uint64_t kGeometryBytes = 8 * 1024 * 1024;
+        constexpr uint64_t kInspectionBytes = 64 * 1024 * 1024;
+        auto session =
+            Check(render::SceneSession::Create(device, storm.stage->scene, programs, kGeometryBytes,
+                                               {storm.study      ? storm.options.budget
+                                                : storm.pressure ? storm.pressure->budget
+                                                                 : kInspectionBytes,
+                                                2}));
+        std::exception_ptr failed;
+        try
+        {
+            body(*session);
+        }
+        catch (...)
+        {
+            failed = std::current_exception();
+        }
+        // Drain even when the host failed after a successful scene submission.
+        const auto deadline = Clock::now() + std::chrono::seconds(15);
+        for (;;)
+        {
             try
             {
-                result.stage = "window";
-                window.Show();
-                if (storm.study)
-                    storm.study->backend = result.backend == "Vulkan" ? "vulkan" : "d3d12";
-                storm.Draw(window, device, chain, ui, *session);
+                storm.Collect(*session, true);
             }
             catch (...)
             {
-                failed = std::current_exception();
+                if (!failed)
+                    failed = std::current_exception();
             }
-            // Drain even when the host failed after a successful scene submission.
-            const auto deadline = Clock::now() + std::chrono::seconds(15);
-            for (;;)
+            const auto closed = session->Close();
+            if (closed.canDestroy)
             {
-                try
-                {
-                    storm.Collect(*session, true);
-                }
-                catch (...)
-                {
-                    if (!failed)
-                        failed = std::current_exception();
-                }
-                const auto closed = session->Close();
-                if (closed.canDestroy)
-                {
-                    if (closed.status != render::SceneCloseStatus::Closed)
-                        result.cleanupFailed = true;
-                    break;
-                }
-                if (Clock::now() > deadline)
-                {
-                    std::cerr << "Storm session did not settle" << std::endl;
-                    std::_Exit(EXIT_FAILURE);
-                }
-                std::this_thread::yield();
+                if (closed.status != render::SceneCloseStatus::Closed)
+                    result.cleanupFailed = true;
+                break;
             }
-            if (failed)
-                std::rethrow_exception(failed);
-            Require(!result.cleanupFailed, "Scene close fault");
+            if (Clock::now() > deadline)
+            {
+                std::cerr << "Storm session did not settle" << std::endl;
+                std::_Exit(EXIT_FAILURE);
+            }
+            std::this_thread::yield();
         }
+        if (failed)
+            std::rethrow_exception(failed);
+        Require(!result.cleanupFailed, "Scene close fault");
     }
 
     void Storm::Seal(bool cancelled)
@@ -245,6 +239,10 @@ namespace origo::foundry
                 }
                 else if (key == "--paused")
                     launch.paused = true;
+                else if (key == "--mesh")
+                    launch.mesh = true;
+                else if (key == "--offscreen")
+                    launch.offscreen = true;
                 else if (key == "--no-work")
                     launch.observe = false;
                 else if (key == "--exit-at-end")
@@ -272,31 +270,95 @@ namespace origo::foundry
             Require(!(launch.pressure && launch.frustum), "Choose one experiment");
             Require(!(launch.pressure || launch.frustum) || launch.replay.empty(),
                     "Replay owns its Work plan");
+            Require(!launch.mesh || adapter, "Mesh requires a UUID or LUID");
+            if (launch.offscreen)
+            {
+                Require(!launch.replay.empty() && !launch.output.empty() && !launch.paused,
+                        "Offscreen needs automatic pressure replay and a new --out directory");
+                launch.exitAtEnd = launch.hideControls = true;
+            }
+            result.stage = "programs";
+            std::array<wchar_t, 32768> path{};
+            const auto size =
+                GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            Require(size && size < path.size(), "Missing executable directory");
+            const auto root = fs::path(path.data()).parent_path();
             std::optional<Storm> current(std::in_place, launch);
             result.stage = "device";
             result.backend = backend == rhi::BackendKind::Vulkan ? "Vulkan" : "D3D12";
-            app::Window window({L"OrigoGeometryFoundry",
-                                L"Geometry Storm",
-                                {current->study ? 720u : 1024u, current->study ? 720u : 640u},
-                                launch.diagnostics});
+            std::optional<app::Window> window;
+            if (!launch.offscreen)
+                window.emplace(
+                    app::WindowDesc{L"OrigoGeometryFoundry",
+                                    L"Geometry Storm",
+                                    {current->study ? 720u : 1024u, current->study ? 720u : 640u},
+                                    launch.diagnostics});
             try
             {
-                auto instance = Check(rhi::Instance::Create({backend, true}));
-                auto surface = Check(window.CreateSurface(instance));
-                const rhi::BindlessDesc bindings{1024, 16};
-                auto selection = rhi::SelectAdapters(
-                    Check(instance.EnumerateAdapters({&surface, bindings})), adapter);
+                auto instance = Check(rhi::Instance::Create({backend, !launch.offscreen}));
+                std::optional<rhi::Surface> surface;
+                if (window)
+                    surface.emplace(Check(window->CreateSurface(instance)));
+                auto* presentation = surface ? &*surface : nullptr;
+                const rhi::BindlessDesc bindings{1024, 16, launch.mesh};
+                auto candidates = Check(instance.EnumerateAdapters({presentation, bindings}));
+                if (launch.mesh)
+                {
+                    const auto matches = [&](const auto& candidate)
+                    {
+                        if (const auto* uuid = std::get_if<rhi::AdapterUuid>(&*adapter))
+                            return candidate.adapter.deviceUuid == *uuid;
+                        return candidate.adapter.deviceLuid == std::get<rhi::AdapterLuid>(*adapter);
+                    };
+                    Require(std::ranges::count_if(candidates, matches) == 1,
+                            "Expected one Mesh adapter");
+                    for (auto& candidate : candidates)
+                        if (!candidate.meshShader)
+                            candidate.rejectionReasons.emplace_back("Missing Mesh shader limits");
+                }
+                auto selection = rhi::SelectAdapters(std::move(candidates), adapter);
+                Require(!launch.mesh || selection.attempts.size() == 1,
+                        "Mesh adapter is unavailable");
                 auto device = Check(rhi::CreateOnSelectedAdapter<rhi::Device>(
                     selection, "Geometry Storm",
                     [&](const rhi::AdapterId& id)
                     {
                         return instance.CreateDevice(
-                            id, {.presentation = &surface, .bindless = bindings});
+                            id, {.presentation = presentation, .bindless = bindings});
                     }));
                 Use(device, result,
                     [&]
                     {
                         const auto& info = device.GetAdapterInfo();
+                        if (launch.mesh)
+                        {
+                            const auto& selected =
+                                selection.candidates.at(selection.attempts.front()).adapter;
+                            const auto enabled = device.GetBindlessInfo();
+                            Require(selected.deviceUuid == info.deviceUuid &&
+                                        selected.deviceLuid == info.deviceLuid && enabled &&
+                                        enabled->resourceCapacity == bindings.resourceCapacity &&
+                                        enabled->samplerCapacity == bindings.samplerCapacity &&
+                                        enabled->strategy ==
+                                            (backend == rhi::BackendKind::Vulkan
+                                                 ? rhi::BindlessStrategy::VulkanMutableV1
+                                                 : rhi::BindlessStrategy::D3d12DirectV1) &&
+                                        enabled->meshShader,
+                                    "Mesh device identity or enablement mismatch");
+                            const auto& limits = *enabled->meshShader;
+                            std::cout << "Mesh local=" << limits.localSize[0] << ","
+                                      << limits.localSize[1] << "," << limits.localSize[2]
+                                      << " invocations=" << limits.invocations
+                                      << " vertices=" << limits.outputVertices
+                                      << " primitives=" << limits.outputPrimitives
+                                      << " outputBytes=" << limits.outputMemoryBytes
+                                      << " sharedBytes=" << limits.sharedMemoryBytes
+                                      << " groups=" << limits.groupCount[0] << ","
+                                      << limits.groupCount[1] << "," << limits.groupCount[2]
+                                      << " total=" << limits.totalGroupCount << '\n';
+                            std::cout << "Mesh enabled resources=" << enabled->resourceCapacity
+                                      << " samplers=" << enabled->samplerCapacity << '\n';
+                        }
                         result.adapter = info.name;
                         std::cout << "Storm run=" << current->run
                                   << " thread=" << GetCurrentThreadId()
@@ -313,16 +375,41 @@ namespace origo::foundry
                             std::cout << item.label << ": " << item.value << '\n';
                         for (const auto& item : info.backendDetails)
                             std::cout << item.label << ": " << item.value << '\n';
-                        const auto extent = window.GetClientExtent();
+                        if (!window)
+                        {
+                            RunSession(*current, device, root, result,
+                                       [&](auto& session)
+                                       {
+                                           result.stage = "offscreen";
+                                           current->ReplayPressure(device, session);
+                                       });
+                            return;
+                        }
+                        const auto extent = window->GetClientExtent();
                         auto chain = Check(rhi::Swapchain::Create(
-                            device, device.GetGraphicsQueue(), surface,
+                            device, device.GetGraphicsQueue(), *surface,
                             {{extent.width, extent.height}, rhi::PresentMode::Fifo}));
                         Use(chain, result,
                             [&]
                             {
                                 for (;;)
                                 {
-                                    Present(*current, window, device, chain, result);
+                                    auto overlay =
+                                        app::ReadImGuiShader(root / app::kImGuiProgram, "Storm");
+                                    Verify(overlay, app::kImGuiSha256);
+                                    app::ImGuiSession ui(device, overlay);
+                                    ui.UploadFont();
+                                    RunSession(
+                                        *current, device, root, result,
+                                        [&](auto& session)
+                                        {
+                                            result.stage = "window";
+                                            window->Show();
+                                            if (current->study)
+                                                current->study->backend =
+                                                    result.backend == "Vulkan" ? "vulkan" : "d3d12";
+                                            current->Draw(*window, device, chain, ui, session);
+                                        });
                                     if (!current->next)
                                     {
                                         break;
@@ -340,10 +427,10 @@ namespace origo::foundry
             }
             catch (...)
             {
-                result.threadQuit = window.HasThreadQuit();
+                result.threadQuit = window && window->HasThreadQuit();
                 throw;
             }
-            result.threadQuit = window.HasThreadQuit();
+            result.threadQuit = window && window->HasThreadQuit();
             std::cout << "Storm shutdown run=" << current->run
                       << " device=closed tick=" << current->State().tick
                       << " sequence=" << current->sequence << " collected=" << current->workSequence

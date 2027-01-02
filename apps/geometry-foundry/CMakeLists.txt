@@ -43,6 +43,7 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
         tests/constant_cases.py tests/check_study.py)
     if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+        get_property(pressureProfiles TARGET origo::shader PROPERTY ORIGO_SHADER_PROFILES)
         add_test(NAME origo-foundry-constant-work COMMAND "${Python3_EXECUTABLE}" -I -B -S
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/constant_cases.py")
         set_tests_properties(origo-foundry-constant-work PROPERTIES LABELS core)
@@ -61,7 +62,13 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
     endif()
     origo_deploy_scene_raster(origo-foundry)
     origo_deploy_imgui(origo-foundry)
+    get_property(meshPrograms TARGET origo::render_session PROPERTY ORIGO_SCENE_MESH_PROGRAMS)
+    get_property(rasterPrograms TARGET origo::render_session PROPERTY ORIGO_SCENE_RASTER_PROGRAMS)
+    get_property(digests TARGET origo::render PROPERTY ORIGO_SHADER_DIGEST_DIRECTORY)
     get_property(root TARGET origo::render PROPERTY ORIGO_SHADER_GENERATED_DIRECTORY)
+    if(NOT digests OR NOT meshPrograms OR NOT rasterPrograms)
+        message(FATAL_ERROR "Foundry Mesh requires producer digests and both scene program lists")
+    endif()
     set(directory "${CMAKE_CURRENT_BINARY_DIR}/storm-work/$<CONFIG>")
     set(manifest "${directory}/FoundryWorkPrograms.h")
     target_include_directories(origo-foundry-window PRIVATE "${directory}"
@@ -70,13 +77,42 @@ if(ORIGO_BUILD_FOUNDRY_WINDOW)
     add_custom_target(origo-foundry-work
         COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${root}/SceneShaders"
             "-DDESTINATION=$<TARGET_FILE_DIR:origo-foundry>/SceneShaders" "-DMANIFEST=${manifest}"
+            "-DMESH_PROGRAMS=${meshPrograms}" "-DRASTER_PROGRAMS=${rasterPrograms}"
+            "-DDIGESTS=${digests}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/DeployWork.cmake"
         BYPRODUCTS "${manifest}" VERBATIM)
-    add_dependencies(origo-foundry-work origo_render-bytecode)
+    add_dependencies(origo-foundry-work origo_render-bytecode origo-foundry-scene-raster)
     add_dependencies(origo-foundry-window origo-foundry-work origo-foundry-imgui
         origo-foundry-scene-raster)
 else()
     origo_exclude_sources(${studyCapture} ${stormSources} ${entryHeader} window/Main.cpp)
+endif()
+
+if(TARGET origo-foundry-window AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND
+   TARGET origo_rhi_test_support AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND
+   ORIGO_ENABLE_VULKAN AND "spirv_1_6" IN_LIST pressureProfiles)
+    set(pressureTest origo-foundry-pressure-record)
+    add_executable(${pressureTest} tests/PressureReplay.cpp tests/pressure_replay_cases.py)
+    target_include_directories(${pressureTest} PRIVATE .)
+    target_link_libraries(${pressureTest} PRIVATE origo-foundry-window origo-foundry-simulation
+        origo::geometry origo::render_session origo::app_imgui origo::window_submission
+        nlohmann_json::nlohmann_json origo_rhi_test_support)
+    if(ORIGO_BUILD_CAPTURE AND ORIGO_BUILD_CAPTURE_IO AND "graph_capture" IN_LIST ORIGO_APP_COMPONENTS)
+        target_compile_definitions(${pressureTest} PRIVATE ORIGO_FOUNDRY_CAPTURE=1)
+        target_link_libraries(${pressureTest} PRIVATE origo::graph_capture origo::capture_io)
+    else()
+        target_compile_definitions(${pressureTest} PRIVATE ORIGO_FOUNDRY_CAPTURE=0)
+    endif()
+    add_dependencies(${pressureTest} origo-foundry)
+    set_property(TARGET ${pressureTest} PROPERTY FOLDER "Tests/Geometry Foundry")
+    origo_set_msvc_options(${pressureTest})
+    origo_source_tree(${pressureTest} .)
+    add_test(NAME origo-foundry-pressure-replay COMMAND "${Python3_EXECUTABLE}" -I -B -S
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/pressure_replay_cases.py" "$<TARGET_FILE:${pressureTest}>"
+        "$<TARGET_FILE_DIR:origo-foundry>")
+    set_tests_properties(origo-foundry-pressure-replay PROPERTIES LABELS core)
+else()
+    origo_exclude_sources(tests/PressureReplay.cpp)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)

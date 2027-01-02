@@ -1,6 +1,9 @@
 """Independent reader for the frozen Two Cubes window. Never infer a reservation past E."""
 
-from check_pressure import (CASES, INDICES, array, bits, check, expect, positions, transform,
+import hashlib
+import math
+
+from check_pressure import (CASES, GREEN, INDICES, RED, YAW, array, bits, check, expect, floats, positions, transform,
                             uint, verify_result)
 
 
@@ -63,10 +66,184 @@ def section(data, row, first):
            "published inputs")
 
 
-def verify_history(meta, records, close, text, objects):
+def execution(meta, row, n, *, output=False):
+    # A journalled pressure operation allocates two graph/submission pairs from
+    # one run-local ExecutionIds. Acquiring or retrying Present allocates none.
+    operation = (n-1)*5 + 1
+    graph = operation + (3 if output else 1)
+    expect(row["execution"], [meta["run"], operation, graph, graph+1, row["point"]],
+           "output execution" if output else "scene execution")
+
+
+EYE = (.7, 1.5, 3.7)
+DIRECT_CLEAR = (.006, .012, .024, 1)
+MESH_CLEAR = (2/255, 3/255, 6/255, 1)
+FOV = math.radians(47)
+
+
+def camera():
+    # Independent orthonormal basis for the fixed right-handed view.
+    distance = math.sqrt(.7**2 + 1.24**2 + 3.7**2)
+    horizontal = math.hypot(.7, 3.7)
+    z = (.7/distance, 1.24/distance, 3.7/distance)
+    x = (3.7/horizontal, 0, -.7/horizontal)
+    y = (z[1]*x[2], z[2]*x[0]-z[0]*x[2], -z[1]*x[0])
+    return x, y, z
+
+
+def verify_camera(info, mesh):
+    axes = camera()
+    matrix = [v for column in zip(*axes) for v in (*column, 0)]
+    matrix.extend(-sum(u*v for u, v in zip(axis, EYE)) for axis in axes)
+    expect(info["clear"], bits(*(MESH_CLEAR if mesh else DIRECT_CLEAR)), "linear clear")
+    for field, expected in (("camera", matrix+[1]), ("projection", [FOV, .1])):
+        actual = [uint(i, field) for i in array(info[field], field)]
+        check(len(actual) == len(expected) and all(
+            abs(u-v) < 1e-6 for u, v in zip(floats(actual), expected)), "view "+field)
+
+
+def verify_image(data, view, result):
+    # Quantization happens twice: linear scene color, then the sRGB composite.
+    def encode(value):
+        v = round(255*value)/255
+        return round(255*(1.055*v**(1/2.4)-.055 if v > .0031308 else 12.92*v))
+
+    clear = bytes([*map(encode, MESH_CLEAR[:3]), 255])
+    plan = view["pressure"]["plan"]
+    w, h = view["extent"]
+    if not plan["capacity"]:
+        check(data == clear*(w*h), "zero-capacity clear")
+        return
+    case = CASES["uneven" if plan["uneven"] else "two-cubes"]
+    blocks = [[(i, j) for j in range(length)] for i, length in enumerate(case.lengths)]
+    # No Detailed result: require one *whole* legal prefix to explain the samples.
+    candidates = [(blocks[i]+blocks[1-i])[:plan["capacity"]] for i in (0, 1)]
+    if result and result["detailed"]:
+        candidates = [[tuple(item[:2]) for item in result["list"] if item[2]]]
+    right, up, back = camera()
+    scale = math.tan(FOV/2)/h
+    # Bound work even for large windows. Skip seams within 2 mm of any cube edge.
+    step = max(1, max(w, h)//64)
+
+    def centers(length):
+        # A narrow axis may end before the first regular sample.
+        return range(step//2, length, step) or (length//2,)
+
+    sampled = 0
+    for y in centers(h):
+        for x in centers(w):
+            dx, dy = (2*x+1-w)*scale, (h-2*y-1)*scale
+            ray = tuple(dx*r + dy*u - b for r, u, b in zip(right, up, back))
+            hits = []
+            stable = True
+            for slot, center in enumerate(case.origins):
+                half = .1875 if case.mesh(slot) else .25
+                c, s = math.cos(YAW[slot]), math.sin(YAW[slot])
+                ox, oy, oz = EYE[0]-center, EYE[1]-.26, EYE[2]
+                origin = (c*ox-s*oz, oy, s*ox+c*oz)
+                direction = (c*ray[0]-s*ray[2], ray[1], s*ray[0]+c*ray[2])
+                for face in range(6):
+                    axis = face//2
+                    if abs(direction[axis]) < 1e-10:
+                        continue
+                    plane = -half if face%2 else half
+                    t = (plane-origin[axis])/direction[axis]
+                    if t <= 0:
+                        continue
+                    edge = max(abs(origin[i]+t*direction[i]) for i in range(3) if i != axis)
+                    if abs(edge-half) < .002:
+                        stable = False
+                    if edge < half:
+                        hits.append((t, (slot, min(face, case.lengths[slot]-1))))
+            if stable:
+                offset = 4*(w*y+x)
+                pixel = data[offset:offset+4]
+                hits.sort()
+
+                def matches(prefix):
+                    for _, key in hits:
+                        if key in prefix:
+                            return pixel == (GREEN if key == (1, 1) else RED)
+                    return pixel == clear
+
+                candidates = [prefix for prefix in candidates if matches(prefix)]
+                check(candidates, f"Mesh pixel {x},{y} sequence {view['sequence']}")
+                sampled += 1
+    check(sampled > 0, f"no stable Mesh samples for sequence {view['sequence']}")
+
+
+def verify_render(meta, row, case, plan, n):
+    columns = {"color", "draws", "editUs", "edits", "execution", "extent", "lit", "live", "peak",
+               "pick", "point", "prepareUs", "pressure", "revision", "scene", "sequence", "tables",
+               "tick", "triangles", "upload", "workStatus"}
+    check(row.keys() <= columns | {"counts", "mesh", "terminalPanel", "lastEmission", "drained",
+                                    "recovery", "bookmark"}, "unexpected pressure fields")
+    check(row["pressure"].keys() == {"plan", "bindings", "camera", "clear", "projection", "proof",
+                                     "required", "outstanding"}, "pressure inputs")
+    execution(meta, row, n)
+    check(uint(row["color"], "scene color", 64), "empty color revision")
+    mesh = meta["pressure"]["path"] == "mesh"
+    verify_camera(row["pressure"], mesh)
+    expect(row["lit"], not mesh, "light selection")
+    expect(row["triangles"], 0 if mesh else 24, "direct triangles")
+    expect(row["draws"], 0 if mesh else case.demand, "direct draws")
+    if mesh:
+        capacity = plan["capacity"]
+        expect(row["mesh"], dict(capacity=capacity, cull=False, experimental=capacity < case.maps,
+                                  mayTruncate=capacity < case.demand, indirectDraws=int(capacity > 0)),
+               "Mesh receipt")
+    else:
+        check("mesh" not in row, "unexpected Mesh receipt")
+
+
+def verify_output(meta, row, view, generation):
+    execution(meta, row, view["sequence"], output=True)
+    expect(row["source"], [view[k] for k in ("scene", "sequence", "revision", "point", "color")],
+           "composite source")
+    common = {"execution", "source", "ui", "output", "point", "producer", "present"}
+    check(bool(uint(row["ui"], "UI")) != meta.get("hideControls", False), "control overlay")
+    if meta["pressure"]["target"] == "window":
+        check(row.keys() == common | {"generation", "retries"}, "window output fields")
+        uint(row["retries"], "Present retries")
+        expect(row["present"], 0, "presentation")
+        current = uint(row["generation"], "generation", 64)
+        check(current >= generation, "stale swapchain")
+        return current
+    check(row.keys() == common | {"file", "sha256"}, "offscreen output fields")
+    expect(row["present"], None, "offscreen presentation")
+    name = f'color-{view["sequence"]}.rgba'
+    expect(row["file"], name, "image origin")
+    return generation
+
+
+def read_image(directory, row, view):
+    path = directory / row["file"]
+    check(path.is_file() and not path.is_symlink(), "missing replay image")
+    data = path.read_bytes()
+    w, h = view["extent"]
+    check(len(data) == 4*w*h, "incomplete replay image")
+    expect(row["sha256"], hashlib.sha256(data).hexdigest(), "replay bytes")
+    return data
+
+
+def verify_history(meta, records, close, text, objects, directory=None):
     header = meta["pressure"]
     budget = uint(header["budget"], "budget")
-    expect(header, dict(version=1, maps=12, budget=budget), "pressure header")
+    traced = header["version"] == 2
+    generation = 1
+    files = []
+    if traced:
+        path, target = header["path"], header["target"]
+        expect(header, dict(version=2, maps=12, budget=budget, path=path, target=target),
+               "pressure header")
+        check(meta.keys() <= {"run", "capacity", "observe", "mode", "pressure", "hideControls",
+                              "planned", "scheduleSha256"}, "unexpected pressure metadata")
+        check(path in ("direct", "mesh") and target in ("window", "offscreen"), "unknown render path")
+        check(target == "window" or directory is not None and meta["mode"] == "scheduled"
+              and meta.get("hideControls") is True,
+              "offscreen replay contract")
+    else:
+        expect(header, dict(version=1, maps=12, budget=budget), "pressure header")
     expect(meta["capacity"], 2, "object capacity")
     check(budget in (1824, 3168) and type(meta["observe"]) is bool and
           uint(meta["run"], "run", 64) and meta["mode"] in ("live", "scheduled"), "pressure run")
@@ -89,13 +266,27 @@ def verify_history(meta, records, close, text, objects):
     at = "start"
     try:
         for row in records:
-            if "sequence" in row:
+            check(len({"sequence", "output", "work", "reclaimed", "acquire"}.intersection(row)) == 1,
+                  "ambiguous journal row")
+            if not traced:
+                check(not {"execution", "source", "mesh", "acquire", "file"}.intersection(row),
+                      "unexpected legacy evidence")
+            if "acquire" in row:
+                check(traced and target == "window" and row.keys() == {"acquire", "after", "generation"}
+                      and n == output and uint(row["acquire"], "acquire") <= 2, "invalid acquire retry")
+                expect(row["after"], n, "acquire advanced scene")
+                if meta["mode"] == "scheduled":
+                    check(n < uint(meta["planned"], "planned", 64), "acquire after scheduled end")
+                check(uint(row["generation"], "generation", 64) >= generation, "stale acquisition")
+                generation = row["generation"]
+            elif "sequence" in row:
                 n += 1
                 at = f"sequence {n}"
                 check(output == n-1, "missing output")
                 info = row["pressure"]
                 plan = info["plan"]
                 if "terminalPanel" in row:
+                    check(not meta.get("hideControls"), "terminal panel without UI")
                     expect(row["terminalPanel"], True, "terminal panel")
                     check(meta["mode"] == "scheduled" and n == meta["planned"] == close["sequence"],
                           "terminal publication")
@@ -117,7 +308,14 @@ def verify_history(meta, records, close, text, objects):
                     revision += 1
                 expect(row["edits"], edits, "scene edits")
                 expect(row["revision"], revision, "revision")
-                expect(row["draws"], case.demand, "direct draws")
+                if traced:
+                    verify_render(meta, row, case, plan, n)
+                    # This host waits for the previous composite before acquiring the
+                    # single reusable lease. Resizing replaces the underlying texture.
+                    same_extent = views and views[-1]["extent"] == row["extent"]
+                    expect(row["color"], views[-1]["color"]+2 if same_extent else 1, "leased color")
+                else:
+                    expect(row["draws"], case.demand, "direct draws")
                 if "counts" in row:
                     expect(row["counts"]["failed"], 0, "failed edits")
                 meshes, inputs = source(scene, case)
@@ -140,11 +338,17 @@ def verify_history(meta, records, close, text, objects):
                 last = plan
                 views.append(row)
             elif "output" in row:
+                check(n == output+1, "output coverage")
                 expect(row["output"], n, "output sequence")
                 expect(row["producer"], point, "output producer")
-                expect(row["present"], 0, "presentation")
-                check(n == output+1 and uint(row["point"], "output point", 64) > point
-                      and uint(row["ui"], "UI") > 0, "output coverage")
+                check(uint(row["point"], "output point", 64) > point, "output coverage")
+                if traced:
+                    generation = verify_output(meta, row, views[-1], generation)
+                    if target == "offscreen":
+                        files.append(row)
+                else:
+                    expect(row["present"], 0, "presentation")
+                    check(uint(row["ui"], "UI") > 0, "missing UI")
                 output, point = n, row["point"]
             elif "work" in row:
                 seq = uint(row["work"], "Work origin", 64)
@@ -158,6 +362,8 @@ def verify_history(meta, records, close, text, objects):
                 expect(row["after"], n, "delivery age")
                 check(type(row["closing"]) is bool and (not row["closing"] or n == close["sequence"]), "drain phase")
                 check(n == min(close["sequence"], seq+int(plan["defer"])), "poll cadence")
+                if traced:
+                    check(row.keys() == {"work", "after", "selected", "closing", "result"}, "Work fields")
                 result = row["result"]
                 check("failure" not in result, f"failed Work: {result.get('failure')}")
                 prefix = verify_result(data, dict(view, result=result), plan["capacity"],
@@ -174,6 +380,14 @@ def verify_history(meta, records, close, text, objects):
                 expect(row["after"], n, "retirement")
                 check(uint(row["reclaimed"], "reclaimed", 64), "empty retirement")
         check(n and n == output and not pending, f"missing output or Work {list(pending)}")
+        if traced and directory is not None:
+            for image, view in zip(files, views):
+                at = f"image {view['sequence']}"
+                pixels = read_image(directory, image, view)
+                if path == "mesh":
+                    verify_image(pixels, view, work.get(view["sequence"]))
+            files = {f"color-{i+1}.rgba" for i in range(n)} if target == "offscreen" else set()
+            check({p.name for p in directory.glob("color-*.rgba")} == files, "replay file inventory")
         expect(close["closed"], True, "close")
         expect(close["sequence"], n, "view count")
         expect(close["tick"], 1, "last tick")

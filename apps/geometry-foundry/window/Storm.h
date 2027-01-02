@@ -7,6 +7,8 @@
 
 #include <origo/app/ImGuiSession.h>
 #include <origo/app/Window.h>
+#include <origo/app/WindowSubmission.h>
+#include <origo/geometry-foundry/Run.h>
 #include <origo/core/Require.h>
 #include <origo/geometry/ProceduralGeometry.h>
 #include <origo/render/SceneSession.h>
@@ -19,6 +21,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -73,6 +76,8 @@ namespace origo::foundry
         Json previous;
         uint32_t capacity = 6;
         uint64_t budget = kPairBudget;
+        bool mesh = false;
+        bool offscreen = false;
     };
 
     struct Binding
@@ -128,6 +133,7 @@ namespace origo::foundry
         void Queue(const Intent& intent);
         void Advance();
         bool InViewport(glm::ivec2 point) const;
+        void SetView(rhi::Extent2D size);
         void Frame(app::ImGuiSession& ui, rhi::Extent2D size);
         void Collect(render::SceneSession& session, bool closing);
         void SavePrefix(const fs::path& path) const;
@@ -135,6 +141,16 @@ namespace origo::foundry
         void Log(const Json& item);
         void Draw(app::Window& window, rhi::Device& device, rhi::Swapchain& chain,
                   app::ImGuiSession& ui, render::SceneSession& session);
+        bool WindowFrame(rhi::Device& device, render::SceneSession& session,
+                         app::WindowSubmission& output, const rhi::SwapchainInfo& info,
+                         app::ImGuiSession* ui);
+        bool DrawFrame(rhi::Device& device, render::SceneSession& session,
+                       app::WindowSubmission* output, const rhi::SwapchainInfo* swap,
+                       app::ImGuiSession* ui);
+        void WritePressure(rhi::Device& device, render::SceneSession& session,
+                           render::SceneViewReceipt& frame,
+                           rendergraph::ExecutionObservation& trace, rhi::Extent2D size);
+        void ReplayPressure(rhi::Device& device, render::SceneSession& session);
         void Seal(bool cancelled);
         std::optional<Launch> next;
         std::unique_ptr<Study> study;
@@ -142,6 +158,8 @@ namespace origo::foundry
         std::unique_ptr<Frustum> frustum;
         Launch options;
         uint64_t run;
+        rendergraph::ExecutionIds ids{run};
+        uint32_t indirectDraws = 0;
         std::optional<LiveRecording> live;
         std::optional<Replay> replay;
         std::unique_ptr<StormScene> stage;
@@ -188,4 +206,7 @@ namespace origo::foundry
         std::string notice;
         std::optional<rhi::SyncPoint> outputPoint;
     };
+
+    void RunSession(Storm& storm, rhi::Device& device, const fs::path& root, app::RunResult& result,
+                    const std::function<void(render::SceneSession&)>& body);
 }

@@ -65,6 +65,9 @@ namespace origo::foundry
         nlohmann::json Record(Storm& storm, const render::SceneViewReceipt& frame);
         void Deliver(Storm& storm, const render::GeometryWorkResult& work, bool closing);
 
+        // Poll follows the last published view, independent of edits to the next plan.
+        bool Deferred() const { return !history.empty() && history.back().plan.defer; }
+
         WorkPlan plan;
         uint64_t budget = kPairBudget;
         std::vector<WorkPlan> frames;

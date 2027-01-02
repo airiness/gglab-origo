@@ -54,9 +54,10 @@ namespace origo::foundry
                static_cast<uint32_t>(point.y) < view.extent.height;
     }
 
-    void Storm::Frame(app::ImGuiSession& ui, rhi::Extent2D size)
+    void Storm::SetView(rhi::Extent2D size)
     {
-        const auto& world = State();
+        if (pressure && replay)
+            pressure->plan = end ? pressure->frames.back() : pressure->frames.at(sequence);
         view.worldToView = pressure ? glm::lookAtRH(glm::vec3{0.7f, 1.5f, 3.7f},
                                                     glm::vec3{0, .26f, 0}, glm::vec3{0, 1, 0})
                                     : glm::lookAtRH(kEye, {0, 0.5f, 0}, {0, 1, 0});
@@ -64,6 +65,18 @@ namespace origo::foundry
         view.verticalFovRadians = glm::radians(47.f);
         view.clearColor = {0.006f, 0.012f, 0.024f, 1};
         view.directionalLight = render::SceneDirectionalLight{{-1, 2, 1}, 0.35f, 0.65f};
+        if (options.mesh)
+        {
+            // Make the linear clear unambiguous before the sRGB composite, including zero capacity.
+            view.clearColor = {2.f / 255, 3.f / 255, 6.f / 255, 1};
+            view.directionalLight.reset();
+        }
+    }
+
+    void Storm::Frame(app::ImGuiSession& ui, rhi::Extent2D size)
+    {
+        SetView(size);
+        const auto& world = State();
         if (options.hideControls)
             return;
         const auto projection =

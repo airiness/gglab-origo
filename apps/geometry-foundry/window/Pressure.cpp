@@ -198,6 +198,13 @@ namespace origo::foundry
         {
             request.bindingInputs = render::SceneSection{target.instance, plan.section};
         }
+        // Rendering keeps its selected capacity even if inspection is disabled or busy.
+        if (storm.options.mesh)
+        {
+            request.mesh = render::SceneMeshRequest{false};
+            if (plan.capacity < kMaps)
+                request.mesh->experimentalCapacity = plan.capacity;
+        }
         required = outstanding = 0;
         if (!storm.options.observe || plan.mode == Inspection::Off)
         {
@@ -282,6 +289,10 @@ namespace origo::foundry
         return {{"plan", Encode(plan)},
                 {"required", required},
                 {"outstanding", outstanding},
+                {"camera", Words(storm.view.worldToView)},
+                {"projection",
+                 Words(std::array{storm.view.verticalFovRadians, storm.view.nearPlaneMeters})},
+                {"clear", Words(storm.view.clearColor)},
                 {"bindings", std::move(bindings)},
                 {"proof", inputs ? SectionProof(*inputs) : Json(nullptr)}};
     }

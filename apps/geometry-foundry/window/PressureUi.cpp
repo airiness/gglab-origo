@@ -180,7 +180,6 @@ namespace origo::foundry
         const auto size = ImGui::GetIO().DisplaySize;
         if (storm.replay)
         {
-            plan = storm.end ? frames.back() : frames.at(storm.sequence);
             draft = static_cast<int>(plan.capacity);
         }
         else
@@ -191,7 +190,10 @@ namespace origo::foundry
         Panel("WORK UNDER PRESSURE", 16, 16, 238, size.y - 32);
         ImGui::Text("Two Cubes   /   %s", storm.live ? "LIVE" : storm.end ? "COMPLETE" : "REPLAY");
         ImGui::Text("Objects 2    Map M %u", kMaps);
-        ImGui::Text("Direct draws %llu", storm.drawn);
+        if (storm.options.mesh)
+            ImGui::Text("Unlit Mesh / indirect draws %u", storm.indirectDraws);
+        else
+            ImGui::Text("Direct draws %llu", storm.drawn);
         ImGui::Separator();
         const bool locked = storm.replay || scan || pairLeft;
         ImGui::BeginDisabled(locked);
@@ -266,7 +268,8 @@ namespace origo::foundry
                 Launch{.output = storm.options.output.empty() ? fs::path{}
                                                               : storm.options.output / "repeat",
                        .diagnostics = storm.options.diagnostics,
-                       .observe = storm.options.observe};
+                       .observe = storm.options.observe,
+                       .mesh = storm.options.mesh};
         }
         ImGui::EndDisabled();
         if (!storm.options.observe)
