@@ -717,6 +717,50 @@ Its empty list is derived from the physical placeholder. An all-culled view
 still has a measured (0, 1, 1) command. The data does not measure shader
 invocations for groups with no visible pixels.
 
+### Matching a D3D12 launch to the qualification run
+
+Use a clean build with both backends for the scripted tests and
+`render-mesh-consumption`. The scripted adapter needs SPIR-V. For hardware,
+select D3D12 explicitly and use one approved adapter name and nonzero LUID.
+Use the 16 hex digits for Render and the `luid:` prefix for both Foundry hosts.
+Follow the [validation setup](../../src/rhi/tests/README.md#validation-evidence).
+Run the qualification with the matching `mesh-inputs.txt` using
+`src/render/tests/support/mesh_evidence.py run`, `--backend d3d12`, `--adapter`,
+`--luid` and a fresh `--output`. Require the device and probe checkpoints,
+including the (0, 1, 1) and (1, 1, 1) argument records and both complete
+64 × 64 RGBA8 byte patterns, before starting Foundry. Check that the actual
+Core path belongs to each executable's own deployment. Keep the requested
+and loaded SDK versions, executable and DLL digests, generated program
+digests and deployed bytes, adapter listing, commands, process IDs, native
+streams, exit status and run files in a separately sealed launch record.
+
+For each successful Foundry process, verify the Debug Layer stream with
+`mesh_evidence.d3d_validation(stderr, complete=True)`. In a trusted offline
+reader with this application's tests on its import path, call
+`mesh_backend.check_host(stdout, adapter=..., luid=..., sdk=..., executable=...,
+qualification=..., programs=..., **options)`. Supply the original absolute
+executable path, complete verified Render qualification transcript and
+independently pinned map of all 18 scene program stems to SHA-256 strings.
+The reader joins the request header to the selected and created device by
+name and LUID, checks both SDK versions and matches the scene program hashes.
+The identity and limits must precede the device checkpoint and be unique
+across the transcript. Verify each deployment root separately. The Render
+qualifier and the Work host can load the same SDK from different directories.
+The following options select
+which native log fields to require.
+
+| Host | Options | Evidence |
+|---|---|---|
+| Window or file pressure replay | `pressure_run` from the checked journal, `mesh` from the requested path | Run and device closure. Mesh also prints five program hashes, limits and 1024/16 enabled descriptors. Only file replay records output pixels. |
+| Mesh Work replay | `detailed=False` for plain or Statistics | SM 6.6, binding strategy, Mesh limits and loaded program hashes. The host requests 512/8 and does not print the actual capacities. |
+| Isolated Detailed Work observer | `observer=True` | Also require the observer's enabled 512/8 record. Check tickets separately with the submission reader. |
+
+The qualifier uses 256/8. Its results cannot supply a missing host record.
+The Work console log lacks a Run ID, so retain the external process-to-folder
+association. Keep the observer's source difference and launch separate from
+the normal host. Scripted log rejection and recovery run under
+`origo-foundry-mesh-replay` without starting a device.
+
 ### Capacity and dispatch boundaries
 
 The same console host supports the following independent one-tick inputs.

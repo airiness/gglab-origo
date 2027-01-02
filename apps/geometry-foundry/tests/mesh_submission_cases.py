@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_backend import SCENE, check_host
 from mesh_submission import (CASES, DEVICE, SCRIPT, SIZE, check, digest, inspect, layout, read,
                              read_json, reference_reader, tickets)
 from visibility_reference import BACKGROUND, LOCAL_BITS
@@ -31,9 +32,101 @@ def set_graph_owner(manifest, owner):
         copy["source"]["graphId"] = owner
 
 
+def backend_controls():
+    """Synthetic native logs test the join only. No hardware qualification."""
+    luid = "0123456789abcdef"
+    run = 2**63 + 17
+    root = "C:/test/Release/"
+    core = root + "D3D12/D3D12Core.dll"
+    limits = ("invocations=128 vertices=256 primitives=256 outputBytes=32768 sharedBytes=28672 "
+              "groups=65535,65535,65535 total=4194304")
+    local = ("local=128,128,128 invocations=128 vertices=256 primitives=256 "
+             "output=32768 shared=28672 grid=65535,65535,65535 total=4194304")
+    mesh_names = ("ClearMeshGroups", "ExpandMeshGroups", "FinalizeMeshDraw", "MeshVisibility",
+                  "ResolveVisibility")
+    programs = {name: hashlib.sha256(name.encode()).hexdigest() for name in sorted(SCENE)}
+    inputs = dict(backend="d3d12", windows=True, adapter="sample", luid=luid, uuid=None,
+                  run="qualification", hashes={f"SceneShaders/{n}.orsc": h for n, h in programs.items()})
+    request = "mesh inputs " + json.dumps(inputs)
+    runtime = "D3D12 sdk=619 loaded=619 core=C:/qualifier/D3D12/D3D12Core.dll"
+    selected, actual = f"selected luid={luid}", f"luid={luid}"
+    adapter = "D3D12 adapter=sample"
+    device = "validation checkpoint device"
+    qualification = "\n".join(["mesh session " + "a"*32 + " pid=12", request, runtime, selected,
+                               adapter, actual, "D3d12DirectV1 resources=256 samplers=8 storageBytes=2147483648",
+                               local, device, "validation checkpoint probes", "mesh exit 0"])
+    kwargs = dict(adapter="sample", luid=luid, sdk=619, programs=programs, qualification=qualification)
+    pressure = (f"Storm run={run} thread=7 backend=D3D12 adapter=sample luid={luid}\n"
+                f"Requested D3D12SDKVersion: 619\nLoaded D3D12SDKVersion: 619\nD3D12Core path: {core}\n")
+    shutdown = f"Storm shutdown run={run} device=closed tick=1 sequence=8 collected=8\n"
+    window = dict(pressure_run=run, executable=root+"origo-foundry.exe", **kwargs)
+    check_host(pressure+shutdown, mesh=False, **window)
+    pressure += f"Mesh local=128,128,128 {limits}\nMesh enabled resources=1024 samplers=16\n"
+    pressure += "".join(f"{n}.orsc sha256={programs[n]}\n" for n in mesh_names) + shutdown
+    work = (f"adapter=sample request=luid:{luid} luid={luid}\nrequestedSdkVersion=619\n"
+            f"sdkVersion=619\ncorePath={core}\nmeshShader=enabled localX=128 {limits}\n"
+            "sm_6_6 D3d12DirectV1\n")
+    host = dict(executable=root+"origo-foundry-offscreen.exe", **kwargs)
+    compact = work + "".join(f"{n}.orsc {h}\n" for n, h in programs.items() if n not in
+                             ("ClearFixedWork", "BuildFixedWork", "ClearWorkChecks", "ConsumeWork"))
+    check_host(compact+"shutdown=ok\n", detailed=False, **host)
+    rejected(lambda: check_host(compact+"shutdown=ok\n", **host), "loaded programs")
+    check_host(compact+"shutdown=ok\n", detailed=False, **host)
+    work += "".join(f"{n}.orsc {h}\n" for n, h in programs.items())
+    missing = dict(host, programs={n: h for n, h in programs.items() if n != "ConsumeWork"})
+    rejected(lambda: check_host(work+"shutdown=ok\n", **missing), "program inventory")
+    check_host(work+"shutdown=ok\n", **host)
+    observed = work+"Observed D3d12DirectV1 resources=512 samplers=8\nshutdown=ok\n"
+    rejected(lambda: check_host(observed, **host), "observer binding")
+    check_host(work+"shutdown=ok\n", **host)
+
+    # Two adapters can share the name, programs and limits. Change only the qualification.
+    other = "fedcba9876543210"
+    changes = [(local, "checkpoints"),
+               (qualification.replace(luid, other), "qualification request"),
+               (qualification.replace(request, request.replace(luid, other)), "qualification request"),
+               (qualification.replace(request, request.replace("d3d12", "vulkan")), "qualification request"),
+               (qualification.replace("luid="+luid, "luid="+other), "qualification adapter"),
+               (qualification.replace(selected, "selected luid="+other), "qualification adapter"),
+               (qualification.replace("\n"+actual, "\nluid="+other), "qualification adapter"),
+               (qualification.replace(adapter, "D3D12 adapter=other"), "qualification adapter"),
+               (qualification.replace("sdk=619", "sdk=618"), "qualification SDK"),
+               (qualification.replace("loaded=619", "loaded=618"), "qualification SDK"),
+               (qualification.replace(runtime, runtime.replace("619", "620")), "qualification SDK"),
+               (qualification.replace(programs["Geometry"], "0"*64), "qualification programs"),
+               (qualification.replace(local+"\n"+device, device+"\n"+local), "late qualification")]
+    for line in (request, runtime, selected, actual, adapter):
+        original = "\n"+line+"\n"
+        changes.append((qualification.replace(original, "\n"), "missing or duplicate"))
+        changes.append((qualification.replace(original, original+line+"\n"), "missing or duplicate"))
+    for source, args in ((pressure, window), (observed, dict(host, observer=True))):
+        for bad, reason in changes:
+            rejected(lambda: check_host(source, **dict(args, qualification=bad)), reason)
+            check_host(source, **args)
+
+    for source, args, changes in (
+        (pressure, window, [(core, "D:/other/D3D12/D3D12Core.dll", "runtime root"),
+                            ("Loaded D3D12SDKVersion: 619", "Loaded D3D12SDKVersion: 618", "version"),
+                            (str(run), "17", "adapter or Run"), (shutdown, shutdown+"shutdown=ok\n", "foreign host"),
+                            ("1024", "256", "Mesh limits"),
+                            ("65535", "1", "Mesh limits"), (shutdown, "", "shutdown"),
+                            (programs["MeshVisibility"], programs["ResolveVisibility"], "loaded programs")]),
+        (observed, dict(host, observer=True), [(luid, "0"*16, "Work adapter"),
+                                               ("512", "256", "observer binding"),
+                                               ("D3d12DirectV1", "VulkanMutableV1", "binding strategy"),
+                                               ("128", "1", "Mesh limits"),
+                                               ("sdkVersion=619", "sdkVersion=619\nsdkVersion=619", "duplicate")])):
+        check_host(source, **args)
+        for old, new, reason in changes:
+            rejected(lambda: check_host(source.replace(old, new, 1), **args), reason)
+            check_host(source, **args)
+
+
 def script_controls(folder, reader):
     """Exercise the join without a GPU, a Render test tree or an external archive."""
     data = read_json(folder / "replay.json")
+    if folder.name == "full":
+        backend_controls()
     pub, = data["publications"]
     graph = pub["execution"]
     names = graph["meshResources"]["names"]

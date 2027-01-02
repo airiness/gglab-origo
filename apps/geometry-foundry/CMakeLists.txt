@@ -229,6 +229,7 @@ if(TARGET origo-foundry-offscreen AND PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         set(record origo-foundry-mesh-record)
         add_executable(${record} tests/MeshReplay.cpp tests/mesh_replay.py tests/mesh_replay_cases.py
             tests/mesh_reader.py tests/mesh_submission.py tests/mesh_submission_cases.py
+            tests/mesh_backend.py
             Offscreen.cpp Offscreen.h Win32Offscreen.h Archive.cpp Archive.h
             Output.cpp Output.h SceneAdapter.cpp SceneAdapter.h Submission.h)
         target_include_directories(${record} PRIVATE . "${directory}"
