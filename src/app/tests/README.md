@@ -50,6 +50,8 @@ let the same request reach its executable. Use `-Requests app_pacing,app` for a 
 
 | Request | Selected capabilities and minimum check |
 |---|---|
+| `platform` | Windows without a backend or UI. Link a window event consumer and check ordered key transitions without creating a window. |
+| `imgui_input`, `app_input`, `mixed_input` | Windows without a backend. Forward input into a standalone ImGui context using the current name, the compatibility name or both. |
 | `app_pacing` | No backend. Check fixed 50 Hz plans, retry, maintenance and an invalid rate. |
 | `app` | Windows and Vulkan. Request `origo::app` and verify its pacing, platform and RHI links without opening a window. |
 | `window_submission` | Vulkan and RenderGraph. Link `origo::window_submission`, resolve Acquire, Submit and Settle, and compile a clear graph. See [window graph submission](#window-graph-submission). |
@@ -152,13 +154,41 @@ Use the controlled Viewer and Hub checks for deterministic rejection and retry.
 For negative controls, repeat the app configuration with `-DORIGO_RHI_WINDOW=NONE`
 or `-DEXTRA_HEADER=app/WindowSubmission.h`. Both must fail.
 
+### Windows events and optional ImGui input
+
+Before the one `add_subdirectory`, select `ORIGO_APP_COMPONENTS=platform` for
+`origo::platform` alone. With both backends off, this works even with
+`ORIGO_RHI_WINDOW=NONE`. Include `origo/platform/Win32Window.h` and handle
+the ordered `WindowEvent` span from `PumpEvents()` before the next pump.
+Process observed transitions in order, including a press and release in one
+batch after focus returns. A redraw or submission retry consumes no input.
+The host owns its bindings and focus policy.
+
+The default [platform check](consumer/Platform.cpp) uses event values.
+On an available Windows desktop, run that installed `consumer.exe --window`
+separately to post focus changes, an Enter press, repeat and release to its
+own hidden window. This exercises the OS queue without a graphics device.
+
+For UI event forwarding, request `imgui_input` and link `origo::imgui_input`.
+The old `app_input` request and `origo::app_input` still select this UI adapter.
+Both names keep `origo/app/ImGuiInput.h` and `origo::app::FeedImGuiInput`.
+Pass each event once. The aliases share a single library even if both appear
+on the link line. The [adapter check](consumer/InputAdapter.cpp) tests keys,
+text, wheel axes, pointer capture loss and focus loss without a renderer.
+No shader compiler, shader, external font or window is required.
+
+Use fresh output directories for these independent checks. With an unavailable
+ImGui source override only the platform case should succeed. Repeat the UI
+cases with the pinned source available. Check `dependencies.txt`, the verbose
+compile and link commands and the installed files for each consumer. An unrelated
+UI target in the same build must not add ImGui to a platform-only executable.
+
 ### Window UI deployment
 
 For the UI case request `app_imgui;window_submission` with RenderGraph, a window
 backend and either `ORIGO_BUILD_SHADERC=ON` or a compatible `ORIGO_SHADERC_EXECUTABLE`.
-The example also names the window and input components explicitly. `app_imgui`
-includes the window, input and renderer. Requesting just `app_input` provides the
-Windows event adapter and ImGui without a renderer, shader compiler or output graph.
+The example also names `app` and `imgui_input` explicitly. `app_imgui`
+includes the window, input adapter and renderer.
 The standalone host uses the default font embedded in ImGui. It uploads the atlas
 once, then keeps each draw's buffer lease through submission or confirmed cancellation.
 

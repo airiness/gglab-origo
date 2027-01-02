@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Engine,
     [Parameter(Mandatory)][string]$Output,
     [string[]]$Requests = @(
+        'platform', 'imgui_input', 'app_input', 'mixed_input',
         'app_pacing', 'app', 'window_submission', 'app_entry',
         'profiling', 'graph_profile', 'measurement_report',
         'capture', 'capture_io', 'graph_capture', 'profile_projection',
@@ -50,7 +51,25 @@ function Test-ConsumerInputs {
     $link = Select-String -LiteralPath "$directory/build.log" -SimpleMatch '/out:consumer.exe'
     if (!$link) { throw 'No MSVC executable link command in the verbose build log' }
     $link.Line | Set-Content "$directory/link.txt"
-    if ($link.Line -match 'origo[-_][\w-]*(test|viewer|hub|imgui)[\w-]*\.lib') {
+    $adapter = $request -in 'imgui_input', 'app_input', 'mixed_input'
+    if ($adapter -or $request -eq 'platform') {
+        if ($link.Line -notmatch 'origo_platform\.lib' -or
+            $link.Line -match 'origo_(rhi\w*|app|app_pacing|render\w*|app_imgui|imgui_renderer)\.lib') {
+            throw 'Unexpected platform input links. See link.txt'
+        }
+    }
+    $checked = $link.Line
+    if ($adapter) {
+        # Both aliases may appear on the link line. Check the compiler invocation separately.
+        $units = Select-String -LiteralPath "$directory/build.log" -Pattern '[/\\]ImGuiInput\.cpp"?$'
+        if (@($units).Count -ne 1 -or $checked -notmatch 'origo_app_input\.lib' -or
+            $checked -notmatch 'origo_imgui\.lib') {
+            throw 'Expected a single input implementation linked with ImGui'
+        }
+        $checked = $checked -replace 'origo_imgui\.lib', ''
+    }
+    if ($checked -match 'origo[-_][\w-]*(test|viewer|hub|imgui)[\w-]*\.lib' -or
+        (!$adapter -and $checked -match 'origo_app_input\.lib')) {
         throw 'Unexpected app, UI or test link. See link.txt'
     }
     if ($request -eq 'app') {

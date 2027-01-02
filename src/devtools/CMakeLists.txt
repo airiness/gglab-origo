@@ -33,7 +33,7 @@ endif()
 set(panelSources ProfilerHistory.cpp ProfilerHistory.h ProfilerPanel.cpp MeasurementPanel.cpp
     ProfilerDetails.cpp ProfilerDetails.h ProfileBreakdown.cpp ProfilePass.cpp ProfileGraph.cpp)
 set(panelHeader include/origo/devtools/ProfilerPanel.h include/origo/devtools/MeasurementPanel.h)
-if(inspectors OR "app_input" IN_LIST origoAppComponents OR "graph_inspector" IN_LIST origoAppComponents)
+if(inspectors OR "imgui_input" IN_LIST origoAppComponents OR "graph_inspector" IN_LIST origoAppComponents)
     include(FetchContent)
     FetchContent_Declare(origo_imgui
         URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b

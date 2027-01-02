@@ -41,6 +41,19 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("origo_profiling", "origo_rendergraph", False),
             ("origo_render", "origo_rendergraph", False),
             ("origo_render", "$<LINK_ONLY:origo_rendergraph>", True),
+            ("origo_platform", "origo::core", True),
+            ("origo_platform", "$<LINK_ONLY:user32>", True),
+            ("origo_platform", "origo::rhi", False),
+            ("origo_platform", "origo_imgui", False),
+            ("origo_platform", "$<LINK_ONLY:origo::app_input>", False),
+            ("origo_platform", "origo::imgui_input", False),
+            ("origo_app_input", "origo::platform", True),
+            ("origo_app_input", "origo_imgui", True),
+            ("origo_app_input", "origo_imgui_renderer", False),
+            ("origo_app_input", "$<LINK_ONLY:origo::rhi>", False),
+            ("origo_app_imgui", "origo::imgui_input", True),
+            ("origo_app_imgui", "origo::app_input", True),
+            ("origo_app", "origo::imgui_input", False),
             ("origo_app_pacing", "origo::rhi", False),
             ("origo_app_entry", "origo::core", True),
             ("origo_app_entry", "origo::rendergraph", False),
@@ -84,10 +97,11 @@ class TestHeaderBoundaries(unittest.TestCase):
                 "project(CheckDependencies NONE)\n"
                 "set(ORIGO_ENABLE_PROFILING ON)\n"
                 "foreach(target IN ITEMS core geometry math render rendergraph rhi profiling_api profiling app_pacing "
-                "platform app app_entry window_submission graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
+                "platform app app_entry app_input app_imgui window_submission graph_profile measurement_report capture capture_io graph_capture profile_projection)\n"
                 "    add_library(origo_${target} INTERFACE)\n"
                 "    add_library(origo::${target} ALIAS origo_${target})\n"
                 "endforeach()\n"
+                "add_library(origo::imgui_input ALIAS origo_app_input)\n"
                 "add_library(origo-foundry-simulation INTERFACE)\n"
                 "add_library(origo-foundry-replay INTERFACE)\n"
                 "add_library(origo-app-entry-tests INTERFACE)\n"
@@ -180,8 +194,9 @@ class TestHeaderBoundaries(unittest.TestCase):
             "rhi": ("Device",),
             "rendergraph": ("Execution",),
             "render": ("RenderScene",),
-            "devtools": ("ProfileInspection", "ProfilerPanel", "ImGuiRenderer"),
-            "app": ("Window", "ExecutionRun", "GraphCapture"),
+            "devtools": ("ProfileInspection", "ProfilerPanel", "ImGuiRenderer", "ImGuiInput"),
+            "app": ("Window", "ExecutionRun", "GraphCapture", "ImGuiInput"),
+            "platform": ("WindowEvent",),
             "core": ("Require",),
             "geometry": ("ProceduralGeometry",),
             "math": ("Math",),
@@ -247,6 +262,15 @@ class TestHeaderBoundaries(unittest.TestCase):
             ("app/include/origo/app/Window.h", "origo/rendergraph/Execution.h",
              "app_window -> rendergraph"),
             ("app/win32/Window.cpp", "imgui.h", "app_window -> imgui"),
+            ("platform/win32/Win32Window.cpp", "origo/app/ImGuiInput.h", "platform -> imgui_input"),
+            ("platform/win32/Win32Window.cpp", "imgui.h", "platform -> imgui"),
+            ("app/win32/Window.cpp", "origo/app/ImGuiInput.h", "app_window -> imgui_input"),
+            ("devtools/include/origo/devtools/ImGuiInput.h", "imgui.h", None),
+            ("devtools/include/origo/devtools/ImGuiInput.h", "origo/rhi/Device.h", "imgui -> rhi"),
+            ("app/ImGuiInput.cpp", "origo/platform/WindowEvent.h", None),
+            ("app/ImGuiInput.cpp", "origo/devtools/ImGuiInput.h", None),
+            ("app/ImGuiInput.cpp", "origo/devtools/ImGuiRenderer.h", "imgui_input -> devtools"),
+            ("app/ImGuiInput.cpp", "origo/rhi/Device.h", "imgui_input -> rhi"),
             ("devtools/capture/Package.cpp", "origo/core/Require.h", None),
             ("devtools/capture/Package.cpp", "origo/rhi/Device.h", "capture -> rhi"),
             ("devtools/capture/Package.cpp", "origo/profiling/Session.h", "capture -> profiling"),

@@ -1,5 +1,6 @@
 # The external application registers these sources in its own top-level project.
 origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
+    tests/consumer/Platform.cpp tests/consumer/InputAdapter.cpp
     tests/consumer/Profiling.cpp tests/consumer/Capture.cpp tests/consumer/Archive.cpp
     tests/consumer/Graph.cpp tests/consumer/Scene.cpp tests/consumer/Session.cpp
     tests/consumer/Device.h tests/consumer/Device.cpp tests/consumer/Readback.cpp
@@ -8,7 +9,7 @@ origo_exclude_sources(tests/consumer/Pacing.cpp tests/consumer/Host.cpp
     tests/consumer/Observations.h tests/consumer/Observations.cpp)
 
 foreach(component IN LISTS origoAppComponents)
-    if(NOT component MATCHES "^(app|app_entry|app_input|app_imgui|window_submission|graph_inspector|profiler_panel)$"
+    if(NOT component MATCHES "^(imgui_input|app_input|app|app_entry|app_imgui|window_submission|graph_inspector|profiler_panel)$"
        AND NOT component MATCHES "^(graph_capture|graph_profile|measurement_report|profile_projection)$")
         message(FATAL_ERROR "Unknown ORIGO_APP_COMPONENTS entry '${component}'")
     endif()
@@ -135,13 +136,14 @@ endif()
 
 set(appUiHeaders include/origo/app/ImGuiSession.h)
 set(appUiSources ImGuiSession.cpp)
-if(NOT "app_input" IN_LIST origoAppComponents)
+if(NOT "imgui_input" IN_LIST origoAppComponents)
     origo_exclude_sources(ImGuiInput.cpp include/origo/app/ImGuiInput.h)
     origo_exclude_sources(${appUiHeaders} ${appUiSources})
     return()
 endif()
 
 add_library(origo_app_input STATIC ImGuiInput.cpp)
+add_library(origo::imgui_input ALIAS origo_app_input)
 add_library(origo::app_input ALIAS origo_app_input)
 target_sources(origo_app_input PUBLIC FILE_SET HEADERS BASE_DIRS include FILES include/origo/app/ImGuiInput.h)
 target_link_libraries(origo_app_input PUBLIC origo::platform origo_imgui)
@@ -165,7 +167,7 @@ endif()
 
 add_library(origo_app_imgui STATIC ${appUiSources})
 add_library(origo::app_imgui ALIAS origo_app_imgui)
-target_link_libraries(origo_app_imgui PUBLIC origo::app origo::imgui_renderer origo::app_input)
+target_link_libraries(origo_app_imgui PUBLIC origo::app origo::imgui_renderer origo::imgui_input)
 origo_set_msvc_options(origo_app_imgui)
 target_sources(origo_app_imgui PUBLIC FILE_SET HEADERS BASE_DIRS include FILES ${appUiHeaders})
 set_property(TARGET origo_app_imgui PROPERTY FOLDER "Engine/App")

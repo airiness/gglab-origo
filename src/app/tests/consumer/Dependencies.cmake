@@ -21,7 +21,7 @@ if(COMMAND FetchContent_GetProperties)
 endif()
 
 set(components core shader math rhi rendergraph render render_session profiling_api profiling
-        platform platform_process platform_file_version app_pacing app window_submission app_imgui app_input app_entry
+        platform platform_process platform_file_version app_pacing app window_submission app_imgui imgui_input app_input app_entry
         graph_profile measurement_report capture capture_io graph_capture profile_projection
         imgui_renderer graph_inspector profile_inspection profiler_panel viewer "${component}")
 list(REMOVE_DUPLICATES components)

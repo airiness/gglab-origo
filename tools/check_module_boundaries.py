@@ -53,6 +53,8 @@ PRODUCTION_DEPENDENCIES = {
     "render": {"core", "math", "shader", "rhi", "rendergraph", "profiling_api"},
     "profile_inspection": {"core", "profiling", "profiling_api", "rendergraph", "rhi"},
     "app_pacing": set(),
+    "imgui": {"imgui"},
+    "imgui_input": {"platform", "imgui"},
     "app_window": {"platform", "rhi", "app_pacing"},
     "app_entry": {"core"},
     "window_submission": {"core", "rendergraph", "rhi"},
@@ -70,6 +72,8 @@ def layer(module, path):
         return "profiling_api"
     if module.name == "viewer" and module / "shared" in path.parents:
         return "viewer_shared"
+    if module.name == "devtools" and path.stem == "ImGuiInput":
+        return "imgui"
     if module.name == "devtools" and path.stem == "ProfileInspection":
         return "profile_inspection"
     if module.name == "geometry-foundry" and (
@@ -85,6 +89,8 @@ def layer(module, path):
     if module.name == "app":
         if path.stem in {"Run", "ExecutionRun"}:
             return "app_entry"
+        if path.stem == "ImGuiInput":
+            return "imgui_input"
         if path.stem == "FramePacer":
             return "app_pacing"
         if path.stem == "Window":
